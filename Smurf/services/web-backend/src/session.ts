@@ -104,7 +104,7 @@ export class Sessions {
     `);
     this.ensureSchema();
     this.ensureDefaultAdmin();
-    this.ensureDefaultExpert();
+    this.ensureDefaultDemoAccounts();
   }
 
   private ensureSchema() {
@@ -148,21 +148,58 @@ export class Sessions {
     ).run(name, email, 'ADMIN', salt, digest, Date.now());
   }
 
-  private ensureDefaultExpert() {
-    const expertExists = this.db.prepare("SELECT id FROM users WHERE role = 'EXPERT' LIMIT 1").get();
-    if (expertExists) return;
+  private ensureDefaultDemoAccounts() {
+    const defaults: { envEmail: string; envPass: string; envName: string; email: string; password: string; name: string; role: RoleCode }[] = [
+      {
+        envEmail: 'EXPERT_EMAIL',
+        envPass: 'EXPERT_PASSWORD',
+        envName: 'EXPERT_NAME',
+        email: 'chuyengia@agrimind.vn',
+        password: 'Expert@123',
+        name: 'KS. Lê Minh Khoa (Chuyên gia)',
+        role: 'EXPERT',
+      },
+      {
+        envEmail: 'DEMO_USER_EMAIL',
+        envPass: 'DEMO_USER_PASSWORD',
+        envName: 'DEMO_USER_NAME',
+        email: 'nongdan@agrimind.vn',
+        password: 'User@123',
+        name: 'Nguyễn Văn Hùng (Nhà nông)',
+        role: 'USER',
+      },
+      {
+        envEmail: 'DEMO_MANAGER_EMAIL',
+        envPass: 'DEMO_MANAGER_PASSWORD',
+        envName: 'DEMO_MANAGER_NAME',
+        email: 'quanly@agrimind.vn',
+        password: 'Manager@123',
+        name: 'Trần Thị Lan (Quản lý khu A)',
+        role: 'MANAGER',
+      },
+      {
+        envEmail: 'DEMO_TECH_EMAIL',
+        envPass: 'DEMO_TECH_PASSWORD',
+        envName: 'DEMO_TECH_NAME',
+        email: 'kythuat@agrimind.vn',
+        password: 'Tech@123',
+        name: 'Phạm Hoàng Nam (Kỹ thuật viên)',
+        role: 'TECHNICIAN',
+      },
+    ];
 
-    const email = (process.env.EXPERT_EMAIL || 'chuyengia@agrimind.vn').trim().toLowerCase();
-    const password = process.env.EXPERT_PASSWORD || 'Expert@123';
-    const name = process.env.EXPERT_NAME || 'KS. Lê Minh Khoa (Chuyên gia)';
-    const conflict = this.db.prepare('SELECT id FROM users WHERE email = ?').get(email);
-    if (conflict) return;
-
-    const salt = randomBytes(16).toString('hex');
-    const digest = scryptSync(password, salt, 64).toString('hex');
-    this.db.prepare(
-      'INSERT INTO users (name, email, role, active, salt, digest, created_at) VALUES (?, ?, ?, 1, ?, ?, ?)',
-    ).run(name, email, 'EXPERT', salt, digest, Date.now());
+    for (const acc of defaults) {
+      const email = (process.env[acc.envEmail] || acc.email).trim().toLowerCase();
+      const exists = this.db.prepare('SELECT id FROM users WHERE email = ?').get(email);
+      if (exists) continue;
+      const password = process.env[acc.envPass] || acc.password;
+      const name = process.env[acc.envName] || acc.name;
+      const salt = randomBytes(16).toString('hex');
+      const digest = scryptSync(password, salt, 64).toString('hex');
+      this.db.prepare(
+        'INSERT INTO users (name, email, role, active, salt, digest, created_at) VALUES (?, ?, ?, 1, ?, ?, ?)',
+      ).run(name, email, acc.role, salt, digest, Date.now());
+    }
   }
 
   listExperts() {
