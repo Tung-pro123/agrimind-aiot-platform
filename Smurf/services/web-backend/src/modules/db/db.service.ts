@@ -191,8 +191,10 @@ export class DbService implements OnModuleInit, OnModuleDestroy {
   // TELEMETRY & 6 DEVICES STATE QUERY
   // =========================================================================
 
-  getLatestDeviceStates(): Record<string, any> {
-    const devices = ['SOIL_01', 'WEATHER_01', 'PUMP_01', 'PH_01', 'TANK_01', 'SUN_01'];
+  getLatestDeviceStates(extraDevices: string[] = []): Record<string, any> {
+    const devices = Array.from(
+      new Set(['SOIL_01', 'WEATHER_01', 'PUMP_01', 'PH_01', 'TANK_01', 'SUN_01', ...extraDevices]),
+    );
     const result: Record<string, any> = {};
 
     try {

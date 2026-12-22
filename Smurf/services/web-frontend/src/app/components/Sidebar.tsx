@@ -28,7 +28,7 @@ const userNavItems = [
   { name: "Simulation", label: "Mô phỏng IoT", icon: Radio, href: "/simulation" },
   { name: "AI Insights", label: "Phân tích AI", icon: BrainCircuit, href: "/ai-insights" },
   { name: "Plans & Tasks", label: "Kế hoạch & việc", icon: ClipboardList, href: "/plans-tasks" },
-  { name: "Settings", label: "Kết nối", icon: Settings, href: "/settings" },
+  { name: "Settings", label: "Kết nối IoT", icon: Settings, href: "/settings" },
   { name: "Profile", label: "Tài khoản", icon: UserRound, href: "/profile" },
 ];
 

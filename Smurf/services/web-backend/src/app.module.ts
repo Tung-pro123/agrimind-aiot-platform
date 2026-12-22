@@ -10,6 +10,7 @@ import { RequestsModule } from './modules/requests/requests.module';
 import { AgentSessionsModule } from './modules/agent-sessions/agent-sessions.module';
 import { ForumModule } from './modules/forum/forum.module';
 import { RagModule } from './modules/rag/rag.module';
+import { IotModule } from './modules/iot/iot.module';
 
 import { AppController } from './app.controller';
 import { AdminUsersController, AuthController } from './session';
@@ -28,6 +29,7 @@ import { CropController } from './crops';
     AgentSessionsModule,
     ForumModule,
     RagModule,
+    IotModule,
   ],
   controllers: [AppController, AuthController, AdminUsersController, CropController],
 })

@@ -104,7 +104,7 @@ export interface WSMessage {
     | 'AGENT_EVENT' | 'AGENT_LOG' | 'AGENT_NOTIFICATION' | 'AGENT_VERIFICATION'
     | 'IRRIGATION_PLAN' | 'PLAN_STATUS_CHANGED' | 'INSPECTION_TASK' | 'TASK_STATUS_CHANGED'
     | 'CROP_PROFILE_UPDATED' | 'FORUM_POST_CREATED' | 'FORUM_COMMENT_CREATED'
-    | 'FORUM_POST_UPDATED' | 'FORUM_POST_DELETED';
+    | 'FORUM_POST_UPDATED' | 'FORUM_POST_DELETED' | 'IOT_DEVICE_INGESTED';
   data: any;
   timestamp: number;
 }
@@ -258,6 +258,56 @@ export interface CropProfile {
 export interface CropProfilesResponse {
   active: CropProfile;
   presets: CropProfile[];
+}
+
+export type IotDeviceType = 'SOIL' | 'WEATHER' | 'PUMP' | 'PH' | 'TANK' | 'SUN' | 'CUSTOM';
+export type IotProtocol = 'HTTP_WEBHOOK' | 'MQTT';
+
+export interface IotDeviceRecord {
+  id: number;
+  ownerId: number;
+  ownerName: string;
+  deviceCode: string;
+  name: string;
+  deviceType: IotDeviceType;
+  zone: string;
+  protocol: IotProtocol;
+  keyPrefix: string;
+  fieldMapping: Record<string, string>;
+  active: boolean;
+  lastSeenAt: number | null;
+  messageCount: number;
+  lastPayload: Record<string, any> | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface IotIngestLogRecord {
+  id: number;
+  deviceId: number;
+  deviceCode: string;
+  source: 'HTTP_WEBHOOK' | 'WEB_TESTER';
+  rawPayload: Record<string, any>;
+  mappedPayload: Record<string, any>;
+  kafkaPublished: boolean;
+  createdAt: number;
+}
+
+export interface IotOverviewResponse {
+  devices: IotDeviceRecord[];
+  mqttInfo: {
+    brokerHost: string;
+    brokerPort: number;
+    topic: string;
+    webhookPath: string;
+  };
+  deviceTypes: { code: IotDeviceType; label: string; description: string }[];
+  canonicalMetrics: { key: string; label: string; unit: string }[];
+  presets: Record<
+    IotDeviceType,
+    { mapping: Record<string, string>; sampleRaw: Record<string, number | string> }
+  >;
+  logs: IotIngestLogRecord[];
 }
 
 export type TabId = "home" | "dashboard" | "chat" | "profile";

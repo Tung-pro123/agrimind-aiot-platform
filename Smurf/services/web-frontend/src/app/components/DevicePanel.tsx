@@ -15,6 +15,8 @@ interface DevicePanelProps {
   devices: {
     id: string;
     name: string;
+    source?: "SIMULATOR" | "USER_IOT";
+    zone?: string;
     status: "healthy" | "warning" | "critical" | "irrigating" | "offline" | "stale";
     lastUpdate: string;
     metrics: {
@@ -92,8 +94,17 @@ export default function DevicePanel({
                   aria-pressed={isSelected}
                   className="font-semibold text-[13.5px] text-left text-slate-900 hover:text-emerald-700"
                 >
-                  {device.name}
-                  <span className="block text-[11px] font-mono font-normal text-slate-400 mt-0.5">{device.id}</span>
+                  <span className="inline-flex items-center gap-1.5 flex-wrap">
+                    <span>{device.name}</span>
+                    {device.source === "USER_IOT" && (
+                      <span className="rounded-full bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700">
+                        IoT người dùng
+                      </span>
+                    )}
+                  </span>
+                  <span className="block text-[11px] font-mono font-normal text-slate-400 mt-0.5">
+                    {device.id}{device.zone ? ` · ${device.zone}` : ""}
+                  </span>
                 </button>
                 {device.status === "healthy" && (
                   <span className="status-badge status-badge-healthy">

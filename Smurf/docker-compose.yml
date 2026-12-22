@@ -125,11 +125,16 @@ services:
       - ACCOUNT_DIR=/accounts
       - CROP_DIR=/profiles
       - FORUM_DIR=/forum
+      - IOT_DIR=/iot
+      - MQTT_PUBLIC_BROKER=${MQTT_BROKER_HOST:-localhost}
+      - MQTT_PUBLIC_PORT=${MQTT_BROKER_PORT:-1883}
+      - MQTT_PUBLIC_TOPIC=${MQTT_TOPIC_WEATHER:-hackathon/smurf/test/telemetry}
     volumes:
       - ./services/database-saver/data:/data
       - agrimind-accounts:/accounts
       - crop-profiles:/profiles
       - agrimind-forum:/forum
+      - agrimind-iot:/iot
     ports:
       - "8000:8000"
     depends_on:
@@ -258,6 +263,7 @@ volumes:
   crop-profiles:
   agrimind-forum:
   agrimind-rag:
+  agrimind-iot:
 
 networks:
   smurf-net:

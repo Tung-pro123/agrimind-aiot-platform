@@ -288,6 +288,12 @@ export class KafkaService implements OnModuleInit, OnModuleDestroy {
     return this.latestTelemetry;
   }
 
+  public recordLiveTelemetry(devId: string, payload: Record<string, any>) {
+    const normalized = { ...payload, device_id: devId };
+    this.latestTelemetry.set(devId, normalized);
+    this.eventsGateway.broadcast('TELEMETRY_RAW', normalized);
+  }
+
   public getLatestForecastsMap(): Map<string, any> {
     return this.latestForecasts;
   }

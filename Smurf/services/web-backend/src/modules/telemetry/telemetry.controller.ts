@@ -2,6 +2,7 @@ import { Controller, Get, Post, Patch, Param, Body } from '@nestjs/common';
 import { KafkaService } from '../kafka/kafka.service';
 import { EventsGateway } from '../websocket/events.gateway';
 import { DbService } from '../db/db.service';
+import { IotService, type IotDeviceRecord } from '../iot/iot.service';
 
 @Controller('api/v1')
 export class TelemetryController {
@@ -9,6 +10,7 @@ export class TelemetryController {
     private readonly kafkaService: KafkaService,
     private readonly eventsGateway: EventsGateway,
     private readonly dbService: DbService,
+    private readonly iotService: IotService,
   ) {}
 
   // ---------------------------------------------------------------------------
@@ -33,26 +35,56 @@ export class TelemetryController {
   @Get('telemetry/latest')
   getLatestTelemetry() {
     const memoryMap = this.kafkaService.getLatestTelemetryMap();
-    const dbStates = this.dbService.getLatestDeviceStates();
+    const customDevices = this.iotService.getAllActiveDevices();
+    const customMap = new Map<string, IotDeviceRecord>(customDevices.map(d => [d.deviceCode, d]));
+    const dbStates = this.dbService.getLatestDeviceStates(customDevices.map(d => d.deviceCode));
 
-    const expectedDevices = ['SOIL_01', 'WEATHER_01', 'PUMP_01', 'PH_01', 'TANK_01', 'SUN_01'];
+    const expectedDevices = [
+      'SOIL_01',
+      'WEATHER_01',
+      'PUMP_01',
+      'PH_01',
+      'TANK_01',
+      'SUN_01',
+      ...customDevices.map(d => d.deviceCode),
+    ];
     const nowMs = Date.now();
 
     return expectedDevices.map((code) => {
+      const custom = customMap.get(code);
       const memory = memoryMap.get(code);
       const stored = dbStates[code];
-      const live = memory && (!stored || (this.eventTime(memory) || 0) >= (this.eventTime(stored) || 0))
-        ? memory : stored;
+      const fallbackCustom = custom?.lastPayload ?? null;
+      const candidates = [memory, stored, fallbackCustom].filter(Boolean);
+      const live = candidates.reduce((best, cur) => {
+        if (!best) return cur;
+        return (this.eventTime(cur) || 0) >= (this.eventTime(best) || 0) ? cur : best;
+      }, null as any);
+
+      const baseMeta = custom
+        ? {
+            source: 'USER_IOT',
+            device_type: custom.deviceType,
+            zone: custom.zone,
+            protocol: custom.protocol,
+            field_mapping: custom.fieldMapping,
+          }
+        : {
+            source: 'SIMULATOR',
+          };
 
       if (!live) {
         return {
           device_code: code,
           device_id: code,
+          name: custom?.name || code,
+          ...baseMeta,
           status: 'OFFLINE',
           is_stale: true,
           age_sec: 999999,
           payload: {},
           metrics: {},
+          raw: {},
         };
       }
 
@@ -61,25 +93,41 @@ export class TelemetryController {
       const ageSec = Math.max(0, Math.floor((nowMs - eventTimeMs) / 1000));
       const isStale = ageSec > 120; // Stale if > 2 minutes without updates
 
+      const metrics: Record<string, any> = {
+        soil_moisture: live.soil_moisture,
+        temperature: live.temperature,
+        humidity: live.humidity,
+        rainfall: live.rainfall,
+        wind_speed: live.wind_speed,
+        flow_rate: live.flow_rate,
+        power: live.power,
+        ph: live.ph,
+        level: live.level,
+        lux: live.lux,
+        pump_status: live.status,
+      };
+      // Include any extra custom numeric channels
+      for (const [k, v] of Object.entries(live)) {
+        if (
+          typeof v === 'number' &&
+          Number.isFinite(v) &&
+          !(k in metrics) &&
+          !['timestamp', 'event_time', 'created_at', 'db_id', 'db_created_at'].includes(k)
+        ) {
+          metrics[k] = v;
+        }
+      }
+
       return {
         device_code: code,
         device_id: code,
-        name: live.name || code,
+        name: custom?.name || live.name || code,
+        ...baseMeta,
         age_sec: ageSec,
         is_stale: isStale,
         status: isStale ? 'STALE' : 'ONLINE',
         last_updated: new Date(eventTimeMs).toISOString(),
-        metrics: {
-          soil_moisture: live.soil_moisture,
-          temperature: live.temperature,
-          humidity: live.humidity,
-          flow_rate: live.flow_rate,
-          power: live.power,
-          ph: live.ph,
-          level: live.level,
-          lux: live.lux,
-          pump_status: live.status,
-        },
+        metrics,
         raw: live,
       };
     });

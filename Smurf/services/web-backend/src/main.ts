@@ -24,6 +24,7 @@ async function bootstrap() {
     '/api/v1/auth/login',
     '/api/v1/auth/register',
     '/api/v1/auth/logout',
+    '/api/v1/iot/ingest',
   ]);
   app.use((req: Request, res: Response, next: NextFunction) => {
     res.setHeader('Cache-Control', 'no-store');

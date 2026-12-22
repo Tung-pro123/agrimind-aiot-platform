@@ -2,28 +2,35 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { ArrowUpRight, Leaf } from "lucide-react";
+import { ArrowUpRight, Cpu, Leaf } from "lucide-react";
 import Sidebar from "../components/Sidebar";
 import Header from "../components/Header";
 import DevicePanel from "../components/DevicePanel";
 import SensorTrendPanel from "../components/SensorTrendPanel";
 import { useCropProfile } from "../hooks/useCropProfile";
-import { deviceSpecs, extractMetric, useTelemetry, useTelemetryHistory } from "../hooks/useTelemetry";
+import { extractMetric, useTelemetry, useTelemetryHistory } from "../hooks/useTelemetry";
 import { evaluateCropProfile, extractLiveCropInputs, verdictBadgeClass } from "../lib/crops";
 
 export default function LiveSensorsPage() {
   const [deviceId, setDeviceId] = useState("SOIL_01");
+  const [requestedId, setRequestedId] = useState<string | null>(null);
   useEffect(() => {
     const id = new URLSearchParams(window.location.search).get("device");
-    if (deviceSpecs.some(device => device.id === id)) setDeviceId(id!);
+    if (id) setRequestedId(id);
   }, []);
   const crop = useCropProfile();
   const { telemetry, minuteWindows, hourlyWindows, forecasts, devices, connected, error } = useTelemetry(event => {
     if (event.type === "CROP_PROFILE_UPDATED") crop.refresh();
   });
+  useEffect(() => {
+    if (requestedId && devices.some(d => d.id === requestedId)) {
+      setDeviceId(requestedId);
+      setRequestedId(null);
+    }
+  }, [requestedId, devices]);
   const { points, error: historyError } = useTelemetryHistory(deviceId, telemetry[deviceId]);
   const device = devices.find(item => item.id === deviceId) ?? devices[0];
-  const metric = device.metrics[0];
+  const metric = device.metrics[0] ?? { key: "soil_moisture", label: "Chỉ số", unit: "", value: null };
   const cropEval = crop.active ? evaluateCropProfile(crop.active, extractLiveCropInputs(telemetry)) : null;
   const deviceCropChecks = cropEval?.items.filter(item => item.spec.deviceId === deviceId) ?? [];
   const cards = [
@@ -41,7 +48,19 @@ export default function LiveSensorsPage() {
         <main className="p-5 md:p-7 space-y-5">
           {error && <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">Không cập nhật được dữ liệu qua API. {error}</p>}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-            <DevicePanel devices={devices} selectedDeviceId={deviceId} onDeviceClick={setDeviceId} />
+            <div className="space-y-3">
+              <DevicePanel devices={devices} selectedDeviceId={deviceId} onDeviceClick={setDeviceId} />
+              <Link
+                href="/settings"
+                className="clean-card p-3.5 flex items-center justify-between gap-2 text-xs font-semibold text-emerald-700 hover:border-emerald-300 transition-colors"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <Cpu size={15} />
+                  Kết nối thêm cảm biến IoT thực tế
+                </span>
+                <ArrowUpRight size={14} />
+              </Link>
+            </div>
             <div className="lg:col-span-2 space-y-5">
               <section className="grid grid-cols-2 xl:grid-cols-4 gap-3" aria-label={`${device.name} · ${metric.label}`}>
                 {cards.map(([label, value]) => <article key={label} className="clean-card p-4">
