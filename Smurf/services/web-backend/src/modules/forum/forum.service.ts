@@ -730,32 +730,31 @@ export class ForumService implements OnModuleDestroy {
     if (!comments.length) return null;
 
     const lines: string[] = [
-      `# ${post.title}`,
-      `Chủ đề: ${post.category}${post.crop_name ? ` | Cây trồng: ${post.crop_name}` : ''} | Trạng thái: ${post.status === 'RESOLVED' ? 'Đã giải quyết' : 'Chuyên gia đã trả lời'}`,
-      '',
-      '## Câu hỏi từ nhà nông',
-      post.content,
+      `## Giải đáp Chuyên gia: ${post.title}`,
+      `Chủ đề: ${post.category}${post.crop_name ? ` | Cây trồng: ${post.crop_name}` : ''} | Trạng thái: ${post.status === 'RESOLVED' ? 'Đã giải quyết' : 'Chuyên gia đã trả lời'}.`,
     ];
+
+    for (const c of comments) {
+      const badge = post.accepted_comment_id === c.id ? ' (Giải pháp được chọn)' : '';
+      lines.push(`Khuyến nghị từ ${c.author_name}${badge}: ${c.content}`);
+    }
+
+    lines.push('', `## Câu hỏi gốc & bối cảnh IoT`, post.content);
 
     const telemetry = parseJson<{ devices?: Record<string, Record<string, unknown>> } | null>(
       post.telemetry_snapshot_json,
       null,
     );
     if (telemetry?.devices) {
-      lines.push('', '## Số đo cảm biến tại thời điểm hỏi');
+      const summary: string[] = [];
       for (const [dev, vals] of Object.entries(telemetry.devices)) {
         const pairs = Object.entries(vals)
           .filter(([, v]) => v !== null && v !== undefined)
           .map(([k, v]) => `${k}=${v}`)
           .join(', ');
-        if (pairs) lines.push(`- ${dev}: ${pairs}`);
+        if (pairs) summary.push(`${dev} (${pairs})`);
       }
-    }
-
-    lines.push('', '## Giải đáp từ Chuyên gia nông nghiệp');
-    for (const c of comments) {
-      const badge = post.accepted_comment_id === c.id ? ' [Giải pháp được chọn]' : '';
-      lines.push(`### ${c.author_name}${badge}`, c.content, '');
+      if (summary.length) lines.push(`Số đo cảm biến lúc hỏi: ${summary.join(' · ')}.`);
     }
 
     return {

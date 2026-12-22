@@ -402,24 +402,23 @@ export default function AdminAccountsPage() {
                 <table className="min-w-full text-left text-sm">
                   <thead className="bg-slate-50 text-slate-500 text-xs font-semibold border-y border-slate-100">
                     <tr>
-                      <th className="p-3">Tài khoản</th>
-                      <th className="p-3">Vai trò</th>
-                      <th className="p-3">Trạng thái</th>
-                      <th className="p-3">Ngày tạo</th>
-                      <th className="p-3 text-right">Thao tác</th>
+                      <th className="py-2.5 px-2.5">Tài khoản</th>
+                      <th className="py-2.5 px-2">Vai trò</th>
+                      <th className="py-2.5 px-2">Trạng thái</th>
+                      <th className="py-2.5 px-2 text-right">Thao tác</th>
                     </tr>
                   </thead>
                   <tbody>
                     {!usersRes.data && !usersRes.error && (
                       <tr>
-                        <td colSpan={5} className="p-6 text-center text-slate-500 text-sm">
+                        <td colSpan={4} className="p-6 text-center text-slate-500 text-sm">
                           Đang tải danh sách tài khoản…
                         </td>
                       </tr>
                     )}
                     {usersRes.data && filtered.length === 0 && (
                       <tr>
-                        <td colSpan={5} className="p-6 text-center text-slate-500 text-sm">
+                        <td colSpan={4} className="p-6 text-center text-slate-500 text-sm">
                           Không có tài khoản nào khớp bộ lọc.
                         </td>
                       </tr>
@@ -435,10 +434,10 @@ export default function AdminAccountsPage() {
                         .toUpperCase();
                       return (
                         <tr key={item.id} className="border-b border-slate-100 hover:bg-slate-50/70">
-                          <td className="p-3">
-                            <div className="flex items-center gap-3">
+                          <td className="py-2.5 px-2.5">
+                            <div className="flex items-center gap-2.5">
                               <span
-                                className={`h-9 w-9 rounded-full text-xs font-bold flex items-center justify-center shrink-0 ${
+                                className={`h-8 w-8 rounded-full text-xs font-bold flex items-center justify-center shrink-0 ${
                                   item.role === "ADMIN"
                                     ? "bg-slate-900 text-white"
                                     : "bg-emerald-100 text-emerald-800"
@@ -447,20 +446,22 @@ export default function AdminAccountsPage() {
                                 {initials}
                               </span>
                               <div className="min-w-0">
-                                <p className="font-semibold text-slate-900 flex items-center gap-1.5">
-                                  <span className="truncate">{item.name}</span>
+                                <p className="font-semibold text-[13px] text-slate-900 flex items-center gap-1.5">
+                                  <span className="truncate max-w-[175px]">{item.name}</span>
                                   {isSelf && (
-                                    <span className="rounded-full bg-emerald-100 text-emerald-800 px-2 py-0.5 text-[10px] font-semibold">
+                                    <span className="rounded-full bg-emerald-100 text-emerald-800 px-1.5 py-0.5 text-[10px] font-semibold">
                                       Bạn
                                     </span>
                                   )}
                                 </p>
-                                <p className="text-xs text-slate-500 truncate">{item.email}</p>
+                                <p className="text-[11px] text-slate-500 truncate max-w-[195px]">
+                                  {item.email} · {formatDate(item.createdAt)}
+                                </p>
                               </div>
                             </div>
                           </td>
 
-                          <td className="p-3">
+                          <td className="py-2.5 px-2">
                             {isSelf ? (
                               <span className={`inline-flex rounded-full border px-2.5 py-0.5 text-xs font-semibold ${roleBadgeStyle(item.role)}`}>
                                 {item.roleLabel}
@@ -471,7 +472,7 @@ export default function AdminAccountsPage() {
                                 disabled={isBusy}
                                 value={item.role}
                                 onChange={e => handleUpdate(item, { role: e.target.value as RoleCode })}
-                                className={`rounded-lg border px-2.5 py-1 text-xs font-semibold cursor-pointer ${roleBadgeStyle(item.role)}`}
+                                className={`rounded-lg border px-2 py-1 text-xs font-semibold cursor-pointer ${roleBadgeStyle(item.role)}`}
                               >
                                 {ROLE_OPTIONS.map(opt => (
                                   <option key={opt.code} value={opt.code} className="bg-white text-slate-900">
@@ -482,7 +483,7 @@ export default function AdminAccountsPage() {
                             )}
                           </td>
 
-                          <td className="p-3">
+                          <td className="py-2.5 px-2">
                             <span
                               className={`status-badge ${
                                 item.active ? "status-badge-healthy" : "status-badge-critical"
@@ -492,9 +493,7 @@ export default function AdminAccountsPage() {
                             </span>
                           </td>
 
-                          <td className="p-3 text-xs font-mono text-slate-500">{formatDate(item.createdAt)}</td>
-
-                          <td className="p-3 text-right">
+                          <td className="py-2.5 px-2 text-right whitespace-nowrap">
                             <div className="inline-flex items-center gap-1.5">
                               <button
                                 type="button"
