@@ -124,10 +124,12 @@ services:
       - DB_FILE=/data/smurf_database.sqlite
       - ACCOUNT_DIR=/accounts
       - CROP_DIR=/profiles
+      - FORUM_DIR=/forum
     volumes:
       - ./services/database-saver/data:/data
       - agrimind-accounts:/accounts
       - crop-profiles:/profiles
+      - agrimind-forum:/forum
     ports:
       - "8000:8000"
     depends_on:
@@ -218,6 +220,13 @@ services:
       - LOCAL_LLM_MODEL=${LOCAL_LLM_MODEL:-qwen2.5-3b-instruct}
       - GEMINI_LLM_API_KEY=${GEMINI_LLM_API_KEY:-}
       - AGENT_CORE_PORT=8100
+      - CROP_DIR=/profiles
+      - RAG_DATA_DIR=/app/rag_data
+      - RAG_EMBED_MODE=${RAG_EMBED_MODE:-tfidf}
+      - RAG_EMBED_MODEL=${RAG_EMBED_MODEL:-nomic-embed-text}
+    volumes:
+      - crop-profiles:/profiles:ro
+      - agrimind-rag:/app/rag_data
     ports:
       - "8100:8100"
     depends_on:
@@ -247,6 +256,8 @@ services:
 volumes:
   agrimind-accounts:
   crop-profiles:
+  agrimind-forum:
+  agrimind-rag:
 
 networks:
   smurf-net:

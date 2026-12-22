@@ -28,6 +28,7 @@ interface AuthContextValue {
   user: AuthUser | null;
   email: string | null;
   isAdmin: boolean;
+  isExpert: boolean;
   error: string;
   refreshSession: () => Promise<void>;
   login: (email: string, password: string) => Promise<void>;
@@ -43,7 +44,25 @@ export function useAuth() {
   return ctx;
 }
 
-const ADMIN_ALLOWED_PATHS = new Set(["/admin/accounts", "/profile"]);
+function isCommunityOrKnowledge(path: string) {
+  return path === "/community" || path.startsWith("/community/") || path === "/knowledge" || path === "/profile";
+}
+
+function isAllowedRoute(role: RoleCode, path: string) {
+  if (role === "ADMIN") {
+    return path === "/admin/accounts" || isCommunityOrKnowledge(path);
+  }
+  if (role === "EXPERT") {
+    return isCommunityOrKnowledge(path);
+  }
+  return path !== "/login" && !path.startsWith("/admin");
+}
+
+function defaultHomeFor(role: RoleCode) {
+  if (role === "ADMIN") return "/admin/accounts";
+  if (role === "EXPERT") return "/community";
+  return "/";
+}
 
 export default function AuthProvider({ children }: { children: ReactNode }) {
   const pathname = usePathname();
@@ -55,6 +74,7 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState("");
 
   const isAdmin = user?.role === "ADMIN";
+  const isExpert = user?.role === "EXPERT";
 
   const refreshSession = useCallback(async () => {
     setError("");
@@ -66,7 +86,7 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
           email: session.email,
           name: session.name || session.email.split("@")[0] || "Người dùng",
           role: session.role,
-          roleLabel: session.roleLabel || (session.role === "ADMIN" ? "Quản trị viên" : "Người dùng"),
+          roleLabel: session.roleLabel || "Người dùng",
         });
         setStatus("authenticated");
       } else {
@@ -100,16 +120,12 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
       return;
     }
     if (status === "authenticated" && user) {
-      if (user.role === "ADMIN") {
-        if (!ADMIN_ALLOWED_PATHS.has(pathname)) {
-          router.replace("/admin/accounts");
-        }
-      } else if (pathname === "/login" || pathname.startsWith("/admin")) {
-        const target =
-          returnTo.current && returnTo.current !== "/login" && !returnTo.current.startsWith("/admin")
-            ? returnTo.current
-            : "/";
+      if (pathname === "/login") {
+        const candidate = returnTo.current;
+        const target = candidate && isAllowedRoute(user.role, candidate) ? candidate : defaultHomeFor(user.role);
         router.replace(target);
+      } else if (!isAllowedRoute(user.role, pathname)) {
+        router.replace(defaultHomeFor(user.role));
       }
     }
   }, [status, user, pathname, router]);
@@ -118,15 +134,9 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
     (result: AuthUser) => {
       setUser(result);
       setStatus("authenticated");
-      if (result.role === "ADMIN") {
-        router.replace("/admin/accounts");
-      } else {
-        const target =
-          returnTo.current && returnTo.current !== "/login" && !returnTo.current.startsWith("/admin")
-            ? returnTo.current
-            : "/";
-        router.replace(target);
-      }
+      const candidate = returnTo.current;
+      const target = candidate && isAllowedRoute(result.role, candidate) ? candidate : defaultHomeFor(result.role);
+      router.replace(target);
     },
     [router],
   );
@@ -163,7 +173,7 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
     try {
       await readApi("/auth/logout", { method: "POST" });
     } catch {
-      // Clear client auth view even if the server connection was interrupted.
+      // Clear local auth view even if backend connection was already interrupted.
     } finally {
       returnTo.current = "/";
       setUser(null);
@@ -177,6 +187,7 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
     user,
     email: user?.email ?? null,
     isAdmin,
+    isExpert,
     error,
     refreshSession,
     login,
@@ -187,10 +198,7 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
   let content: ReactNode = children;
 
   const redirectingRoute =
-    status === "authenticated" &&
-    user &&
-    ((user.role === "ADMIN" && !ADMIN_ALLOWED_PATHS.has(pathname)) ||
-      (user.role !== "ADMIN" && (pathname === "/login" || pathname.startsWith("/admin"))));
+    status === "authenticated" && user && (pathname === "/login" || !isAllowedRoute(user.role, pathname));
 
   if (status === "loading" || redirectingRoute) {
     content = (

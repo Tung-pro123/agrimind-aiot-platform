@@ -12,7 +12,7 @@ async function hasValidSession(request: Request) {
     });
     if (!response.ok) return false;
     const body = await response.json();
-    return Boolean(body?.email && body?.role !== "ADMIN");
+    return Boolean(body?.email && body?.role !== "ADMIN" && body?.role !== "EXPERT");
   } catch {
     return false;
   }

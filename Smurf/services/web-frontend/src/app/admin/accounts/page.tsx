@@ -22,6 +22,7 @@ import { readApi } from "../../lib/api";
 import type { AdminUserRecord, AdminUsersResponse, RoleCode } from "../../lib/types";
 
 const ROLE_OPTIONS: { code: RoleCode; label: string }[] = [
+  { code: "EXPERT", label: "Chuyên gia nông nghiệp" },
   { code: "MANAGER", label: "Quản lý nông trại" },
   { code: "TECHNICIAN", label: "Kỹ thuật viên" },
   { code: "SUPERVISOR", label: "Giám sát khu trồng" },
@@ -31,6 +32,7 @@ const ROLE_OPTIONS: { code: RoleCode; label: string }[] = [
 
 function roleBadgeStyle(role: RoleCode) {
   if (role === "ADMIN") return "bg-slate-900 text-white border-slate-800";
+  if (role === "EXPERT") return "bg-emerald-700 text-white border-emerald-700";
   if (role === "MANAGER") return "bg-emerald-50 text-emerald-800 border-emerald-200";
   if (role === "TECHNICIAN") return "bg-sky-50 text-sky-800 border-sky-200";
   if (role === "SUPERVISOR") return "bg-violet-50 text-violet-800 border-violet-200";
@@ -52,7 +54,7 @@ export default function AdminAccountsPage() {
 
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
-  const [role, setRole] = useState<RoleCode>("MANAGER");
+  const [role, setRole] = useState<RoleCode>("EXPERT");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
 
@@ -78,7 +80,7 @@ export default function AdminAccountsPage() {
   });
 
   const activeCount = users.filter(u => u.active).length;
-  const staffCount = users.filter(u => ["MANAGER", "TECHNICIAN", "SUPERVISOR"].includes(u.role)).length;
+  const staffCount = users.filter(u => ["EXPERT", "MANAGER", "TECHNICIAN", "SUPERVISOR"].includes(u.role)).length;
   const publicUserCount = users.filter(u => u.role === "USER").length;
 
   async function handleCreate(event: FormEvent) {

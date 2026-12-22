@@ -12,3 +12,4 @@ PyYAML>=6.0.1          # eval harness — loads golden_set.yaml
 scikit-learn>=1.4.0    # GradientBoostingRegressor, IsolationForest
 pandas>=2.2.0           # time-series feature engineering
 numpy>=1.26.0
+pypdf>=4.2.0            # optional PDF ingestion for RAG knowledge base

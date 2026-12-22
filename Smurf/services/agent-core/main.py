@@ -13,6 +13,8 @@ already made for the LLM client.
 from __future__ import annotations
 
 import logging
+import os
+from pathlib import Path
 
 import uvicorn
 from fastapi import FastAPI
@@ -23,9 +25,11 @@ from agent_core.kafka.consumer import AgentCoreConsumer
 from agent_core.kafka.producer import AgentEventProducer
 from agent_core.llm.openai_compat import OpenAICompatClient
 from agent_core.orchestrator import Orchestrator
+from agent_core.rag import HybridRetriever, RagQAService, RagStore
 from agent_core.state.store import FarmStateStore
 from api import plans, sessions, tasks
 from api.health import build_health_router
+from api.rag import build_rag_router
 from api.state import build_state_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -61,13 +65,35 @@ def create_app() -> FastAPI:
     # M2: Orchestrator
     orchestrator = Orchestrator(store, ledger, settings, producer, llm_client)
 
-    app = FastAPI(title="SMURF agent-core", version="0.3.0")
+    # Knowledge RAG store + Hybrid Retriever + Grounded QA
+    rag_dir = Path(os.getenv("RAG_DATA_DIR", "data/rag"))
+    rag_store = RagStore(rag_dir / "rag.sqlite")
+    rag_store.seed_knowledge_dir(Path(__file__).resolve().parent / "knowledge")
+    rag_retriever = HybridRetriever(
+        rag_store,
+        embed_mode=os.getenv("RAG_EMBED_MODE", "tfidf"),
+        embed_base_url=profile.base_url,
+        embed_model=os.getenv("RAG_EMBED_MODEL", "nomic-embed-text"),
+        embed_api_key=profile.api_key,
+    )
+    rag_qa = RagQAService(
+        rag_store,
+        rag_retriever,
+        farm_store=store,
+        llm_client=llm_client,
+        crop_dir=os.getenv("CROP_DIR", ""),
+        llm_timeout_sec=float(os.getenv("RAG_LLM_TIMEOUT_SEC", "45")),
+    )
+
+    app = FastAPI(title="SMURF agent-core", version="0.4.0")
     app.state.settings = settings
     app.state.store = store
     app.state.ledger = ledger
     app.state.consumer = consumer
     app.state.producer = producer
     app.state.orchestrator = orchestrator
+    app.state.rag_store = rag_store
+    app.state.rag_qa = rag_qa
 
     # M0/M1 routes
     app.include_router(build_health_router(settings, llm_client, store, consumer))
@@ -79,6 +105,9 @@ def create_app() -> FastAPI:
     app.include_router(plans.router)
     app.include_router(tasks.router)
 
+    # Knowledge RAG routes
+    app.include_router(build_rag_router(rag_store, rag_retriever, rag_qa))
+
     @app.on_event("startup")
     def _start_consumer() -> None:
         consumer.start()
@@ -87,6 +116,7 @@ def create_app() -> FastAPI:
     def _stop_consumer() -> None:
         consumer.stop()
         producer.close()
+        rag_store.close()
 
     return app
 

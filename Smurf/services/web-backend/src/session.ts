@@ -20,17 +20,18 @@ const cookieOptions = {
 };
 export const allowedOrigins = (process.env.WEB_ORIGINS || 'http://localhost:3000,http://127.0.0.1:3000').split(',');
 
-export type RoleCode = 'ADMIN' | 'USER' | 'MANAGER' | 'TECHNICIAN' | 'SUPERVISOR';
+export type RoleCode = 'ADMIN' | 'EXPERT' | 'USER' | 'MANAGER' | 'TECHNICIAN' | 'SUPERVISOR';
 
 export const ROLE_LABELS: Record<RoleCode, string> = {
   ADMIN: 'Quản trị viên',
+  EXPERT: 'Chuyên gia nông nghiệp',
   USER: 'Người dùng',
   MANAGER: 'Quản lý nông trại',
   TECHNICIAN: 'Kỹ thuật viên',
   SUPERVISOR: 'Giám sát khu trồng',
 };
 
-const VALID_ROLES = new Set<RoleCode>(['ADMIN', 'USER', 'MANAGER', 'TECHNICIAN', 'SUPERVISOR']);
+const VALID_ROLES = new Set<RoleCode>(['ADMIN', 'EXPERT', 'USER', 'MANAGER', 'TECHNICIAN', 'SUPERVISOR']);
 
 function normalizeRole(value: unknown): RoleCode | null {
   if (typeof value !== 'string') return null;
@@ -103,6 +104,7 @@ export class Sessions {
     `);
     this.ensureSchema();
     this.ensureDefaultAdmin();
+    this.ensureDefaultExpert();
   }
 
   private ensureSchema() {
@@ -144,6 +146,30 @@ export class Sessions {
     this.db.prepare(
       'INSERT INTO users (name, email, role, active, salt, digest, created_at) VALUES (?, ?, ?, 1, ?, ?, ?)',
     ).run(name, email, 'ADMIN', salt, digest, Date.now());
+  }
+
+  private ensureDefaultExpert() {
+    const expertExists = this.db.prepare("SELECT id FROM users WHERE role = 'EXPERT' LIMIT 1").get();
+    if (expertExists) return;
+
+    const email = (process.env.EXPERT_EMAIL || 'chuyengia@agrimind.vn').trim().toLowerCase();
+    const password = process.env.EXPERT_PASSWORD || 'Expert@123';
+    const name = process.env.EXPERT_NAME || 'KS. Lê Minh Khoa (Chuyên gia)';
+    const conflict = this.db.prepare('SELECT id FROM users WHERE email = ?').get(email);
+    if (conflict) return;
+
+    const salt = randomBytes(16).toString('hex');
+    const digest = scryptSync(password, salt, 64).toString('hex');
+    this.db.prepare(
+      'INSERT INTO users (name, email, role, active, salt, digest, created_at) VALUES (?, ?, ?, 1, ?, ?, ?)',
+    ).run(name, email, 'EXPERT', salt, digest, Date.now());
+  }
+
+  listExperts() {
+    const rows = this.db.prepare(
+      "SELECT id, name, email, role, active, created_at FROM users WHERE role = 'EXPERT' AND active = 1 ORDER BY id ASC",
+    ).all() as unknown as Omit<UserRow, 'salt' | 'digest'>[];
+    return rows.map(toPublicUser);
   }
 
   onModuleDestroy() { this.db.close(); }

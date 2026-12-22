@@ -103,12 +103,13 @@ export interface WSMessage {
   type: 'TELEMETRY_RAW' | 'WINDOW_MINUTE' | 'WINDOW_HOURLY' | 'ALERT_EVENT' | 'AI_FORECAST'
     | 'AGENT_EVENT' | 'AGENT_LOG' | 'AGENT_NOTIFICATION' | 'AGENT_VERIFICATION'
     | 'IRRIGATION_PLAN' | 'PLAN_STATUS_CHANGED' | 'INSPECTION_TASK' | 'TASK_STATUS_CHANGED'
-    | 'CROP_PROFILE_UPDATED';
+    | 'CROP_PROFILE_UPDATED' | 'FORUM_POST_CREATED' | 'FORUM_COMMENT_CREATED'
+    | 'FORUM_POST_UPDATED' | 'FORUM_POST_DELETED';
   data: any;
   timestamp: number;
 }
 
-export type RoleCode = 'ADMIN' | 'USER' | 'MANAGER' | 'TECHNICIAN' | 'SUPERVISOR';
+export type RoleCode = 'ADMIN' | 'EXPERT' | 'USER' | 'MANAGER' | 'TECHNICIAN' | 'SUPERVISOR';
 
 export interface AuthSession {
   needsSetup: boolean;
@@ -133,6 +134,116 @@ export interface AdminUsersResponse {
   total: number;
   roles: { code: RoleCode; label: string }[];
   data: AdminUserRecord[];
+}
+
+export interface ForumTelemetrySnapshot {
+  captured_at: number;
+  devices: Record<string, Record<string, number | string | null | undefined>>;
+}
+
+export interface ForumPost {
+  id: number;
+  authorId: number;
+  authorName: string;
+  authorRole: RoleCode;
+  authorRoleLabel: string;
+  title: string;
+  content: string;
+  category: string;
+  cropName: string;
+  status: 'OPEN' | 'EXPERT_ANSWERED' | 'RESOLVED';
+  acceptedCommentId: number | null;
+  telemetrySnapshot: ForumTelemetrySnapshot | null;
+  cropSnapshot: CropProfile | null;
+  images: string[];
+  likeCount: number;
+  commentCount: number;
+  likedByMe: boolean;
+  bookmarkedByMe: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ForumComment {
+  id: number;
+  postId: number;
+  parentId: number | null;
+  authorId: number;
+  authorName: string;
+  authorRole: RoleCode;
+  authorRoleLabel: string;
+  isExpertReply: boolean;
+  isAccepted: boolean;
+  content: string;
+  likeCount: number;
+  likedByMe: boolean;
+  createdAt: number;
+}
+
+export interface ForumPostsResponse {
+  total: number;
+  stats: { total: number; open: number; expertAnswered: number; resolved: number };
+  categories: string[];
+  experts: AdminUserRecord[];
+  data: ForumPost[];
+}
+
+export interface ForumPostDetailResponse {
+  post: ForumPost;
+  comments: ForumComment[];
+}
+
+export interface RagCitation {
+  src_id: string;
+  chunk_id: string;
+  doc_id: string;
+  title: string;
+  section: string;
+  snippet: string;
+  source_type: 'GUIDE' | 'EXPERT_FORUM' | 'UPLOADED_DOC' | string;
+  source_url: string;
+  crop_tags: string[];
+  uploaded_by: string;
+  score: number;
+}
+
+export interface RagAnswerResponse {
+  question: string;
+  answer_vi: string;
+  confidence: 'HIGH' | 'MEDIUM' | 'LOW';
+  mode: 'llm' | 'extractive_fallback' | 'fast_lookup' | 'insufficient_evidence' | string;
+  citations: RagCitation[];
+  farm_context?: {
+    crop_profile?: CropProfile | null;
+    devices?: Record<string, { freshness: string; age_sec: number | null; metrics: Record<string, number | string> }>;
+  } | null;
+  recommend_ask_expert: boolean;
+  suggested_followups: string[];
+  latency_ms: number;
+}
+
+export interface RagDocument {
+  doc_id: string;
+  title: string;
+  source_type: 'GUIDE' | 'EXPERT_FORUM' | 'UPLOADED_DOC' | string;
+  source_url: string;
+  crop_tags: string[];
+  uploaded_by: string;
+  chunk_count: number;
+  updated_at: number;
+}
+
+export interface RagHistoryItem {
+  id: number;
+  question: string;
+  answer_vi: string;
+  confidence: 'HIGH' | 'MEDIUM' | 'LOW';
+  mode: string;
+  citations: RagCitation[];
+  farm_context?: RagAnswerResponse['farm_context'];
+  recommend_ask_expert: boolean;
+  latency_ms: number;
+  created_at: number;
 }
 
 export interface CropProfile {

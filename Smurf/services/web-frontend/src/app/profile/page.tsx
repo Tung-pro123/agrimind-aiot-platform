@@ -8,9 +8,9 @@ import { useAuth } from "../components/AuthProvider";
 import { useWebSocket } from "../hooks/useWebSocket";
 
 export default function ProfilePage() {
-  const { user, isAdmin, logout } = useAuth();
+  const { user, isAdmin, isExpert, logout } = useAuth();
   const [signingOut, setSigningOut] = useState(false);
-  const connected = useWebSocket(() => {}, !isAdmin);
+  const connected = useWebSocket(() => {}, !isAdmin && !isExpert);
 
   const initials = (user?.name || user?.email || "A")
     .split(/\s+/)
@@ -70,7 +70,7 @@ export default function ProfilePage() {
                   <ShieldCheck size={14} className="text-emerald-700" /> Phạm vi truy cập
                 </dt>
                 <dd className="mt-1.5 font-semibold text-slate-900">
-                  {isAdmin ? "Quản lý tài khoản" : "Chức năng nông trại"}
+                  {isAdmin ? "Quản trị & Kiểm duyệt" : isExpert ? "Diễn đàn & Kho tri thức" : "Chức năng nông trại & Diễn đàn"}
                 </dd>
               </div>
             </dl>

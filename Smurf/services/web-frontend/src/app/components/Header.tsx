@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Bell, LogOut, ShieldCheck, WifiOff } from "lucide-react";
+import { Award, Bell, LogOut, ShieldCheck, WifiOff } from "lucide-react";
 import { useAuth } from "./AuthProvider";
 
 interface HeaderProps {
@@ -10,7 +10,7 @@ interface HeaderProps {
 }
 
 export default function Header({ title, connected = false }: HeaderProps) {
-  const { user, isAdmin, logout } = useAuth();
+  const { user, isAdmin, isExpert, logout } = useAuth();
 
   return (
     <header className="min-h-[72px] bg-white/90 backdrop-blur-md border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-3 px-5 md:px-7 md:sticky top-0 z-30 py-2.5">
@@ -20,7 +20,12 @@ export default function Header({ title, connected = false }: HeaderProps) {
         {isAdmin ? (
           <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700">
             <ShieldCheck size={14} className="text-emerald-700" />
-            Quản trị tài khoản
+            Quản trị viên
+          </span>
+        ) : isExpert ? (
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-800">
+            <Award size={14} className="text-emerald-700" />
+            Chuyên gia nông nghiệp
           </span>
         ) : (
           <>

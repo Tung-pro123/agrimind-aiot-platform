@@ -3,10 +3,13 @@
 import Link from "next/link";
 import {
   Activity,
+  Award,
+  BookOpen,
   BrainCircuit,
   ClipboardList,
   LayoutDashboard,
   Leaf,
+  MessagesSquare,
   Radio,
   Settings,
   ShieldCheck,
@@ -20,6 +23,8 @@ const userNavItems = [
   { name: "Overview", label: "Tổng quan", icon: LayoutDashboard, href: "/" },
   { name: "Live Sensors", label: "Cảm biến", icon: Activity, href: "/live-sensors" },
   { name: "Crops", label: "Cây trồng", icon: Leaf, href: "/crops" },
+  { name: "Community", label: "Diễn đàn", icon: MessagesSquare, href: "/community" },
+  { name: "Knowledge", label: "Hỏi đáp RAG", icon: BookOpen, href: "/knowledge" },
   { name: "Simulation", label: "Mô phỏng IoT", icon: Radio, href: "/simulation" },
   { name: "AI Insights", label: "Phân tích AI", icon: BrainCircuit, href: "/ai-insights" },
   { name: "Plans & Tasks", label: "Kế hoạch & việc", icon: ClipboardList, href: "/plans-tasks" },
@@ -27,15 +32,23 @@ const userNavItems = [
   { name: "Profile", label: "Tài khoản", icon: UserRound, href: "/profile" },
 ];
 
+const expertNavItems = [
+  { name: "Community", label: "Diễn đàn hỏi đáp", icon: MessagesSquare, href: "/community" },
+  { name: "Knowledge", label: "Kho tri thức RAG", icon: BookOpen, href: "/knowledge" },
+  { name: "Profile", label: "Tài khoản cá nhân", icon: UserRound, href: "/profile" },
+];
+
 const adminNavItems = [
   { name: "AdminAccounts", label: "Quản lý tài khoản", icon: Users, href: "/admin/accounts" },
+  { name: "Community", label: "Kiểm duyệt Diễn đàn", icon: MessagesSquare, href: "/community" },
+  { name: "Knowledge", label: "Kho tri thức RAG", icon: BookOpen, href: "/knowledge" },
   { name: "Profile", label: "Tài khoản cá nhân", icon: UserRound, href: "/profile" },
 ];
 
 export default function Sidebar({ activePage = "Overview" }: { activePage?: string }) {
-  const { user, isAdmin } = useAuth();
-  const navItems = isAdmin ? adminNavItems : userNavItems;
-  const homeHref = isAdmin ? "/admin/accounts" : "/";
+  const { user, isAdmin, isExpert } = useAuth();
+  const navItems = isAdmin ? adminNavItems : isExpert ? expertNavItems : userNavItems;
+  const homeHref = isAdmin ? "/admin/accounts" : isExpert ? "/community" : "/";
   const initials = (user?.name || user?.email || "A")
     .split(/\s+/)
     .map(part => part[0])
@@ -56,12 +69,12 @@ export default function Sidebar({ activePage = "Overview" }: { activePage?: stri
               : "bg-gradient-to-br from-emerald-600 to-emerald-700"
           }`}
         >
-          {isAdmin ? <ShieldCheck size={20} /> : <Sprout size={20} />}
+          {isAdmin ? <ShieldCheck size={20} /> : isExpert ? <Award size={20} /> : <Sprout size={20} />}
         </span>
         <span className="flex flex-col">
           <span className="text-[17px] font-bold tracking-tight text-slate-900 leading-tight">AgriMind</span>
           <span className={`text-[11px] font-semibold ${isAdmin ? "text-slate-600" : "text-emerald-700"}`}>
-            {isAdmin ? "Cổng Quản trị tài khoản" : "Đội SMURF · Smart Farm"}
+            {isAdmin ? "Cổng Quản trị hệ thống" : isExpert ? "Cổng Chuyên gia nông nghiệp" : "Đội SMURF · Smart Farm"}
           </span>
         </span>
       </Link>

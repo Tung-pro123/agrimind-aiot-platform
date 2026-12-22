@@ -2,19 +2,31 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { Bot, Send, X } from "lucide-react";
+import { ArrowUpRight, BookOpen, Bot, Send, Sparkles, X } from "lucide-react";
 import { apiUrl, notifyUnauthorized, readApi } from "../lib/api";
-import type { AgentEvent, AgentSessionResponse, ChatMessage } from "../lib/types";
+import type { AgentEvent, AgentSessionResponse, ChatMessage, RagAnswerResponse, RagCitation } from "../lib/types";
 
-const quickActions = [
-  "Tóm tắt trạng thái các cảm biến",
-  "Có thiết bị nào cần kiểm tra?",
-  "Đề xuất kế hoạch tưới nếu cần",
+const ragQuickActions = [
+  "Độ ẩm đất 42% với cà chua ra hoa có cần tưới thêm không?",
+  "Máy bơm PUMP_01 chạy 850W mà lưu lượng 0 cần kiểm tra gì?",
+  "Trồng nha đam độ ẩm đất bao nhiêu là phù hợp?",
 ];
+
+const agentQuickActions = [
+  "Đề xuất kế hoạch tưới cho khu A",
+  "Kiểm tra sự cố máy bơm PUMP_01",
+];
+
 const terminalLabels: Record<string, string> = { COMPLETED: "Đã hoàn tất", FAILED: "Xử lý thất bại" };
 
+interface RichChatMessage extends ChatMessage {
+  citations?: RagCitation[];
+  escalateHref?: string;
+}
+
 export default function ChatPanel({ isOpen, onClose }: { isOpen: boolean; onClose: () => void }) {
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [chatMode, setChatMode] = useState<"rag" | "agent">("rag");
+  const [messages, setMessages] = useState<RichChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [phase, setPhase] = useState("");
   const [problem, setProblem] = useState("");
@@ -27,24 +39,62 @@ export default function ChatPanel({ isOpen, onClose }: { isOpen: boolean; onClos
   useEffect(() => { end.current?.scrollIntoView({ block: "nearest" }); }, [messages, phase, problem, isOpen]);
   useEffect(() => () => active.current?.abort(), []);
 
-  function append(content: string, role: ChatMessage["role"], agent?: string) {
-    setMessages(previous => [...previous, { id: `${Date.now()}-${previous.length}`, role, content, agent_name: agent, timestamp: Date.now() }]);
+  function append(
+    content: string,
+    role: ChatMessage["role"],
+    agent?: string,
+    extra?: { citations?: RagCitation[]; escalateHref?: string },
+  ) {
+    setMessages(previous => [
+      ...previous,
+      {
+        id: `${Date.now()}-${previous.length}`,
+        role,
+        content,
+        agent_name: agent,
+        timestamp: Date.now(),
+        ...extra,
+      },
+    ]);
   }
 
-  async function send(question: string) {
-    const text = question.trim();
-    if (!text || active.current) return;
+  async function sendRag(text: string) {
+    const controller = new AbortController();
+    active.current = controller;
+    setPhase("Đang tra cứu kho tri thức RAG…");
+    try {
+      const res = await readApi<RagAnswerResponse>("/rag/ask", {
+        method: "POST",
+        signal: controller.signal,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question: text, include_farm_context: true, top_k: 4 }),
+      });
+      const escalateHref = res.recommend_ask_expert
+        ? `/community?compose=1&title=${encodeURIComponent(text.slice(0, 140))}&content=${encodeURIComponent(text)}`
+        : undefined;
+      append(res.answer_vi, "assistant", `AgriMind RAG · ${res.latency_ms}ms`, {
+        citations: res.citations,
+        escalateHref,
+      });
+    } catch (error) {
+      setProblem(error instanceof Error ? error.message : "Không tra cứu được RAG.");
+    } finally {
+      active.current = null;
+      setPhase("");
+    }
+  }
+
+  async function sendAgent(text: string) {
     const controller = new AbortController();
     active.current = controller;
     const timeout = setTimeout(() => controller.abort(), 120000);
-    setInput("");
-    setProblem("");
     setSessionId("");
     setPhase("Đang tạo phiên agent…");
-    append(text, "user");
     try {
       const created = await readApi<AgentSessionResponse>("/agent/sessions", {
-        method: "POST", signal: controller.signal, headers: { "Content-Type": "application/json" },
+        method: "POST",
+        signal: controller.signal,
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ user_request: text }),
       });
       if (!created.session_id) throw new Error("Máy chủ chưa trả về mã phiên.");
@@ -102,31 +152,142 @@ export default function ChatPanel({ isOpen, onClose }: { isOpen: boolean; onClos
     }
   }
 
+  async function send(question: string) {
+    const text = question.trim();
+    if (!text || active.current) return;
+    setInput("");
+    setProblem("");
+    append(text, "user");
+    if (chatMode === "rag") {
+      await sendRag(text);
+    } else {
+      await sendAgent(text);
+    }
+  }
+
   if (!isOpen) return null;
-  return <section aria-label="Trợ lý trại" className="fixed z-50 bottom-3 right-3 w-[min(calc(100vw-1.5rem),470px)] h-[min(670px,calc(100dvh-1.5rem))] flex flex-col bg-white border border-slate-200 rounded-xl shadow-2xl">
-    <header className="flex items-center justify-between gap-3 px-4 py-3 border-b border-slate-200">
-      <h2 className="font-bold flex items-center gap-2"><Bot size={20} className="text-emerald-700" /> Trợ lý AgriMind</h2>
-      <button type="button" onClick={onClose} aria-label="Đóng trợ lý" className="text-slate-600 p-2"><X size={20} /></button>
-    </header>
-    <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3" aria-live="polite">
-      {!messages.length && <div className="space-y-2">
-        <p className="text-sm text-slate-600">Hỏi về cảm biến, kế hoạch tưới hoặc kiểm tra thiết bị.</p>
-        {quickActions.map(text => <button type="button" key={text} onClick={() => send(text)} className="block text-left rounded-md border border-slate-200 px-3 py-2 text-sm hover:bg-emerald-50">{text}</button>)}
-      </div>}
-      {messages.map(message => <article key={message.id} className={`rounded-lg p-3 text-sm whitespace-pre-wrap break-words ${message.role === "user" ? "ml-8 bg-emerald-50" : "mr-8 bg-slate-100"}`}>
-        {message.agent_name && <h3 className="mb-1 text-xs font-semibold text-slate-600">{message.agent_name}</h3>}
-        {message.content}
-      </article>)}
-      {phase && <div className="flex justify-between items-center gap-3 text-xs text-slate-600">
-        <span>{phase}</span><button type="button" className="text-emerald-700 font-semibold" onClick={() => active.current?.abort()}>Dừng theo dõi</button>
-      </div>}
-      {problem && <p role="alert" className="bg-red-50 rounded-md text-red-800 p-3 text-sm">{problem}</p>}
-      {sessionId && <Link href="/plans-tasks" className="block text-xs font-semibold text-emerald-700">Xem kế hoạch và tác vụ của hệ thống</Link>}
-      <div ref={end} />
-    </div>
-    <form className="p-3 flex gap-2 border-t border-slate-200" onSubmit={event => { event.preventDefault(); send(input); }}>
-      <input ref={inputRef} value={input} onChange={event => setInput(event.target.value)} className="min-w-0 flex-1 rounded-md border border-slate-300 p-2 text-sm" placeholder="Gửi câu hỏi…" aria-label="Câu hỏi" />
-      <button type="submit" disabled={!!phase || !input.trim()} className="rounded-md bg-emerald-700 text-white px-3 disabled:opacity-50" aria-label="Gửi câu hỏi"><Send size={16} /></button>
-    </form>
-  </section>;
+  const quickList = chatMode === "rag" ? ragQuickActions : agentQuickActions;
+
+  return (
+    <section aria-label="Trợ lý AgriMind" className="fixed z-50 bottom-3 right-3 w-[min(calc(100vw-1.5rem),470px)] h-[min(680px,calc(100dvh-1.5rem))] flex flex-col bg-white border border-slate-200 rounded-2xl shadow-2xl overflow-hidden">
+      <header className="px-4 py-3 border-b border-slate-200 space-y-2.5 bg-white">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="font-bold flex items-center gap-2 text-slate-900">
+            <Bot size={20} className="text-emerald-700" /> Trợ lý AgriMind
+          </h2>
+          <div className="flex items-center gap-2">
+            <Link href="/knowledge" onClick={onClose} className="text-xs font-semibold text-emerald-700 hover:underline inline-flex items-center gap-0.5">
+              Mở toàn trang <ArrowUpRight size={13} />
+            </Link>
+            <button type="button" onClick={onClose} aria-label="Đóng trợ lý" className="text-slate-500 hover:text-slate-800 p-1.5 rounded-lg">
+              <X size={18} />
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1 text-xs font-semibold">
+          <button
+            type="button"
+            onClick={() => setChatMode("rag")}
+            className={`rounded-lg py-1.5 flex items-center justify-center gap-1.5 transition-all ${
+              chatMode === "rag" ? "bg-white text-emerald-800 shadow-sm" : "text-slate-500 hover:text-slate-800"
+            }`}
+          >
+            <Sparkles size={13} /> Hỏi tri thức (RAG)
+          </button>
+          <button
+            type="button"
+            onClick={() => setChatMode("agent")}
+            className={`rounded-lg py-1.5 flex items-center justify-center gap-1.5 transition-all ${
+              chatMode === "agent" ? "bg-white text-emerald-800 shadow-sm" : "text-slate-500 hover:text-slate-800"
+            }`}
+          >
+            <Bot size={13} /> Lệnh vận hành (Agent)
+          </button>
+        </div>
+      </header>
+
+      <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3 bg-[#F6F8F7]/60" aria-live="polite">
+        {!messages.length && (
+          <div className="space-y-2">
+            <p className="text-xs text-slate-600">
+              {chatMode === "rag"
+                ? "Hỏi đáp kiến thức cây trồng, xử lý sự cố từ Cẩm nang & Chuyên gia Diễn đàn."
+                : "Yêu cầu Multi-Agent lập kế hoạch tưới khu A hoặc tạo phiếu kiểm tra thiết bị."}
+            </p>
+            {quickList.map(text => (
+              <button
+                type="button"
+                key={text}
+                onClick={() => send(text)}
+                className="w-full block text-left rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-medium text-slate-700 hover:border-emerald-400 hover:bg-emerald-50/40"
+              >
+                {text}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {messages.map(message => (
+          <article
+            key={message.id}
+            className={`rounded-2xl p-3.5 text-sm whitespace-pre-wrap break-words ${
+              message.role === "user"
+                ? "ml-8 bg-emerald-700 text-white"
+                : "mr-4 bg-white border border-slate-200 text-slate-800 shadow-sm"
+            }`}
+          >
+            {message.agent_name && (
+              <h3 className="mb-1 text-[11px] font-bold text-emerald-700">{message.agent_name}</h3>
+            )}
+            <p className="text-[13px] leading-relaxed">{message.content}</p>
+            {message.citations && message.citations.length > 0 && (
+              <div className="mt-2 pt-2 border-t border-slate-100 flex flex-wrap gap-1.5">
+                {message.citations.map(c => (
+                  <span key={c.chunk_id} className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
+                    <BookOpen size={11} /> {c.title}
+                  </span>
+                ))}
+              </div>
+            )}
+            {message.escalateHref && (
+              <Link href={message.escalateHref} onClick={onClose} className="mt-2 inline-flex items-center gap-1 text-xs font-bold text-emerald-700 hover:underline">
+                Hỏi Chuyên gia trên Diễn đàn <ArrowUpRight size={13} />
+              </Link>
+            )}
+          </article>
+        ))}
+
+        {phase && (
+          <div className="flex justify-between items-center gap-3 text-xs text-slate-600">
+            <span>{phase}</span>
+            <button type="button" className="text-emerald-700 font-semibold" onClick={() => active.current?.abort()}>
+              Dừng theo dõi
+            </button>
+          </div>
+        )}
+        {problem && <p role="alert" className="bg-rose-50 border border-rose-200 rounded-xl text-rose-700 p-3 text-xs">{problem}</p>}
+        {sessionId && (
+          <Link href="/plans-tasks" onClick={onClose} className="block text-xs font-semibold text-emerald-700 hover:underline">
+            Xem kế hoạch và tác vụ của hệ thống →
+          </Link>
+        )}
+        <div ref={end} />
+      </div>
+
+      <form className="p-3 flex gap-2 border-t border-slate-200 bg-white" onSubmit={event => { event.preventDefault(); send(input); }}>
+        <input
+          ref={inputRef}
+          value={input}
+          onChange={event => setInput(event.target.value)}
+          className="input-field min-w-0 flex-1 py-2 text-sm"
+          placeholder={chatMode === "rag" ? "Hỏi tri thức cây trồng, sâu bệnh, IoT…" : "Yêu cầu lập kế hoạch tưới hoặc kiểm tra…"}
+          aria-label="Câu hỏi"
+        />
+        <button type="submit" disabled={!!phase || !input.trim()} className="btn-primary py-2 px-3.5" aria-label="Gửi câu hỏi">
+          <Send size={16} />
+        </button>
+      </form>
+    </section>
+  );
 }
