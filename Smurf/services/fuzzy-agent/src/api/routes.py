@@ -11,9 +11,6 @@ api_bp = Blueprint('api', __name__)
 predictive_service = SensorPredictorService()
 fuzzy_agent = FuzzyAgent()
 
-# Khởi chạy luồng consume message từ RabbitMQ khi ứng dụng start
-broker.start_consumer_thread()
-
 @api_bp.route('/health', methods=['GET'])
 def health_check():
     return jsonify({"status": "ok", "message": "AI Backend is running"})
@@ -24,8 +21,8 @@ def process_data():
     Endpoint nhận dữ liệu time-series (mảng 10 phần tử cho mỗi cảm biến).
     Dự đoán ra 1h tới, và đưa vào điều khiển mờ (Fuzzy).
     """
-    data = request.json
-    if not data:
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not data:
         return jsonify({"error": "No input data provided"}), 400
 
     # Các trường dữ liệu bây giờ hoàn toàn đồng nhất giữa API, ML và Fuzzy Logic:
@@ -72,6 +69,7 @@ def process_data():
     # 3. Đóng gói JSON Output
     result = {
         "task_id": task_id,
+        "input_data": data,
         "predictive": predicted_values,
         "fuzzy": fuzzy_output
     }
@@ -80,13 +78,12 @@ def process_data():
 
     # 5. Publish ra Output Topic
     from src.core.config import Config
-    broker.publish_message(Config.TOPIC_FORECASTS, result)
-    broker.publish_message(Config.TOPIC_ALERTS, result)
+    published = broker.publish_message(Config.OUTPUT_TOPIC, result)
 
     return jsonify({
         "status": "success",
         "task_id": task_id,
-        "message": "Processed successfully, result sent to Topic and API",
+        "published": published,
         "result": result
     })
 

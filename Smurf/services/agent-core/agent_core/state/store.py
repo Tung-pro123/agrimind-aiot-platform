@@ -120,21 +120,28 @@ class FarmStateStore:
                 reading.source_topic,
             ),
         )
-        self._conn.commit()
-
     # --- ingestion -------------------------------------------------------
 
     def update_from_raw(self, payload: dict) -> list[DeviceReading]:
         readings = parse_raw(payload)
+        self.update_readings(readings)
+        return readings
+
+    def update_readings(self, readings: list[DeviceReading]) -> None:
+        """Persist only the latest sample per metric in one transaction per poll."""
         with self._lock:
+            pending = {}
             for reading in readings:
                 key = (reading.device_id, reading.metric)
-                existing = self._latest.get(key)
+                existing = pending.get(key) or self._latest.get(key)
                 if existing is not None and existing.observed_at > reading.observed_at:
                     continue  # out-of-order message, keep the newer one
-                self._latest[key] = reading
-                self._persist_latest(reading)
-        return readings
+                pending[key] = reading
+            if self._conn is not None:
+                with self._conn:
+                    for reading in pending.values():
+                        self._persist_latest(reading)
+            self._latest.update(pending)
 
     def update_from_window(self, payload: dict) -> None:
         parsed = parse_window(payload)

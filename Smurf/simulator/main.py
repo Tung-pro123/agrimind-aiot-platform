@@ -1,8 +1,10 @@
 import json
 import logging
-import math
 import random
 import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Lock, Thread
+from uuid import uuid4
 from pathlib import Path
 import paho.mqtt.client as mqtt
 try:
@@ -19,10 +21,46 @@ STATIONS_FILE = Path(__file__).parent / "data" / "stations.json"
 KAFKA_BROKERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
 MQTT_HOST = os.getenv("MQTT_BROKER_HOST", "localhost")
 MQTT_PORT = int(os.getenv("MQTT_BROKER_PORT", "1883"))
+MQTT_TRANSPORT = os.getenv("MQTT_TRANSPORT", "tcp")
+MQTT_USE_TLS = os.getenv("MQTT_USE_TLS", "false").lower() in ("true", "1", "yes")
+MQTT_WS_PATH = os.getenv("MQTT_WS_PATH", "/mqtt")
 MQTT_USER = os.getenv("MQTT_USERNAME", "")
 MQTT_PASS = os.getenv("MQTT_PASSWORD", "")
-MQTT_BASE_TOPIC = os.getenv("MQTT_TOPIC_WEATHER", "hackathon/smurf/test/telemetry").rstrip("/#")
+MQTT_TOPIC = os.getenv("MQTT_TOPIC_WEATHER", "hackathon/smurf/test/telemetry")
+MQTT_BASE_TOPIC = MQTT_TOPIC.removesuffix("/#").removesuffix("/+")
 TOPIC_RAW = os.getenv("TOPIC_RAW", "topic_raw")
+SIMULATOR_TRANSPORT = os.getenv("SIMULATOR_TRANSPORT", "mqtt")
+MODES = ("normal", "storm", "rain", "drought", "pump_fault", "paused")
+
+
+def serve_controls(simulator):
+    # Private Compose network only. Never accept arbitrary sensor payloads or destinations.
+    class Handler(BaseHTTPRequestHandler):
+        def reply(self, status, data):
+            body = json.dumps(data).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            if self.path != "/state":
+                return self.send_error(404)
+            self.reply(200, simulator.snapshot())
+
+        def do_POST(self):
+            mode = self.path.removeprefix("/mode/")
+            if not self.path.startswith("/mode/") or mode not in MODES:
+                return self.send_error(400)
+            simulator.set_mode(mode)
+            self.reply(200, simulator.snapshot())
+
+    server = HTTPServer(("0.0.0.0", 8081), Handler)
+    Thread(target=server.serve_forever, daemon=True).start()
 
 class SmartAgriSimulator:
     """
@@ -35,15 +73,35 @@ class SmartAgriSimulator:
     - SUN_01: lux (lx)
     """
     def __init__(self):
+        self.lock = Lock()
+        self.set_mode("normal")
         self.devices = self._load_devices()
-        self.mqtt_client = mqtt.Client(client_id=f"smurf-agri-sim-{int(time.time())}", protocol=mqtt.MQTTv311)
+        self.mqtt_client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,
+                                       client_id=f"smurf-agri-sim-{uuid4().hex[:12]}",
+                                       transport=MQTT_TRANSPORT)
         if MQTT_USER:
             self.mqtt_client.username_pw_set(MQTT_USER, MQTT_PASS)
+        if MQTT_TRANSPORT == "websockets":
+            self.mqtt_client.ws_set_options(path=MQTT_WS_PATH)
+        if MQTT_USE_TLS:
+            self.mqtt_client.tls_set()
         self.kafka_producer = None
         self.is_running = False
         self.pump_active = False
         self.tank_level = 85.0
         self.soil_moisture = 42.0
+
+    def set_mode(self, mode):
+        with self.lock:
+            self.mode = mode
+            self.run_id = uuid4().hex
+            self.started_at = time.time()
+            self.cycles = 0
+
+    def snapshot(self):
+        with self.lock:
+            return dict(mode=self.mode, run_id=self.run_id, started_at=self.started_at,
+                        cycles=self.cycles, connected=self.mqtt_client.is_connected())
 
     def _load_devices(self):
         if STATIONS_FILE.exists():
@@ -59,25 +117,18 @@ class SmartAgriSimulator:
         ]
 
     def connect_mqtt(self):
-        try:
-            self.mqtt_client.connect(MQTT_HOST, MQTT_PORT, keepalive=60)
-            self.mqtt_client.loop_start()
-            logger.info(f"✓ Simulator connected to MQTT Broker ({MQTT_HOST}:{MQTT_PORT})")
-        except Exception as e:
-            logger.warning(f"Could not connect simulator to MQTT: {e}")
+        self.mqtt_client.connect_async(MQTT_HOST, MQTT_PORT, keepalive=60)
+        self.mqtt_client.loop_start()
+        logger.info("Simulator connecting to MQTT broker %s:%d", MQTT_HOST, MQTT_PORT)
 
     def init_kafka(self):
         if KafkaProducer is None:
-            return
-        try:
-            self.kafka_producer = KafkaProducer(
-                bootstrap_servers=KAFKA_BROKERS.split(","),
-                value_serializer=lambda v: json.dumps(v).encode("utf-8"),
-                key_serializer=lambda k: k.encode("utf-8") if k else None
-            )
-            logger.info(f"✓ Simulator initialized fallback Kafka producer: {KAFKA_BROKERS}")
-        except Exception as e:
-            logger.warning(f"Kafka direct producer not available: {e}")
+            raise RuntimeError("Kafka transport requires kafka-python-ng")
+        self.kafka_producer = KafkaProducer(
+            bootstrap_servers=KAFKA_BROKERS.split(","),
+            value_serializer=lambda v: json.dumps(v).encode("utf-8"),
+            key_serializer=lambda k: k.encode("utf-8"),
+        )
 
     def generate_device_reading(self, dev: dict) -> dict:
         now = time.time()
@@ -85,6 +136,7 @@ class SmartAgriSimulator:
         payload = {
             "device_code": code,
             "device_id": code,
+            "station_id": code,
             "name": dev["name"],
             "timestamp": now,
             "event_time": now
@@ -125,13 +177,59 @@ class SmartAgriSimulator:
         elif code == "SUN_01":
             payload["lux"] = round(45000 + random.uniform(-2000, 3000), 0)
 
+        if code == "WEATHER_01":
+            payload.update(wind_speed=round(random.uniform(1, 4), 1), rainfall=0.0)
         return payload
+
+    def demo_batch(self):
+        # Keep a stable baseline for repeated local experiments. The detector
+        # receives measurements and an opaque run ID, never the selected mode.
+        wet = self.mode in ("rain", "storm")
+        dry = self.mode == "drought"
+        self.pump_active = self.mode == "pump_fault" or (self.mode == "normal" and self.cycles % 60 >= 45)
+        if self.tank_level < 55:
+            self.tank_level = 85
+        if self.soil_moisture > 58:
+            self.soil_moisture = 42
+        for device in self.devices:
+            sample = self.generate_device_reading(device)
+            code = sample["device_id"]
+            sample["simulation_id"] = self.run_id
+            if code == "WEATHER_01" and wet:
+                wind = random.uniform(21, 29) if self.mode == "storm" else random.uniform(3, 6)
+                sample.update(wind_speed=round(wind, 1), rainfall=round(random.uniform(42, 65), 1),
+                              humidity=round(random.uniform(92, 99), 1), temperature=24.5)
+            elif code == "WEATHER_01" and dry:
+                sample.update(temperature=39.5, humidity=32.0)
+            elif code == "SOIL_01" and (dry or wet):
+                sample["soil_moisture"] = round(random.uniform(14, 19) if dry else random.uniform(78, 85), 1)
+            elif code == "SUN_01" and (dry or wet):
+                sample["lux"] = 82000 if dry else 2200
+            elif code == "PUMP_01" and self.mode == "pump_fault":
+                sample["flow_rate"] = 0.0
+            yield sample
 
     def run_loop(self, interval_sec: float = 2.0):
         self.is_running = True
-        self.connect_mqtt()
-        self.init_kafka()
+        if SIMULATOR_TRANSPORT == "mqtt":
+            self.connect_mqtt()
+        elif SIMULATOR_TRANSPORT == "kafka":
+            self.init_kafka()
+        else:
+            raise ValueError("SIMULATOR_TRANSPORT must be mqtt or kafka")
         logger.info(f"🌾 Starting Smart Agriculture simulation for {len(self.devices)} devices (Interval: {interval_sec}s)...")
+
+        if os.getenv("DEMO_CONTROLS") == "1" and SIMULATOR_TRANSPORT == "mqtt" and MQTT_HOST == "mosquitto":
+            serve_controls(self)
+            while self.is_running:
+                with self.lock:
+                    if self.mode != "paused" and self.mqtt_client.is_connected():
+                        for reading in self.demo_batch():
+                            topic = f"{MQTT_BASE_TOPIC}/{reading['device_id']}" if MQTT_TOPIC.endswith("/+") else MQTT_BASE_TOPIC
+                            self.mqtt_client.publish(topic, json.dumps(reading, ensure_ascii=False))
+                        self.cycles += 1
+                time.sleep(interval_sec)
+            return
 
         iteration = 0
         while self.is_running:
@@ -142,20 +240,11 @@ class SmartAgriSimulator:
 
             for dev in self.devices:
                 reading = self.generate_device_reading(dev)
-                code = dev["device_code"]
-                topic = f"{MQTT_BASE_TOPIC}/{code}"
-
-                try:
-                    self.mqtt_client.publish(topic, json.dumps(reading, ensure_ascii=False))
-                    self.mqtt_client.publish(MQTT_BASE_TOPIC, json.dumps(reading, ensure_ascii=False))
-                except Exception:
-                    pass
-
                 if self.kafka_producer:
-                    try:
-                        self.kafka_producer.send(TOPIC_RAW, key=code, value=reading)
-                    except Exception:
-                        pass
+                    self.kafka_producer.send(TOPIC_RAW, key=reading["device_id"], value=reading)
+                elif self.mqtt_client.is_connected():
+                    topic = f"{MQTT_BASE_TOPIC}/{reading['device_id']}" if MQTT_TOPIC.endswith("/+") else MQTT_BASE_TOPIC
+                    self.mqtt_client.publish(topic, json.dumps(reading, ensure_ascii=False))
 
             time.sleep(interval_sec)
 

@@ -1,5 +1,6 @@
 import unittest
-from app import create_app
+from unittest.mock import patch
+from src import create_app
 
 class TestAPI(unittest.TestCase):
     def setUp(self):
@@ -7,6 +8,9 @@ class TestAPI(unittest.TestCase):
         self.app = create_app()
         self.app.config['TESTING'] = True
         self.client = self.app.test_client()
+        publish = patch('src.api.routes.broker.publish_message', return_value=True)
+        self.publish = publish.start()
+        self.addCleanup(publish.stop)
 
     def test_health_check(self):
         response = self.client.get('/api/health')
@@ -33,7 +37,7 @@ class TestAPI(unittest.TestCase):
         # Dữ liệu hợp lệ với 10 phần tử
         payload = {
             "temperature": [25.1, 25.2, 25.3, 25.4, 25.5, 25.6, 25.7, 25.8, 25.9, 26.0],
-            "tank_level": [80, 81, 80, 79, 78, 80, 81, 80, 80, 80]
+            "level": [80, 81, 80, 79, 78, 80, 81, 80, 80, 80]
         }
         response = self.client.post('/api/process', json=payload)
         self.assertEqual(response.status_code, 200)
@@ -46,13 +50,13 @@ class TestAPI(unittest.TestCase):
         self.assertIn('predictive', result)
         self.assertIn('fuzzy', result)
         
-        # Đảm bảo LSTM đã ánh xạ tank_level -> level
         self.assertIn('level', result['predictive'])
         self.assertIn('temperature', result['predictive'])
         
         # Đảm bảo Fuzzy vẫn giữ nguyên kết quả cấu trúc
-        self.assertIn('quyết định', result['fuzzy'])
-        self.assertIn('nguyên nhân quyết định', result['fuzzy'])
+        self.assertIn('decision', result['fuzzy'])
+        self.assertIn('decision_reason', result['fuzzy'])
+        self.publish.assert_called_once()
 
 if __name__ == '__main__':
     unittest.main()

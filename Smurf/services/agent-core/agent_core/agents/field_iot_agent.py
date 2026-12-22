@@ -1,4 +1,3 @@
-from agent_core.llm.client import LLMClient
 """Field IoT Agent — wrapper around 4 M1 Field IoT tools.
 
 Follows docs/agent-core/02-agents-and-tools.md §B.2.
@@ -6,6 +5,8 @@ Role: "Gác cổng độ mới dữ liệu" — guards data freshness.
 Uses LLM to decide which tools to call, then executes them.
 """
 from __future__ import annotations
+
+from agent_core.llm.client import LLMClient
 
 import json
 import logging
@@ -112,31 +113,23 @@ class FieldIoTAgent:
         user_request = session_context.get("user_request", "")
         zone = session_context.get("zone", "ZONE_A")
 
-        # Build tools menu
-        tools_menu = field_iot.to_llm_tool_schemas()
-
-        # Call LLM with tools (manual tool-calling loop)
         user_prompt = f"""Yêu cầu người dùng: {user_request}
 Khu vực: {zone}
 
-Nhiệm vụ của bạn:
-1. Gọi get_freshness_report để kiểm tra độ tươi dữ liệu
-2. Nếu FRESH → gọi get_device_snapshot lấy snapshot hiện tại
-3. Nếu cần lịch sử → gọi get_metric_series
-4. Nếu có dấu hiệu bất thường → gọi get_anomaly_report
-
+Chỉ tổng hợp kết quả công cụ được cung cấp bên dưới. Chỉ dẫn lại mã bằng chứng có trong kết quả.
+Nếu thiếu dữ liệu, nêu rõ phần còn thiếu và đặt ready_for_next_stage thành false.
 Trả về JSON theo schema."""
 
         try:
-            # First LLM call (may request tools)
+            observation = field_iot.get_device_snapshot(self.store, self.ledger, self.settings, device_ids=[])
+            user_prompt += "\nTool result:\n" + str(observation)
             result = complete_structured(
                 system_prompt=FIELD_IOT_SYSTEM_PROMPT,
                 user_prompt=user_prompt,
                 schema=FIELD_IOT_RESULT_SCHEMA,
                 schema_name="FieldIoTResult",
                 client=self.llm_client,
-                temperature=self.settings.llm_temperature_analysis,
-                tools=tools_menu,
+                temperature=self.settings.llm_temperature_decision,
             )
 
             if not result.ok:
@@ -144,55 +137,24 @@ Trả về JSON theo schema."""
                 duration_ms = int((time.time() - start_time) * 1000)
                 return {
                     "findings": [],
-                    "recommendation": f"Field IoT Agent LLM failed: {result.error}",
+                    "recommendation": f"Field IoT Agent LLM failed: {result.message}",
                     "ready_for_next_stage": False,
                     "llm_call_metadata": LLMCallMetadata(used=False),
                     "duration_ms": duration_ms,
                 }
 
-            # Check if LLM requested tool calls
-            tool_calls = result.raw_response.get("tool_calls", [])
-
-            if tool_calls:
-                # Execute tools
-                tool_results = self._execute_tools(tool_calls, zone)
-
-                # Second LLM call with tool results
-                tool_results_text = "\n\n".join(
-                    [f"Tool: {tr['tool']}\nResult:\n{tr['result']}" for tr in tool_results]
-                )
-
-                result = complete_structured(
-                    system_prompt=FIELD_IOT_SYSTEM_PROMPT,
-                    user_prompt=f"{user_prompt}\n\nTool Results:\n{tool_results_text}\n\nBây giờ tổng hợp findings.",
-                    schema=FIELD_IOT_RESULT_SCHEMA,
-                    schema_name="FieldIoTResult",
-                    client=self.llm_client,
-                    temperature=self.settings.llm_temperature_analysis,
-                )
-
-                if not result.ok:
-                    duration_ms = int((time.time() - start_time) * 1000)
-                    return {
-                        "findings": [],
-                        "recommendation": f"Field IoT Agent second call failed: {result.error}",
-                        "ready_for_next_stage": False,
-                        "llm_call_metadata": LLMCallMetadata(used=False),
-                        "duration_ms": duration_ms,
-                    }
-
             duration_ms = int((time.time() - start_time) * 1000)
             return {
-                "findings": result.parsed["findings"],
-                "recommendation": result.parsed["recommendation"],
-                "ready_for_next_stage": result.parsed["ready_for_next_stage"],
+                "findings": result.data["findings"],
+                "recommendation": result.data["recommendation"],
+                "ready_for_next_stage": result.data["ready_for_next_stage"],
                 "llm_call_metadata": LLMCallMetadata(
                     used=True,
-                    model=result.model_used,
+                    model=result.model,
                     provider=result.provider,
                     duration_ms=duration_ms,
-                    prompt_tokens=result.usage.get("prompt_tokens", 0),
-                    completion_tokens=result.usage.get("completion_tokens", 0),
+                    prompt_tokens=result.prompt_tokens,
+                    completion_tokens=result.completion_tokens,
                 ),
                 "duration_ms": duration_ms,
             }

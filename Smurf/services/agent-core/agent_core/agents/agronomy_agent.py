@@ -1,4 +1,3 @@
-from agent_core.llm.client import LLMClient
 """Agronomy Agent — crop science and water demand estimation.
 
 Follows docs/agent-core/02-agents-and-tools.md §B.3.
@@ -6,6 +5,8 @@ Role: "Phán đoán nông học" — agronomic judgment (no raw calculation).
 Uses LLM to interpret agronomy tools and make recommendations.
 """
 from __future__ import annotations
+
+from agent_core.llm.client import LLMClient
 
 import json
 import logging
@@ -170,90 +171,51 @@ class AgronomyAgent:
         user_request = session_context.get("user_request", "")
         zone = session_context.get("zone", "ZONE_A")
         crop_type = session_context.get("crop_type", "cam")  # Default: orange
-        date_iso = session_context.get("date_iso", "2026-08-16")
+        date_iso = session_context.get("date_iso", to_iso(time.time())[:10])
 
-        # Build tools menu
-        tools_menu = _agronomy_tools_to_llm_schemas()
-
-        # Call LLM with tools
         user_prompt = f"""Yêu cầu người dùng: {user_request}
 Khu vực: {zone}
 Loại cây trồng: {crop_type}
 Ngày: {date_iso}
 
-Nhiệm vụ của bạn:
-1. Gọi estimate_et0 để ước tính bốc thoát hơi nước
-2. Gọi estimate_water_demand để tính lượng nước cần tưới
-3. Nếu cần dự báo → gọi forecast_soil_moisture
-4. Xem xét timing: nên tưới ngay hay hoãn (vì nhiệt độ, ánh sáng)
-
+Chỉ tổng hợp kết quả công cụ được cung cấp bên dưới. Chỉ dẫn lại mã bằng chứng có trong kết quả.
+Nếu thiếu dữ liệu, nêu rõ phần còn thiếu và đặt ready_for_next_stage thành false.
 Trả về JSON theo schema."""
 
         try:
-            # First LLM call (may request tools)
+            observation = agronomy.forecast_soil_moisture(self.store, self.ledger, self.settings, zone=zone, horizon_hours=1)
+            user_prompt += "\nTool result:\n" + str(observation)
             result = complete_structured(
                 system_prompt=AGRONOMY_SYSTEM_PROMPT,
                 user_prompt=user_prompt,
                 schema=AGRONOMY_RESULT_SCHEMA,
                 schema_name="AgronomyResult",
                 client=self.llm_client,
-                temperature=self.settings.llm_temperature_analysis,
-                tools=tools_menu,
+                temperature=self.settings.llm_temperature_decision,
             )
 
             if not result.ok:
                 duration_ms = int((time.time() - start_time) * 1000)
                 return {
                     "findings": [],
-                    "recommendation": f"Agronomy Agent LLM failed: {result.error}",
+                    "recommendation": f"Agronomy Agent LLM failed: {result.message}",
                     "ready_for_next_stage": False,
                     "llm_call_metadata": LLMCallMetadata(used=False),
                     "duration_ms": duration_ms,
                 }
 
-            # Check if LLM requested tool calls
-            tool_calls = result.raw_response.get("tool_calls", [])
-
-            if tool_calls:
-                # Execute tools
-                tool_results = self._execute_tools(tool_calls, zone, crop_type, date_iso)
-
-                # Second LLM call with tool results
-                tool_results_text = "\n\n".join(
-                    [f"Tool: {tr['tool']}\nResult:\n{tr['result']}" for tr in tool_results]
-                )
-
-                result = complete_structured(
-                    system_prompt=AGRONOMY_SYSTEM_PROMPT,
-                    user_prompt=f"{user_prompt}\n\nTool Results:\n{tool_results_text}\n\nBây giờ tổng hợp findings.",
-                    schema=AGRONOMY_RESULT_SCHEMA,
-                    schema_name="AgronomyResult",
-                    client=self.llm_client,
-                    temperature=self.settings.llm_temperature_analysis,
-                )
-
-                if not result.ok:
-                    duration_ms = int((time.time() - start_time) * 1000)
-                    return {
-                        "findings": [],
-                        "recommendation": f"Agronomy Agent second call failed: {result.error}",
-                        "ready_for_next_stage": False,
-                        "llm_call_metadata": LLMCallMetadata(used=False),
-                        "duration_ms": duration_ms,
-                    }
-
             duration_ms = int((time.time() - start_time) * 1000)
             return {
-                "findings": result.parsed["findings"],
-                "recommendation": result.parsed["recommendation"],
-                "ready_for_next_stage": result.parsed["ready_for_next_stage"],
+                "findings": result.data["findings"],
+                "recommendation": result.data["recommendation"],
+                "ready_for_next_stage": result.data["ready_for_next_stage"],
                 "llm_call_metadata": LLMCallMetadata(
                     used=True,
-                    model=result.model_used,
+                    model=result.model,
                     provider=result.provider,
                     duration_ms=duration_ms,
-                    prompt_tokens=result.usage.get("prompt_tokens", 0),
-                    completion_tokens=result.usage.get("completion_tokens", 0),
+                    prompt_tokens=result.prompt_tokens,
+                    completion_tokens=result.completion_tokens,
                 ),
                 "duration_ms": duration_ms,
             }

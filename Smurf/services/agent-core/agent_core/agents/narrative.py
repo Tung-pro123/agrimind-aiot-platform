@@ -1,4 +1,3 @@
-from agent_core.llm.client import LLMClient
 """Narrative Agent — generates Vietnamese explanations with evidence resolution.
 
 Follows docs/agent-core/02-agents-and-tools.md §B.6.
@@ -6,6 +5,8 @@ Role: "Sinh bản tin tiếng Việt" — creates human-readable summaries.
 Blocks unsourced numbers (ADR-003 enforcement).
 """
 from __future__ import annotations
+
+from agent_core.llm.client import LLMClient
 
 import logging
 import re
@@ -117,20 +118,20 @@ Trả về JSON theo schema."""
                 schema=NARRATIVE_RESULT_SCHEMA,
                 schema_name="NarrativeResult",
                 client=self.llm_client,
-                temperature=self.settings.llm_temperature_narration,
+                temperature=self.settings.llm_temperature_narrative,
             )
 
             if not result.ok:
                 duration_ms = int((time.time() - start_time) * 1000)
                 return {
                     "narrative": None,
-                    "error": f"Narrative Agent LLM failed: {result.error}",
+                    "error": f"Narrative Agent LLM failed: {result.message}",
                     "llm_call_metadata": LLMCallMetadata(used=False),
                     "duration_ms": duration_ms,
                 }
 
             # Check for unsourced numbers (ADR-003 enforcement)
-            narrative_template = result.parsed["narrative_template"]
+            narrative_template = result.data["narrative_template"]
             unsourced_numbers = self._detect_unsourced_numbers(narrative_template)
 
             if unsourced_numbers:
@@ -140,16 +141,16 @@ Trả về JSON theo schema."""
 
             # Resolve evidence refs to actual values
             resolved_narrative = self._resolve_evidence(
-                narrative_template, result.parsed["evidence_refs"]
+                narrative_template, result.data["evidence_refs"]
             )
 
             # Build evidence table
-            evidence_table = self._build_evidence_table(result.parsed["evidence_refs"])
+            evidence_table = self._build_evidence_table(result.data["evidence_refs"])
 
             narrative = Narrative(
                 text_vi=resolved_narrative,
-                evidence_refs=result.parsed["evidence_refs"],
-                key_tradeoffs=result.parsed["key_tradeoffs"],
+                evidence_refs=result.data["evidence_refs"],
+                key_tradeoffs=result.data["key_tradeoffs"],
                 evidence_table=evidence_table,
             )
 
@@ -158,11 +159,11 @@ Trả về JSON theo schema."""
                 "narrative": narrative,
                 "llm_call_metadata": LLMCallMetadata(
                     used=True,
-                    model=result.model_used,
+                    model=result.model,
                     provider=result.provider,
                     duration_ms=duration_ms,
-                    prompt_tokens=result.usage.get("prompt_tokens", 0),
-                    completion_tokens=result.usage.get("completion_tokens", 0),
+                    prompt_tokens=result.prompt_tokens,
+                    completion_tokens=result.completion_tokens,
                 ),
                 "duration_ms": duration_ms,
             }
@@ -182,7 +183,7 @@ Trả về JSON theo schema."""
         parts = [f"Yêu cầu người dùng: {user_request}"]
 
         if action_plan:
-            parts.append(f"\nAction Plan: {action_plan.schedule_id if hasattr(action_plan, 'schedule_id') else 'N/A'}")
+            parts.append(f"\nAction Plan: {getattr(action_plan, 'schedule_id', None) or getattr(action_plan, 'ticket_id', 'N/A')}")
             if hasattr(action_plan, "zone"):
                 parts.append(f"Zone: {action_plan.zone}")
             if hasattr(action_plan, "evidence_refs"):
@@ -249,8 +250,8 @@ Trả về JSON theo schema."""
                 "value": ev.value_text,
                 "unit": ev.unit,
                 "freshness": ev.freshness.value,
-                "observed_at": ev.observed_at_iso,
-                "source": ev.source,
+                "observed_at": to_iso(ev.observed_at),
+                "source": ev.source_topic,
             })
 
         return table

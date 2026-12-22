@@ -9,7 +9,7 @@
   
   "R_ANO_01: IF power == 'Nominal' AND (flow_rate == 'Zero' OR flow_rate == 'Low') THEN pump_flow = 'Zero', pump_power = 'Off'",
   "R_ANO_02: IF flow_rate == 'High' AND power == 'Nominal' THEN pump_flow = 'Zero', pump_power = 'Off'",
-  "R_ANO_03: IF power == 'Off' THEN pump_flow = 'Zero', pump_power = 'Off'",
+  "R_ANO_03: IF power == 'Off' AND (flow_rate == 'Normal' OR flow_rate == 'High') THEN pump_flow = 'Zero', pump_power = 'Off'",
   "R_ANO_04: IF lux == 'High' AND temperature == 'Hot' AND soil_moisture == 'Wet' THEN pump_flow = 'Zero', pump_power = 'Off'",
   "R_ANO_05: IF power == 'Overload' THEN pump_flow = 'Zero', pump_power = 'Off'"
 ]

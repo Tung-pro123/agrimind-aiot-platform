@@ -1,7 +1,6 @@
 import json
 import logging
 import uuid
-import threading
 import paho.mqtt.client as mqtt
 
 from src.core.config import Config
@@ -82,11 +81,13 @@ class MQTTService:
             logger.error(f"Lỗi xử lý message MQTT: {e}")
 
     def start(self):
-        try:
-            # Fallback to Version 1 behavior for older paho-mqtt
-            self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION1, client_id=f"fuzzy-agent-{uuid.uuid4().hex[:8]}")
-        except AttributeError:
-            self.client = mqtt.Client(client_id=f"fuzzy-agent-{uuid.uuid4().hex[:8]}")
+        self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,
+                                  client_id=f"fuzzy-agent-{uuid.uuid4().hex[:8]}",
+                                  transport=Config.MQTT_TRANSPORT)
+        if Config.MQTT_TRANSPORT == 'websockets':
+            self.client.ws_set_options(path=Config.MQTT_WS_PATH)
+        if Config.MQTT_USE_TLS:
+            self.client.tls_set()
         
         if Config.MQTT_USERNAME:
             self.client.username_pw_set(Config.MQTT_USERNAME, Config.MQTT_PASSWORD)
@@ -96,15 +97,7 @@ class MQTTService:
         
         self.is_running = True
         
-        def run_mqtt():
-            try:
-                self.client.connect(Config.MQTT_BROKER_HOST, Config.MQTT_BROKER_PORT, 60)
-                self.client.loop_forever()
-            except Exception as e:
-                logger.error(f"Lỗi chạy MQTT client: {e}")
-                
-        thread = threading.Thread(target=run_mqtt, daemon=True)
-        thread.start()
-        logger.info("Đã khởi chạy MQTT consumer background thread.")
+        self.client.connect_async(Config.MQTT_BROKER_HOST, Config.MQTT_BROKER_PORT, 60)
+        self.client.loop_start()
 
 mqtt_service = MQTTService()

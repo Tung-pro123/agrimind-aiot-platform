@@ -1,8 +1,11 @@
-import json
+﻿import json
 import logging
-import time
 import os
+import time
+
 from kafka import KafkaConsumer
+from kafka.structs import OffsetAndMetadata, TopicPartition
+
 from db import DatabaseManager
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] (Database-Saver) %(message)s")
@@ -16,84 +19,92 @@ TOPIC_FORECASTS = os.getenv("TOPIC_FORECASTS", "topic_forecasts")
 TOPIC_IRRIGATION_PLANS = os.getenv("TOPIC_IRRIGATION_PLANS", "topic_irrigation_plans")
 TOPIC_INSPECTION_TASKS = os.getenv("TOPIC_INSPECTION_TASKS", "topic_inspection_tasks")
 TOPIC_AGENT_LOGS = os.getenv("TOPIC_AGENT_LOGS", "topic_agent_logs")
+TOPIC_AGENT_EVENTS = os.getenv("TOPIC_AGENT_EVENTS", "topic_agent_events")
+TOPIC_AGENT_PLANS = os.getenv("TOPIC_AGENT_PLANS", os.getenv("TOPIC_PLANS", "topic_plans"))
+TOPIC_AGENT_TASKS = os.getenv("TOPIC_AGENT_TASKS", os.getenv("TOPIC_TASKS", "topic_tasks"))
+TOPICS = list(dict.fromkeys([
+    TOPIC_RAW, TOPIC_P, TOPIC_H, TOPIC_FORECASTS, TOPIC_IRRIGATION_PLANS,
+    TOPIC_INSPECTION_TASKS, TOPIC_AGENT_LOGS, TOPIC_AGENT_EVENTS, TOPIC_AGENT_PLANS, TOPIC_AGENT_TASKS,
+]))
+
 
 class DatabaseSaverService:
-    """
-    Enterprise Database Saver Microservice for Track B.
-    Listens to Kafka topics and persists raw telemetry, aggregated windows,
-    irrigation plans, inspection tasks, and multi-agent reasoning traces into SQLite.
-    """
-    def __init__(self):
-        self.db = DatabaseManager()
-        self.consumer = None
-        self.is_running = False
+    def __init__(self, db=None):
+        self.db = db if db is not None else DatabaseManager()
 
     def init_kafka(self):
-        retries = 20
-        while retries > 0:
+        for attempt in range(20):
             try:
-                self.consumer = KafkaConsumer(
-                    bootstrap_servers=KAFKA_BROKERS.split(","),
-                    value_deserializer=lambda m: json.loads(m.decode("utf-8")),
-                    group_id="smurf-db-saver-group",
-                    auto_offset_reset="latest",
-                    enable_auto_commit=True
+                return KafkaConsumer(
+                    *TOPICS,
+                    bootstrap_servers=[broker.strip() for broker in KAFKA_BROKERS.split(",") if broker.strip()],
+                    group_id=os.getenv("KAFKA_DB_GROUP_ID", "smurf-db-saver-group"),
+                    auto_offset_reset="earliest",
+                    enable_auto_commit=False,
                 )
-                topics = [
-                    TOPIC_RAW, TOPIC_P, TOPIC_H, TOPIC_FORECASTS,
-                    TOPIC_IRRIGATION_PLANS, TOPIC_INSPECTION_TASKS, TOPIC_AGENT_LOGS
-                ]
-                self.consumer.subscribe(topics)
-                logger.info(f"✓ Database Saver connected to Redpanda Kafka: {KAFKA_BROKERS}")
-                logger.info(f"📌 Subscribed to Kafka Topics: {topics}")
-                return
-            except Exception as e:
-                logger.warning(f"Waiting for Redpanda ({KAFKA_BROKERS})... {e}")
+            except Exception:
+                if attempt == 19:
+                    raise
+                logger.warning("Waiting for Kafka, attempt %d/20", attempt + 1)
                 time.sleep(2)
-                retries -= 1
-        logger.error("Failed to connect Database Saver to Redpanda.")
+
+    def save_record(self, topic, payload):
+        dev_id = payload.get("device_id") or payload.get("device_code") or payload.get("station_id") or "DEV_UNKNOWN"
+        if topic == TOPIC_RAW:
+            self.db.save_raw(dev_id, payload, topic)
+        elif topic in (TOPIC_P, TOPIC_H):
+            self.db.save_aggregated(dev_id, payload, topic)
+        elif topic in (TOPIC_IRRIGATION_PLANS, TOPIC_AGENT_PLANS):
+            if payload.get("action") in ("APPROVE_PLAN", "REJECT_PLAN"):
+                status = "APPROVED" if payload["action"] == "APPROVE_PLAN" else "REJECTED"
+                self.db.update_irrigation_plan_status(payload.get("plan_id"), status)
+            else:
+                self.db.save_irrigation_plan(payload)
+        elif topic in (TOPIC_INSPECTION_TASKS, TOPIC_AGENT_TASKS):
+            if payload.get("action") == "VERIFY_INSPECTION":
+                self.db.verify_inspection_task(payload.get("task_id"))
+            else:
+                self.db.save_inspection_task(payload)
+        elif topic in (TOPIC_AGENT_LOGS, TOPIC_AGENT_EVENTS):
+            self.db.save_agent_log(
+                session_id=payload.get("session_id") or "DEFAULT_SESSION",
+                agent_name=payload.get("agent_name") or payload.get("agent") or "UnknownAgent",
+                action_type=payload.get("action_type") or payload.get("phase") or "REASONING",
+                output_response=payload.get("output_response") or payload.get("detail_vi") or "",
+                input_prompt=payload.get("input_prompt") or "",
+                evidence_data=payload.get("evidence_data") or payload,
+            )
+        elif topic == TOPIC_FORECASTS:
+            self.db.save_forecast(dev_id, payload)
+
+    def handle_message(self, message):
+        try:
+            payload = json.loads(message.value)
+            if not isinstance(payload, dict):
+                raise ValueError("Expected a JSON object")
+        except (ValueError, TypeError, UnicodeError):
+            logger.warning("Skipping invalid JSON on %s partition %s offset %s",
+                           message.topic, message.partition, message.offset)
+            return
+
+        self.db.persist_message(
+            message.topic, message.partition, message.offset,
+            lambda: self.save_record(message.topic, payload),
+        )
 
     def run(self):
-        self.init_kafka()
-        self.is_running = True
-        logger.info("💾 Database Saver Service running & storing historical logs...")
-
+        consumer = self.init_kafka()
+        logger.info("Subscribed to %s", ", ".join(TOPICS))
         try:
-            for message in self.consumer:
-                if not self.is_running:
-                    break
-                try:
-                    topic = message.topic
-                    payload = message.value
-                    dev_id = payload.get("device_id") or payload.get("station_id") or "DEV_UNKNOWN"
-
-                    if topic == TOPIC_RAW:
-                        self.db.save_raw(dev_id, payload, topic_name=topic)
-                    elif topic in (TOPIC_P, TOPIC_H):
-                        self.db.save_aggregated(dev_id, payload, topic_name=topic)
-                    elif topic == TOPIC_IRRIGATION_PLANS:
-                        self.db.save_irrigation_plan(payload)
-                    elif topic == TOPIC_INSPECTION_TASKS:
-                        self.db.save_inspection_task(payload)
-                    elif topic == TOPIC_AGENT_LOGS:
-                        self.db.save_agent_log(
-                            session_id=payload.get("session_id", "DEFAULT_SESSION"),
-                            agent_name=payload.get("agent_name", "UnknownAgent"),
-                            action_type=payload.get("action_type", "REASONING"),
-                            output_response=payload.get("output_response", ""),
-                            input_prompt=payload.get("input_prompt", ""),
-                            evidence_data=payload.get("evidence_data")
-                        )
-                    elif topic == TOPIC_FORECASTS:
-                        self.db.save_forecast(dev_id, payload)
-                except Exception as e:
-                    logger.error(f"Error saving message from topic {message.topic}: {e}")
+            for message in consumer:
+                self.handle_message(message)
+                partition = TopicPartition(message.topic, message.partition)
+                consumer.commit({partition: OffsetAndMetadata(message.offset + 1, "")})
         except KeyboardInterrupt:
             logger.info("Database Saver stopped.")
         finally:
-            if self.consumer:
-                self.consumer.close()
+            consumer.close()
+
 
 if __name__ == "__main__":
-    service = DatabaseSaverService()
-    service.run()
+    DatabaseSaverService().run()

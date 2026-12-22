@@ -1,16 +1,11 @@
-FROM node:20-alpine
+FROM node:24-alpine
 
 WORKDIR /app
-
-# Install native build tools for compiling better-sqlite3
-RUN apk add --no-cache python3 make g++
-
-COPY package.json tsconfig.json ./
-RUN npm install
+COPY package.json package-lock.json tsconfig.json ./
+RUN npm ci
 
 COPY src/ ./src/
-RUN npm run build
+RUN npm run build && npm prune --omit=dev
 
 EXPOSE 8000
-
-CMD ["npm", "run", "start"]
+CMD ["node", "dist/main.js"]

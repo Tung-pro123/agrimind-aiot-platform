@@ -40,7 +40,6 @@ class MultiAgentAIService:
                 self.consumer = KafkaConsumer(
                     ai_settings.TOPIC_P,
                     bootstrap_servers=ai_settings.KAFKA_BOOTSTRAP_SERVERS.split(","),
-                    value_deserializer=lambda m: json.loads(m.decode("utf-8")),
                     group_id="smurf-ai-agent-group",
                     auto_offset_reset="latest",
                     enable_auto_commit=True
@@ -48,10 +47,13 @@ class MultiAgentAIService:
                 logger.info(f"✓ AI Microservice connected to Redpanda Kafka: {ai_settings.KAFKA_BOOTSTRAP_SERVERS}")
                 return
             except Exception as e:
+                if self.producer:
+                    self.producer.close(timeout=0)
+                    self.producer = None
                 logger.warning(f"Waiting for Redpanda ({ai_settings.KAFKA_BOOTSTRAP_SERVERS})... {e}")
                 time.sleep(2)
                 retries -= 1
-        logger.error("Failed to connect AI Microservice to Redpanda.")
+        raise RuntimeError("Failed to connect AI microservice to Redpanda")
 
     def run(self):
         self.init_kafka()
@@ -63,7 +65,9 @@ class MultiAgentAIService:
                 if not self.is_running:
                     break
                 try:
-                    aggregated_data = message.value
+                    aggregated_data = json.loads(message.value)
+                    if not isinstance(aggregated_data, dict) or not aggregated_data.get("metrics"):
+                        continue
                     station_id = aggregated_data.get("station_id") or aggregated_data.get("device_id", "UNKNOWN")
 
                     # Step 1: Fuzzy Logic Evaluation

@@ -1,5 +1,3 @@
-import uuid
-from agent_core.llm.client import LLMClient
 """Orchestrator — main run_session() state machine with parallel worker dispatch.
 
 Follows Implementation Plan orchestration flow.
@@ -7,8 +5,12 @@ State transitions: CREATED → ROUTING → DISPATCHING → ACTING → VERIFYING 
 """
 from __future__ import annotations
 
+from dataclasses import asdict
+from agent_core.schemas.action import InspectionTicket, ScheduleStatus
 import logging
 import time
+import uuid
+from agent_core.llm.client import LLMClient
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from agent_core.agents import (
@@ -57,12 +59,14 @@ class Orchestrator:
         self.resource = ResourceAgent(store, ledger, settings, llm_client)
         self.action = ActionAgent(store, ledger, settings, llm_client)
         self.narrative = NarrativeAgent(store, ledger, settings, llm_client)
-        self.policy_gate = PolicyGate(store, ledger, settings, llm_client)
-        self.verifier = Verifier(store, ledger, settings, llm_client)
+        self.policy_gate = PolicyGate(store, ledger, settings)
+        self.verifier = Verifier(store, ledger, settings)
 
 
     def _create_event(self, session, phase: AgentPhase, agent: str, title_vi: str, detail_vi: str, llm_call: dict = None):
-        if llm_call:
+        if isinstance(llm_call, LLMCallMetadata):
+            llm_metadata = llm_call
+        elif llm_call:
             llm_metadata = LLMCallMetadata(
                 used=True,
                 model=llm_call.get('model', ''),
@@ -107,6 +111,10 @@ class Orchestrator:
             if session.state == SessionState.FAILED:
                 return session
 
+            if session.playbook.value not in ("PLAN_IRRIGATION", "DEVICE_ISSUE"):
+                session.state = SessionState.FAILED
+                self._emit_event(session, "orchestrator", {"error": "Unsupported playbook"})
+                return session
             # 3. ACTING
             session = self._act(session)
             if session.state in [SessionState.FAILED, SessionState.AWAITING_APPROVAL]:
@@ -120,7 +128,8 @@ class Orchestrator:
             # 5. NARRATIVE
             session = self._narrate(session)
 
-            session.state = SessionState.COMPLETED
+            if session.state != SessionState.FAILED:
+                session.state = SessionState.COMPLETED
             return session
 
         except Exception as exc:
@@ -137,6 +146,7 @@ class Orchestrator:
         router_result = self.router.execute(session.user_request)
 
         session.playbook = router_result["playbook"]
+        session.zone = router_result["zone"]
 
         # Emit event
         event = self._create_event(session, AgentPhase.ROUTER, "Router", "Phân loại yêu cầu", f"Playbook: {router_result['playbook'].value}, Zone: {router_result['zone']}", router_result.get("llm_call_metadata"))
@@ -150,7 +160,7 @@ class Orchestrator:
         session.state = SessionState.DISPATCHING
         logger.info("Session %s: DISPATCHING", session.session_id)
 
-        max_rounds = self.settings.agent_max_dispatch_rounds
+        max_rounds = self.settings.llm_profile_config().max_dispatch_rounds
 
         for round_num in range(1, max_rounds + 1):
             logger.info("Session %s: Dispatch round %d/%d", session.session_id, round_num, max_rounds)
@@ -163,7 +173,7 @@ class Orchestrator:
                 "session_id": session.session_id,
                 "user_request": session.user_request,
                 "playbook": session.playbook.value,
-                "zone": "ZONE_A",  # TODO: extract from router_result
+                "zone": session.zone,
                 "findings": session.findings,
                 "current_round": round_num,
             }
@@ -208,6 +218,8 @@ class Orchestrator:
 
         # Build context for Action Agent
         action_context = {
+            "playbook": session.playbook,
+            "zone": session.zone,
             "session_id": session.session_id,
             "user_request": session.user_request,
             "findings": session.findings,
@@ -221,11 +233,16 @@ class Orchestrator:
             return session
 
         session.action_plan = action_result["action_plan"]
+        ticket = isinstance(session.action_plan, InspectionTicket)
+        object_id = session.action_plan.ticket_id if ticket else session.action_plan.schedule_id
 
         # Emit event
-        event = self._create_event(session, AgentPhase.ACTION, "Action", "Lên kế hoạch", f"Created {session.action_plan.schedule_id}", action_result.get("llm_call_metadata"))
+        event = self._create_event(session, AgentPhase.ACTION, "Action", "Lên kế hoạch", f"Created {object_id}", action_result.get("llm_call_metadata"))
         session.events.append(event)
         self._emit_event(session, "Action", action_result)
+
+        if ticket:
+            return session  # Verify ticket and evidence before publishing.
 
         # Policy Gate validation (deterministic code)
         policy_result = self.policy_gate.validate(session.action_plan, action_context)
@@ -237,14 +254,13 @@ class Orchestrator:
             return session
 
         if policy_result.approval_required:
+            session.action_plan.status = ScheduleStatus.PENDING_APPROVAL
             session.state = SessionState.AWAITING_APPROVAL
             logger.info("Session %s: Requires human approval", session.session_id)
             # Emit plan to Kafka
-            self.kafka_producer.send_plan(self._serialize_plan(session.action_plan))
+            if not self.kafka_producer.send_plan(self._serialize_plan(session.action_plan)):
+                session.state = SessionState.FAILED
             return session
-
-        # Emit plan to Kafka
-        self.kafka_producer.send_plan(self._serialize_plan(session.action_plan))
 
         return session
 
@@ -258,7 +274,10 @@ class Orchestrator:
             "findings": session.findings,
         }
 
-        verification_result = self.verifier.verify(session.action_plan, verification_context)
+        if isinstance(session.action_plan, InspectionTicket):
+            verification_result = self.verifier.verify_ticket(session.action_plan, verification_context)
+        else:
+            verification_result = self.verifier.verify(session.action_plan, verification_context)
 
         session.verification_result = verification_result
 
@@ -274,6 +293,13 @@ class Orchestrator:
             logger.error("Session %s: Verification failed: %s", session.session_id, verification_result.verdict)
             return session
 
+        if isinstance(session.action_plan, InspectionTicket):
+            if not self.kafka_producer.send_task(asdict(session.action_plan)):
+                session.state = SessionState.FAILED
+                logger.error("Could not publish ticket %s", session.action_plan.ticket_id)
+        elif session.action_plan.status == ScheduleStatus.SCHEDULED:
+            if not self.kafka_producer.send_plan(self._serialize_plan(session.action_plan)):
+                session.state = SessionState.FAILED
         return session
 
     def _narrate(self, session: AgentSession) -> AgentSession:
@@ -291,6 +317,10 @@ class Orchestrator:
 
         if narrative_result.get("narrative"):
             session.narrative = narrative_result["narrative"]
+        else:
+            session.state = SessionState.FAILED
+            self._emit_event(session, "Narrative", {"error": "No narrative returned"})
+            return session
 
         # Emit event
         event = self._create_event(session, AgentPhase.NARRATIVE, "Narrative", "Tạo phản hồi", "Narrative generated", narrative_result.get("llm_call_metadata"))
@@ -310,7 +340,8 @@ class Orchestrator:
                 ("Agronomy", self.agronomy),
                 ("Resource", self.resource),
             ]
-        # Add other playbooks as needed
+        if playbook.value == "DEVICE_ISSUE":
+            return [("FieldIoT", self.field_iot)]
         return []
 
     def _dispatch_workers_parallel(self, workers: list[tuple[str, any]], context: dict) -> list[tuple[str, dict]]:

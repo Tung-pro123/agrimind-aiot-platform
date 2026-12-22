@@ -1,0 +1,41 @@
+x-mqtt: &mqtt
+  MQTT_BROKER_HOST: mosquitto
+  MQTT_BROKER_PORT: "1883"
+  MQTT_TRANSPORT: tcp
+  MQTT_USE_TLS: "false"
+  MQTT_USERNAME: ""
+  MQTT_PASSWORD: ""
+  MQTT_TOPIC_WEATHER: hackathon/smurf/test/telemetry
+
+services:
+  web-backend:
+    ports: !override
+      - "127.0.0.1:8000:8000"
+  mosquitto:
+    ports: !reset []
+    volumes:
+      - ../docs/engineering/mosquitto.local.conf:/mosquitto/config/mosquitto.conf:ro
+  stream-engine:
+    environment:
+      <<: *mqtt
+      GEMINI_API_KEY: ""
+  simulator:
+    environment:
+      <<: *mqtt
+      DEMO_CONTROLS: "1"
+  web-frontend:
+    ports: !override
+      - "127.0.0.1:3000:3000"
+    environment:
+      DEMO_CONTROLS: "1"
+  fuzzy-agent:
+    environment: *mqtt
+  ai-agent:
+    environment:
+      GEMINI_API_KEY: ""
+  agent-core:
+    environment:
+      LLM_PROFILE: local
+      LOCAL_LLM_BASE_URL: ${LOCAL_LLM_BASE_URL:-http://host.docker.internal:11434/v1}
+      LOCAL_LLM_MODEL: ${LOCAL_LLM_MODEL:-qwen2.5:7b}
+      GEMINI_LLM_API_KEY: ""

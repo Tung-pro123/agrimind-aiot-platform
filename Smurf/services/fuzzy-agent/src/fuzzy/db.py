@@ -1,9 +1,10 @@
 import json
 import os
+from pathlib import Path
 
 class FuzzyDBService:
-    def __init__(self, db_path="src/fuzzy/rules.json"):
-        self.db_path = db_path
+    def __init__(self, db_path=None):
+        self.db_path = db_path or Path(__file__).with_name('rules.json')
         # Ensure directory exists
         os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
         if not os.path.exists(self.db_path):

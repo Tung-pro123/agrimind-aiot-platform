@@ -1,11 +1,11 @@
 import numpy as np
 import skfuzzy as fuzz
-import re
+from threading import Lock
 from skfuzzy import control as ctrl
 from typing import Dict, Any
 from src.core.base_agent import BaseAgent
 from src.fuzzy.db import FuzzyDBService
-from src.fuzzy.parser import FuzzyRuleParser
+from src.fuzzy.parser import FuzzyRuleParser, evaluate_expression
 
 class FuzzyVal:
     """Class hỗ trợ tính toán AND/OR mờ cho các float thông qua toán tử bitwise của Python."""
@@ -21,17 +21,18 @@ class FuzzyAgent(BaseAgent):
     Agent thực hiện suy diễn mờ (Fuzzy Inference) dựa trên scikit-fuzzy.
     Hỗ trợ nạp luật động từ chuỗi Text tự nhiên thông qua Parser.
     """
-    def __init__(self):
+    def __init__(self, rules=None):
         super().__init__(name="FuzzyAgent")
-        self._setup_fuzzy_system()
+        self.lock = Lock()
+        self._setup_fuzzy_system(rules)
 
-    def _setup_fuzzy_system(self):
+    def _setup_fuzzy_system(self, rules):
         # 1. Khai báo các biến đầu vào
         self.soil_moisture = ctrl.Antecedent(np.arange(0, 101, 1), 'soil_moisture')
         self.temperature = ctrl.Antecedent(np.arange(0, 51, 1), 'temperature')
         self.humidity = ctrl.Antecedent(np.arange(0, 101, 1), 'humidity')
-        self.flow_rate = ctrl.Antecedent(np.arange(0, 101, 1), 'flow_rate')
-        self.power = ctrl.Antecedent(np.arange(0, 101, 1), 'power')
+        self.flow_rate = ctrl.Antecedent(np.arange(0, 61, 1), 'flow_rate')
+        self.power = ctrl.Antecedent(np.arange(0, 1201, 10), 'power')
         self.ph = ctrl.Antecedent(np.arange(0, 14.1, 0.1), 'ph')
         self.level = ctrl.Antecedent(np.arange(0, 101, 1), 'level')
         self.lux = ctrl.Antecedent(np.arange(0, 100001, 100), 'lux')
@@ -55,7 +56,7 @@ class FuzzyAgent(BaseAgent):
 
         # 4. Tải luật từ DB
         self.db_service = FuzzyDBService()
-        self.raw_rules = self.db_service.get_all_rules()
+        self.raw_rules = self.db_service.get_all_rules() if rules is None else rules
         self.rule_parser = FuzzyRuleParser(self)
         
         skfuzzy_rules = []
@@ -85,38 +86,24 @@ class FuzzyAgent(BaseAgent):
         if not rule_str.startswith("IF "):
             return 0.0
         
-        parts = rule_str[3:].split(" THEN ")
-        ant_str = parts[0]
-        
-        pattern = r'([a-zA-Z_0-9]+)\s*(?:==|IS|=)\s*[\'"]([^\'"]+)[\'"]'
-        expr_dict = {}
-        cond_idx = 0
-        
-        def replacer(match):
-            nonlocal cond_idx
-            var_name = match.group(1)
-            term_name = match.group(2)
-            
-            ant_var = getattr(self, var_name, None)
-            if ant_var is not None:
-                crisp_val = val_map.get(var_name, 0)
-                activation = self._get_membership(ant_var, term_name, crisp_val)
-                cond_key = f"cond_{cond_idx}"
-                expr_dict[cond_key] = FuzzyVal(activation)
-                cond_idx += 1
-                return cond_key
-            return "FuzzyVal(0.0)"
-            
-        parsed_str = re.sub(pattern, replacer, ant_str)
-        parsed_str = parsed_str.replace(" OR ", " | ").replace(" AND ", " & ")
-        
+        expression = rule_str[3:].split(" THEN ", 1)[0]
+
+        def resolve(variable, term):
+            antecedent = getattr(self, variable, None)
+            if not isinstance(antecedent, ctrl.Antecedent) or variable not in val_map:
+                raise ValueError("Unknown fuzzy input")
+            return FuzzyVal(self._get_membership(antecedent, term, val_map[variable]))
+
         try:
-            result = eval(parsed_str, {"FuzzyVal": FuzzyVal, "__builtins__": None}, expr_dict)
-            return result.val if isinstance(result, FuzzyVal) else 0.0
-        except Exception:
+            return evaluate_expression(expression, resolve).val
+        except (ValueError, KeyError, SyntaxError, RecursionError):
             return 0.0
 
     def process(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        with self.lock:
+            return self._process(data)
+
+    def _process(self, data: Dict[str, Any]) -> Dict[str, Any]:
         self.logger.info("Đang chạy logic suy diễn mờ IoT (Rule Parser)")
         
         if self.irrigation_sim is None:
@@ -162,6 +149,7 @@ class FuzzyAgent(BaseAgent):
             
             best_reason = "(No rules explicitly activated)"
             best_rule_id = "UNKNOWN"
+            best_activation = 0.0
             
             val_map = {
                 'soil_moisture': val_soil,

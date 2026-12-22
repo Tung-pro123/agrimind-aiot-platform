@@ -1,4 +1,3 @@
-from agent_core.llm.client import LLMClient
 """Farm Action Agent — creates executable action plans.
 
 Follows docs/agent-core/02-agents-and-tools.md §B.5.
@@ -7,13 +6,18 @@ Uses LLM to synthesize findings from workers into concrete action plans.
 """
 from __future__ import annotations
 
-import json
+from agent_core.llm.client import LLMClient
+
+from copy import deepcopy
 import logging
 import time
 
 from agent_core.config import Settings
 from agent_core.evidence.ledger import EvidenceLedger
 from agent_core.llm.structured_output import complete_structured
+from agent_core.schemas.session import Playbook
+from agent_core.devices import DeviceId
+from agent_core.schemas.action import IssueType
 from agent_core.schemas.action import IrrigationSchedule, InspectionTicket, Notification, Report
 from agent_core.schemas.session import AgentPhase, AgentStatus, LLMCallMetadata
 from agent_core.state.store import FarmStateStore
@@ -29,7 +33,7 @@ ACTION_RESULT_SCHEMA = {
     "properties": {
         "action_type": {
             "type": "string",
-            "enum": ["IRRIGATION_SCHEDULE", "INSPECTION_TICKET", "NOTIFICATION", "REPORT"],
+            "enum": ["IRRIGATION_SCHEDULE"],
             "description": "Loại hành động cần thực hiện",
         },
         "action_params": {
@@ -40,13 +44,13 @@ ACTION_RESULT_SCHEMA = {
                 "start_time_iso": {"type": "string"},
                 "duration_minutes": {"type": "integer"},
                 "target_volume_liters": {"type": "number"},
-                "priority": {"type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "URGENT"]},
+                "priority": {"type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"]},
                 "reason_vi": {"type": "string"},
-                "confidence": {"type": "string", "enum": ["CONFIDENT", "TENTATIVE", "UNCERTAIN"]},
-                "mode": {"type": "string", "enum": ["FULL", "PARTIAL", "SKIP"]},
+                "confidence": {"type": "string", "enum": ["CONFIDENT", "TENTATIVE"]},
+                "mode": {"type": "string", "enum": ["FULL", "PARTIAL"]},
             },
-            "required": ["zone", "start_time_iso", "duration_minutes", "target_volume_liters", "reason_vi"],
-            "additionalProperties": True,  # Allow extra fields for other action types
+            "required": ["zone", "start_time_iso", "duration_minutes", "target_volume_liters", "reason_vi", "priority", "confidence", "mode"],
+            "additionalProperties": False,
         },
         "evidence_refs": {
             "type": "array",
@@ -59,6 +63,20 @@ ACTION_RESULT_SCHEMA = {
     "additionalProperties": False,
 }
 
+
+TICKET_SCHEMA = deepcopy(ACTION_RESULT_SCHEMA)
+TICKET_SCHEMA["properties"]["action_type"]["enum"] = ["INSPECTION_TICKET"]
+TICKET_SCHEMA["properties"]["action_params"] = {
+    "type": "object",
+    "properties": {
+        "device_id": {"type": "string", "enum": [d.value for d in DeviceId]},
+        "issue_type": {"type": "string", "enum": [issue.value for issue in IssueType]},
+        "description_vi": {"type": "string"},
+        "priority": {"type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"]},
+    },
+    "required": ["device_id", "issue_type", "description_vi", "priority"],
+    "additionalProperties": False,
+}
 
 ACTION_SYSTEM_PROMPT = """Bạn là Farm Action Agent trong hệ thống Multi-Agent quản lý nông trại thông minh.
 
@@ -73,10 +91,10 @@ Bạn KHÔNG gọi tools trực tiếp. Bạn chỉ trả về JSON với:
 Luật quan trọng:
 - Dựa trên findings từ 3 workers, tổng hợp thành 1 action duy nhất
 - start_time_iso: phải có timezone (ví dụ: 2026-08-16T16:30:00+07:00)
-- duration_minutes: dựa trên target_volume_liters và flow rate (giả sử ~15L/phút)
+- duration_minutes: dựa trên target_volume_liters và lưu lượng có bằng chứng từ cảm biến
 - priority: HIGH nếu độ ẩm đất thấp, MEDIUM nếu bình thường
 - confidence: CONFIDENT nếu 3 workers đều ready_for_next_stage=True
-- mode: FULL (tưới đủ), PARTIAL (tưới 1 phần), SKIP (hoãn)
+- mode: FULL (tưới đủ), PARTIAL (tưới 1 phần)
 - reason_vi: giải thích ngắn gọn tại sao cần tưới (tiếng Việt)
 - Tập hợp TẤT CẢ evidence_refs từ findings của 3 workers
 
@@ -123,6 +141,7 @@ class ActionAgent:
 
         user_prompt = f"""Yêu cầu người dùng: {user_request}
 
+Thời điểm yêu cầu: {to_iso(time.time())}
 Findings từ 3 workers:
 {findings_summary}
 
@@ -134,11 +153,14 @@ Nhiệm vụ của bạn:
 
 Trả về JSON theo schema."""
 
+        inspection = session_context.get("playbook") == Playbook.DEVICE_ISSUE
+        if inspection:
+            user_prompt = f"{user_request}\n{findings_summary}\nCreate an inspection ticket using only observed device evidence."
         try:
             result = complete_structured(
-                system_prompt=ACTION_SYSTEM_PROMPT,
+                system_prompt="Create an INSPECTION_TICKET. Use Vietnamese for descriptions." if inspection else ACTION_SYSTEM_PROMPT,
                 user_prompt=user_prompt,
-                schema=ACTION_RESULT_SCHEMA,
+                schema=TICKET_SCHEMA if inspection else ACTION_RESULT_SCHEMA,
                 schema_name="ActionResult",
                 client=self.llm_client,
                 temperature=self.settings.llm_temperature_decision,
@@ -148,15 +170,19 @@ Trả về JSON theo schema."""
                 duration_ms = int((time.time() - start_time) * 1000)
                 return {
                     "action_plan": None,
-                    "error": f"Action Agent LLM failed: {result.error}",
+                    "error": f"Action Agent LLM failed: {result.message}",
                     "llm_call_metadata": LLMCallMetadata(used=False),
                     "duration_ms": duration_ms,
                 }
 
             # Convert LLM output to actual action plan
-            action_type = result.parsed["action_type"]
-            action_params = result.parsed["action_params"]
-            evidence_refs = result.parsed["evidence_refs"]
+            action_type = result.data["action_type"]
+            if action_type != ("INSPECTION_TICKET" if inspection else "IRRIGATION_SCHEDULE"):
+                raise ValueError("Action does not match playbook")
+            action_params = result.data["action_params"]
+            if session_context.get("zone"):
+                action_params["zone"] = session_context["zone"]
+            evidence_refs = result.data["evidence_refs"]
 
             action_plan = None
 
@@ -175,6 +201,7 @@ Trả về JSON theo schema."""
                     priority=action_params.get("priority", "MEDIUM"),
                     reason_vi=action_params["reason_vi"],
                     confidence=action_params.get("confidence", "CONFIDENT"),
+                    data_completeness=action_params.get("mode", "PARTIAL"),
                     mode=action_params.get("mode", "FULL"),
                     evidence_refs=evidence_refs,
                     idempotency_key=idempotency_key,
@@ -192,7 +219,9 @@ Trả về JSON theo schema."""
                     self.ledger,
                     self.settings,
                     session_id=session_id,
-                    zone=action_params.get("zone", "ZONE_A"),
+                    device_id=DeviceId(action_params["device_id"]).value,
+                    assignee_staff_id="",
+                    assignee_name="",
                     issue_type=action_params.get("issue_type", "SENSOR_OFFLINE"),
                     description_vi=action_params.get("description_vi", "Cần kiểm tra"),
                     priority=action_params.get("priority", "MEDIUM"),
@@ -208,14 +237,14 @@ Trả về JSON theo schema."""
             duration_ms = int((time.time() - start_time) * 1000)
             return {
                 "action_plan": action_plan,
-                "reasoning": result.parsed["reasoning"],
+                "reasoning": result.data["reasoning"],
                 "llm_call_metadata": LLMCallMetadata(
                     used=True,
-                    model=result.model_used,
+                    model=result.model,
                     provider=result.provider,
                     duration_ms=duration_ms,
-                    prompt_tokens=result.usage.get("prompt_tokens", 0),
-                    completion_tokens=result.usage.get("completion_tokens", 0),
+                    prompt_tokens=result.prompt_tokens,
+                    completion_tokens=result.completion_tokens,
                 ),
                 "duration_ms": duration_ms,
             }

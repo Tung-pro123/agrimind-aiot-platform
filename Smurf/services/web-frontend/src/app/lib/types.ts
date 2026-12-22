@@ -101,9 +101,52 @@ export interface AgentLogEntry {
 
 export interface WSMessage {
   type: 'TELEMETRY_RAW' | 'WINDOW_MINUTE' | 'WINDOW_HOURLY' | 'ALERT_EVENT' | 'AI_FORECAST'
-    | 'AGENT_EVENT' | 'AGENT_NOTIFICATION' | 'AGENT_VERIFICATION' | 'IRRIGATION_PLAN' | 'INSPECTION_TASK';
+    | 'AGENT_EVENT' | 'AGENT_LOG' | 'AGENT_NOTIFICATION' | 'AGENT_VERIFICATION'
+    | 'IRRIGATION_PLAN' | 'PLAN_STATUS_CHANGED' | 'INSPECTION_TASK' | 'TASK_STATUS_CHANGED'
+    | 'CROP_PROFILE_UPDATED';
   data: any;
   timestamp: number;
+}
+
+export type RoleCode = 'ADMIN' | 'USER' | 'MANAGER' | 'TECHNICIAN' | 'SUPERVISOR';
+
+export interface AuthSession {
+  needsSetup: boolean;
+  id?: number | null;
+  email: string | null;
+  name?: string | null;
+  role?: RoleCode | null;
+  roleLabel?: string | null;
+}
+
+export interface AdminUserRecord {
+  id: number;
+  name: string;
+  email: string;
+  role: RoleCode;
+  roleLabel: string;
+  active: boolean;
+  createdAt: number;
+}
+
+export interface AdminUsersResponse {
+  total: number;
+  roles: { code: RoleCode; label: string }[];
+  data: AdminUserRecord[];
+}
+
+export interface CropProfile {
+  name: string;
+  stage: string;
+  soil: [number, number];
+  temperature: [number, number];
+  humidity: [number, number];
+  updatedAt?: number;
+}
+
+export interface CropProfilesResponse {
+  active: CropProfile;
+  presets: CropProfile[];
 }
 
 export type TabId = "home" | "dashboard" | "chat" | "profile";

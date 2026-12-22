@@ -8,6 +8,8 @@ POST /api/v1/approvals/{id} — approve/reject pending plans
 from __future__ import annotations
 
 import asyncio
+import json
+from dataclasses import asdict
 import logging
 from typing import Optional
 
@@ -99,7 +101,7 @@ async def get_session(session_id: str):
         state=session.state.value,
         user_request=session.user_request,
         playbook=session.playbook.value if session.playbook else None,
-        action_plan_id=session.action_plan.schedule_id if session.action_plan else None,
+        action_plan_id=getattr(session.action_plan, "schedule_id", None) or getattr(session.action_plan, "ticket_id", None),
         verification_verdict=session.verification_result.verdict.value if session.verification_result else None,
         narrative_text=session.narrative.text_vi if session.narrative else None,
         events_count=len(session.events),
@@ -133,17 +135,15 @@ async def stream_session(session_id: str, request: Request):
                 break
 
             # Send new events
-            if len(current_session.events) > last_event_count:
-                for event in current_session.events[last_event_count:]:
-                    yield f"event: agent_event\n"
-                    yield f"data: {event.model_dump_json()}\n\n"
-
-                last_event_count = len(current_session.events)
+            state = current_session.state
+            for event in current_session.events[last_event_count:]:
+                data = {**asdict(event), "agent_name": event.agent, "result_summary": event.detail_vi}
+                yield f"event: agent_event\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+                last_event_count += 1
 
             # Check if session completed
-            if current_session.state in [SessionState.COMPLETED, SessionState.FAILED]:
-                yield f"event: session_complete\n"
-                yield f"data: {{'state': '{current_session.state.value}'}}\n\n"
+            if state in (SessionState.COMPLETED, SessionState.FAILED, SessionState.AWAITING_APPROVAL):
+                yield f"event: session_complete\ndata: {json.dumps({'state': state.value})}\n\n"
                 break
 
             # Wait before next poll
@@ -164,6 +164,7 @@ async def approve_session(session_id: str, request: ApprovalRequest, background_
         raise HTTPException(status_code=400, detail=f"Session not awaiting approval (state: {session.state.value})")
 
     if request.approved:
+        session.state = SessionState.ACTING
         # Resume session (continue to VERIFYING)
         background_tasks.add_task(_resume_session_after_approval, session_id)
         return {"message": "Approved. Resuming session."}
@@ -191,7 +192,7 @@ async def list_sessions():
     }
 
 
-async def _run_session_background(session_id: str):
+def _run_session_background(session_id: str):
     """Background task to run session."""
     try:
         session = SessionManager.get(session_id)
@@ -217,7 +218,7 @@ async def _run_session_background(session_id: str):
             SessionManager.update(session)
 
 
-async def _resume_session_after_approval(session_id: str):
+def _resume_session_after_approval(session_id: str):
     """Resume session after human approval."""
     try:
         session = SessionManager.get(session_id)
@@ -231,7 +232,8 @@ async def _resume_session_after_approval(session_id: str):
         updated_session = _orchestrator._verify(session)
         if updated_session.state != SessionState.FAILED:
             updated_session = _orchestrator._narrate(updated_session)
-            updated_session.state = SessionState.COMPLETED
+            if updated_session.state != SessionState.FAILED:
+                updated_session.state = SessionState.COMPLETED
 
         SessionManager.update(updated_session)
 

@@ -9,6 +9,7 @@ Produces to 5 topics (03-contracts.md §2.2):
 """
 from __future__ import annotations
 
+from dataclasses import asdict
 import json
 import logging
 import threading
@@ -27,7 +28,7 @@ _RECONNECT_DELAY_SEC = 5.0
 
 def _json_serialize(obj: Any) -> bytes:
     """Serialize to JSON bytes."""
-    return json.dumps(obj, ensure_ascii=False).encode("utf-8")
+    return json.dumps(obj, ensure_ascii=False, default=asdict).encode("utf-8")
 
 
 class AgentEventProducer:

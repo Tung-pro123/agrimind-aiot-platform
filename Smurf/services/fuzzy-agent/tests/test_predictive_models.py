@@ -1,4 +1,5 @@
 import unittest
+from tempfile import TemporaryDirectory
 import numpy as np
 from src.ml.models import SensorPredictorService
 
@@ -6,7 +7,9 @@ class TestPredictiveModels(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         # Khởi tạo Service 1 lần cho tất cả các test cases để tiết kiệm thời gian
-        cls.service = SensorPredictorService(model_save_dir="models_test/")
+        directory = TemporaryDirectory()
+        cls.addClassCleanup(directory.cleanup)
+        cls.service = SensorPredictorService(model_save_dir=directory.name)
 
     def test_initialization(self):
         # Kiểm tra xem đủ 8 models đã được khởi tạo chưa
@@ -26,6 +29,7 @@ class TestPredictiveModels(unittest.TestCase):
         
         # Output phải là 1 số float duy nhất
         self.assertIsInstance(prediction, float)
+        self.assertEqual(prediction, dummy_input[-1])
 
     def test_invalid_input_length(self):
         # Đầu vào thiếu (ví dụ: 9 giá trị) sẽ raise ValueError

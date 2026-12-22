@@ -1,5 +1,7 @@
 import { Controller, Post, Get, Param, Body, Res, Logger, HttpException, HttpStatus } from '@nestjs/common';
 import { Response } from 'express';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { KafkaService } from '../kafka/kafka.service';
 
 /**
@@ -24,7 +26,6 @@ export class AgentSessionsController {
 
   constructor(private readonly kafkaService: KafkaService) {
     this.agentCoreUrl = process.env.AGENT_CORE_URL || 'http://localhost:8100';
-    this.logger.log(`Agent-core URL: ${this.agentCoreUrl}`);
   }
 
   /**
@@ -33,7 +34,7 @@ export class AgentSessionsController {
    */
   @Post('sessions')
   async createSession(@Body() body: { user_request: string; user_id?: string; metadata?: any }) {
-    if (!body?.user_request?.trim()) {
+    if (typeof body?.user_request !== 'string' || !body.user_request.trim()) {
       throw new HttpException('Field "user_request" is required.', HttpStatus.BAD_REQUEST);
     }
 
@@ -42,13 +43,13 @@ export class AgentSessionsController {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
+        signal: AbortSignal.timeout(5000),
       });
 
       if (!response.ok) {
-        const errorText = await response.text();
-        this.logger.error(`agent-core returned ${response.status}: ${errorText}`);
+        this.logger.warn(`agent-core returned HTTP ${response.status}`);
         throw new HttpException(
-          `Agent-core error: ${errorText}`,
+          'Agent-core could not create the session',
           response.status,
         );
       }
@@ -58,7 +59,7 @@ export class AgentSessionsController {
       return data;
     } catch (err: any) {
       if (err instanceof HttpException) throw err;
-      this.logger.error(`Failed to reach agent-core: ${err?.message}`);
+      this.logger.error('Failed to reach agent-core');
       throw new HttpException(
         'Agent-core service unavailable. Multi-Agent AI is offline.',
         HttpStatus.SERVICE_UNAVAILABLE,
@@ -73,7 +74,7 @@ export class AgentSessionsController {
   @Get('sessions')
   async listSessions() {
     try {
-      const response = await fetch(`${this.agentCoreUrl}/api/v1/sessions`);
+      const response = await fetch(`${this.agentCoreUrl}/api/v1/sessions`, { signal: AbortSignal.timeout(5000) });
       if (!response.ok) {
         return { sessions: [], total: 0, agent_core_status: 'error' };
       }
@@ -90,7 +91,7 @@ export class AgentSessionsController {
   @Get('sessions/:id')
   async getSession(@Param('id') sessionId: string) {
     try {
-      const response = await fetch(`${this.agentCoreUrl}/api/v1/sessions/${sessionId}`);
+      const response = await fetch(`${this.agentCoreUrl}/api/v1/sessions/${encodeURIComponent(sessionId)}`, { signal: AbortSignal.timeout(5000) });
       if (!response.ok) {
         throw new HttpException('Session not found', response.status);
       }
@@ -108,50 +109,30 @@ export class AgentSessionsController {
    */
   @Get('sessions/:id/stream')
   async streamSession(@Param('id') sessionId: string, @Res() res: Response) {
-    res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache');
-    res.setHeader('Connection', 'keep-alive');
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.flushHeaders();
-
+    const abort = new AbortController();
+    const disconnect = () => abort.abort();
+    res.on('close', disconnect);
+    const timeout = setTimeout(disconnect, 5000);
     try {
-      const upstream = await fetch(`${this.agentCoreUrl}/api/v1/sessions/${sessionId}/stream`);
-
+      const upstream = await fetch(
+        `${this.agentCoreUrl}/api/v1/sessions/${encodeURIComponent(sessionId)}/stream`,
+        { signal: abort.signal },
+      );
       if (!upstream.ok || !upstream.body) {
-        res.write('event: error\ndata: {"message": "Failed to connect to agent-core stream"}\n\n');
-        res.end();
+        res.status(upstream.status || 502).end();
         return;
       }
-
-      // Pipe the SSE stream from agent-core to the frontend client
-      const reader = upstream.body.getReader();
-      const decoder = new TextDecoder();
-
-      const pump = async () => {
-        try {
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            const chunk = decoder.decode(value, { stream: true });
-            res.write(chunk);
-          }
-        } catch (e: any) {
-          this.logger.warn(`SSE stream interrupted: ${e?.message}`);
-        } finally {
-          res.end();
-        }
-      };
-
-      // Handle client disconnect
-      res.on('close', () => {
-        reader.cancel().catch(() => {});
-      });
-
-      await pump();
-    } catch (err: any) {
-      this.logger.error(`Failed to proxy SSE stream: ${err?.message}`);
-      res.write('event: error\ndata: {"message": "Agent-core unavailable"}\n\n');
-      res.end();
+      clearTimeout(timeout);
+      res.setHeader('Content-Type', 'text/event-stream');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders();
+      await pipeline(Readable.fromWeb(upstream.body as any), res);
+    } catch {
+      if (!res.destroyed && !res.headersSent) res.status(503).end();
+    } finally {
+      clearTimeout(timeout);
+      res.removeListener('close', disconnect);
     }
   }
 
@@ -165,15 +146,16 @@ export class AgentSessionsController {
     @Body() body: { approved: boolean; reason?: string },
   ) {
     try {
-      const response = await fetch(`${this.agentCoreUrl}/api/v1/approvals/${sessionId}`, {
+      if (typeof body?.approved !== 'boolean') throw new HttpException('Field "approved" must be boolean.', 400);
+      const response = await fetch(`${this.agentCoreUrl}/api/v1/approvals/${encodeURIComponent(sessionId)}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
+        signal: AbortSignal.timeout(5000),
       });
 
       if (!response.ok) {
-        const errorText = await response.text();
-        throw new HttpException(errorText, response.status);
+        throw new HttpException('Agent-core rejected the decision', response.status);
       }
 
       return await response.json();

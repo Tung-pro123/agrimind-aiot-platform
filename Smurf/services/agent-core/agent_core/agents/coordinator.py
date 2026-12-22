@@ -1,4 +1,3 @@
-from agent_core.llm.client import LLMClient
 """Farm Coordinator Agent — orchestrates worker dispatch and ready_to_act decision.
 
 Follows docs/agent-core/02-agents-and-tools.md §B.7.
@@ -6,6 +5,8 @@ Role: Tổng hợp findings từ workers, quyết định ready_to_act.
 Uses LLM to judge whether workers have collected enough information to proceed.
 """
 from __future__ import annotations
+
+from agent_core.llm.client import LLMClient
 
 import logging
 import time
@@ -45,7 +46,7 @@ COORDINATOR_RESULT_SCHEMA = {
             "description": "Workers cần gọi ở round tiếp theo (nếu ready_to_act=False)",
         },
     },
-    "required": ["ready_to_act", "reasoning", "missing_information"],
+    "required": ["ready_to_act", "reasoning", "missing_information", "next_workers"],
     "additionalProperties": False,
 }
 
@@ -111,7 +112,7 @@ class CoordinatorAgent:
         user_request = session_context.get("user_request", "")
         findings = session_context.get("findings", [])
         current_round = session_context.get("current_round", 1)
-        max_rounds = self.settings.agent_max_dispatch_rounds
+        max_rounds = self.settings.llm_profile_config().max_dispatch_rounds
 
         # Build findings summary
         findings_summary = self._summarize_findings(findings)
@@ -147,7 +148,7 @@ Trả về JSON theo schema."""
                 all_ready = all(f.get("ready_for_next_stage", False) for f in findings)
                 return {
                     "ready_to_act": all_ready,
-                    "reasoning": f"Coordinator LLM failed: {result.error}. Fallback: all_workers_ready={all_ready}",
+                    "reasoning": f"Coordinator LLM failed: {result.message}. Fallback: all_workers_ready={all_ready}",
                     "missing_information": [] if all_ready else ["LLM unavailable"],
                     "next_workers": [] if all_ready else ["FieldIoT", "Agronomy", "Resource"],
                     "llm_call_metadata": LLMCallMetadata(used=False),
@@ -155,28 +156,28 @@ Trả về JSON theo schema."""
                 }
 
             # Enforce bounded orchestration (ADR-002)
-            ready_to_act = result.parsed["ready_to_act"]
+            ready_to_act = result.data["ready_to_act"]
             if current_round >= max_rounds and not ready_to_act:
                 logger.warning(
                     "Bounded orchestration: max rounds (%d) reached, forcing ready_to_act=True",
                     max_rounds,
                 )
                 ready_to_act = True
-                result.parsed["reasoning"] += f" [Bounded orchestration — đã hết {max_rounds} rounds, đi tiếp]"
+                result.data["reasoning"] += f" [Bounded orchestration — đã hết {max_rounds} rounds, đi tiếp]"
 
             duration_ms = int((time.time() - start_time) * 1000)
             return {
                 "ready_to_act": ready_to_act,
-                "reasoning": result.parsed["reasoning"],
-                "missing_information": result.parsed["missing_information"],
-                "next_workers": result.parsed.get("next_workers", []),
+                "reasoning": result.data["reasoning"],
+                "missing_information": result.data["missing_information"],
+                "next_workers": result.data.get("next_workers", []),
                 "llm_call_metadata": LLMCallMetadata(
                     used=True,
-                    model=result.model_used,
+                    model=result.model,
                     provider=result.provider,
                     duration_ms=duration_ms,
-                    prompt_tokens=result.usage.get("prompt_tokens", 0),
-                    completion_tokens=result.usage.get("completion_tokens", 0),
+                    prompt_tokens=result.prompt_tokens,
+                    completion_tokens=result.completion_tokens,
                 ),
                 "duration_ms": duration_ms,
             }

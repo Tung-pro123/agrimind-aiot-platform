@@ -1,5 +1,6 @@
-import { Injectable, OnModuleInit, OnModuleDestroy, Logger } from '@nestjs/common';
-import { Kafka, Consumer, Producer, EachMessagePayload } from 'kafkajs';
+import { Injectable, OnModuleInit, OnModuleDestroy, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { Kafka, Consumer, Producer, EachMessagePayload, Partitioners } from 'kafkajs';
 import { EventsGateway } from '../websocket/events.gateway';
 
 @Injectable()
@@ -8,6 +9,11 @@ export class KafkaService implements OnModuleInit, OnModuleDestroy {
   private kafka: Kafka;
   private consumer: Consumer;
   private producer: Producer;
+  private consumerReady = false;
+  private producerReady = false;
+  private stopping = false;
+  private retryTimer?: ReturnType<typeof setTimeout>;
+  private connectionAttempt?: Promise<void>;
 
   private latestTelemetry: Map<string, any> = new Map();
   private latestForecasts: Map<string, any> = new Map();
@@ -38,15 +44,23 @@ export class KafkaService implements OnModuleInit, OnModuleDestroy {
   private topicVerifications: string;
 
   constructor(private readonly eventsGateway: EventsGateway) {
-    const brokers = (process.env.KAFKA_BOOTSTRAP_SERVERS || 'localhost:9092').split(',');
+    const brokers = (process.env.KAFKA_BOOTSTRAP_SERVERS || 'localhost:9092').split(',')
+      .map(broker => broker.trim()).filter(Boolean);
     this.kafka = new Kafka({
       clientId: 'smurf-web-backend',
       brokers,
+      connectionTimeout: 1500,
+      retry: { retries: 2 },
     });
     this.consumer = this.kafka.consumer({
-      groupId: `smurf-backend-group-${Date.now()}`,
+      groupId: process.env.KAFKA_WEB_GROUP_ID || 'smurf-backend-group',
     });
-    this.producer = this.kafka.producer();
+    this.producer = this.kafka.producer({ createPartitioner: Partitioners.DefaultPartitioner });
+    this.consumer.on(this.consumer.events.GROUP_JOIN, () => { this.consumerReady = true; });
+    this.consumer.on(this.consumer.events.CRASH, ({ payload }) => {
+      this.consumerReady = false;
+      if (!payload.restart) this.scheduleRetry();
+    });
 
     this.topicRaw = process.env.TOPIC_RAW || 'topic_raw';
     this.topicP = process.env.TOPIC_P || 'topic_p';
@@ -65,10 +79,32 @@ export class KafkaService implements OnModuleInit, OnModuleDestroy {
     this.topicVerifications = process.env.TOPIC_VERIFICATIONS || 'topic_verifications';
   }
 
-  async onModuleInit() {
+  onModuleInit() {
+    this.connect();
+  }
 
+  private connect() {
+    if (this.stopping || this.connectionAttempt) return;
+    this.connectionAttempt = this.connectKafka().finally(() => { this.connectionAttempt = undefined; });
+  }
+
+  private scheduleRetry() {
+    if (this.stopping || this.retryTimer) return;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = undefined;
+      this.connect();
+    }, 3000);
+    this.retryTimer.unref();
+  }
+
+  public getConnectionStatus() {
+    return { consumer: this.consumerReady, producer: this.producerReady };
+  }
+
+  private async connectKafka() {
     try {
       await this.producer.connect();
+      this.producerReady = true;
       this.logger.log('✓ Kafka Producer connected');
 
       await this.consumer.connect();
@@ -92,7 +128,7 @@ export class KafkaService implements OnModuleInit, OnModuleDestroy {
       ];
 
       await this.consumer.subscribe({
-        topics,
+        topics: [...new Set(topics)],
         fromBeginning: false,
       });
 
@@ -103,6 +139,7 @@ export class KafkaService implements OnModuleInit, OnModuleDestroy {
           if (!message.value) return;
           try {
             const payload = JSON.parse(message.value.toString());
+            if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return;
             const devId = payload.device_id || payload.device_code || payload.station_id || 'UNKNOWN';
 
             if (topic === this.topicRaw) {
@@ -110,9 +147,11 @@ export class KafkaService implements OnModuleInit, OnModuleDestroy {
               this.latestTelemetry.set(devId, payload);
               this.eventsGateway.broadcast('TELEMETRY_RAW', payload);
             } else if (topic === this.topicP) {
-              this.slidingWindows.set(devId, payload);
+              payload.device_id = devId;
+              this.slidingWindows.set(JSON.stringify([devId, payload.window_type]), payload);
               this.eventsGateway.broadcast('WINDOW_MINUTE', payload);
             } else if (topic === this.topicH) {
+              payload.device_id = devId;
               this.hourlyWindows.set(devId, payload);
               this.eventsGateway.broadcast('WINDOW_HOURLY', payload);
             } else if (topic === this.topicAlerts) {
@@ -120,10 +159,15 @@ export class KafkaService implements OnModuleInit, OnModuleDestroy {
               if (this.alerts.length > 50) this.alerts.pop();
               this.eventsGateway.broadcast('ALERT_EVENT', payload);
             } else if (topic === this.topicForecasts) {
-              this.latestForecasts.set(devId, payload);
+              this.latestForecasts.set(devId, { ...payload, device_id: devId });
               this.eventsGateway.broadcast('AI_FORECAST', payload);
             } else if (topic === this.topicPlans) {
-              const planId = payload.plan_id || `PLAN-${Date.now()}`;
+              if (payload.action === 'APPROVE_PLAN' || payload.action === 'REJECT_PLAN') {
+                this.eventsGateway.broadcast('PLAN_STATUS_CHANGED', payload);
+                return;
+              }
+              const planId = payload.plan_id;
+              if (!planId) return;
               this.latestPlans.set(planId, payload);
               const existingPlanIdx = this.irrigationPlans.findIndex(p => p.plan_id === planId);
               if (existingPlanIdx >= 0) {
@@ -133,7 +177,12 @@ export class KafkaService implements OnModuleInit, OnModuleDestroy {
               }
               this.eventsGateway.broadcast('IRRIGATION_PLAN', payload);
             } else if (topic === this.topicTasks) {
-              const taskId = payload.task_id || `TASK-${Date.now()}`;
+              if (payload.action === 'VERIFY_INSPECTION') {
+                this.eventsGateway.broadcast('TASK_STATUS_CHANGED', payload);
+                return;
+              }
+              const taskId = payload.task_id;
+              if (!taskId) return;
               this.latestTasks.set(taskId, payload);
               const existingTaskIdx = this.inspectionTasks.findIndex(t => t.task_id === taskId);
               if (existingTaskIdx >= 0) {
@@ -153,18 +202,20 @@ export class KafkaService implements OnModuleInit, OnModuleDestroy {
               this.eventsGateway.broadcast('AGENT_EVENT', payload);
             } else if (topic === this.topicAgentPlans) {
               // agent-core plans (topic_plans) — adapt to existing IRRIGATION_PLAN format
-              const planId = payload.schedule_id || payload.plan_id || `PLAN-${Date.now()}`;
+              const planId = payload.schedule_id || payload.plan_id;
+              if (!planId) return;
               const adaptedPlan = {
+                ...payload,
                 plan_id: planId,
                 area_id: payload.zone || 'ZONE_A',
-                status: payload.status || 'pending_approval',
-                water_amount_liters: payload.target_volume_liters || 450,
+                status: String(payload.status || 'PENDING_APPROVAL').toUpperCase(),
+                water_amount_liters: payload.target_volume_liters ?? 0,
+                suggested_time: payload.start_time_iso,
                 reasoning_summary: payload.reason_vi || 'Agent-core multi-agent recommendation',
                 created_at: Date.now() / 1000,
                 session_id: payload.session_id,
                 confidence: payload.confidence,
                 evidence_refs: payload.evidence_refs || [],
-                ...payload,
               };
               this.latestPlans.set(planId, adaptedPlan);
               const existingIdx = this.irrigationPlans.findIndex(p => p.plan_id === planId);
@@ -176,17 +227,19 @@ export class KafkaService implements OnModuleInit, OnModuleDestroy {
               this.eventsGateway.broadcast('IRRIGATION_PLAN', adaptedPlan);
             } else if (topic === this.topicAgentTasks) {
               // agent-core tasks (topic_tasks) — adapt to existing INSPECTION_TASK format
-              const taskId = payload.ticket_id || payload.task_id || `TASK-${Date.now()}`;
+              const taskId = payload.ticket_id || payload.task_id;
+              if (!taskId) return;
               const adaptedTask = {
+                ...payload,
                 task_id: taskId,
                 device_id: payload.device_id || 'Global',
-                description: payload.description || 'Agent-core inspection task',
-                assigned_to: payload.assigned_to || 'Field Engineer',
+                description: payload.description || payload.description_vi || 'Agent-core inspection task',
+                assigned_to: payload.assigned_to || payload.assignee_name || 'Field Engineer',
                 status: payload.status || 'OPEN',
                 priority: payload.priority || 'MEDIUM',
+                severity: payload.severity || payload.priority || 'WARNING',
                 session_id: payload.session_id,
-                created_at: Date.now(),
-                ...payload,
+                created_at: Date.now() / 1000,
               };
               this.latestTasks.set(taskId, adaptedTask);
               const existingTaskIdx = this.inspectionTasks.findIndex(t => t.task_id === taskId);
@@ -211,11 +264,18 @@ export class KafkaService implements OnModuleInit, OnModuleDestroy {
         },
       });
     } catch (err: any) {
-      this.logger.error(`Failed to initialize Kafka: ${err?.message}`);
+      this.consumerReady = false;
+      this.producerReady = false;
+      await Promise.allSettled([this.consumer.disconnect(), this.producer.disconnect()]);
+      this.logger.warn('Kafka is unavailable; retrying connection');
+      this.scheduleRetry();
     }
   }
 
   async onModuleDestroy() {
+    this.stopping = true;
+    clearTimeout(this.retryTimer);
+    await this.connectionAttempt;
     try {
       await this.consumer.disconnect();
       await this.producer.disconnect();
@@ -386,13 +446,13 @@ export class KafkaService implements OnModuleInit, OnModuleDestroy {
 
     if (typeof promptOrObj === 'object' && promptOrObj !== null) {
       prompt = promptOrObj.prompt;
-      sessId = promptOrObj.session_id || `SESS-${Date.now()}`;
+      sessId = promptOrObj.session_id || `SESS-${randomUUID()}`;
     } else {
       prompt = String(promptOrObj);
-      sessId = sessionId || `SESS-${Date.now()}`;
+      sessId = sessionId || `SESS-${randomUUID()}`;
     }
 
-    const requestId = `REQ-${Date.now()}`;
+    const requestId = `REQ-${randomUUID()}`;
     const payload = {
       request_id: requestId,
       session_id: sessId,
@@ -401,16 +461,22 @@ export class KafkaService implements OnModuleInit, OnModuleDestroy {
       source: 'OPERATOR_WEB_UI',
     };
 
-    await this.producer.send({
-      topic: this.topicRequests,
-      messages: [{ key: requestId, value: JSON.stringify(payload) }],
-    });
+    if (!this.producerReady) throw new ServiceUnavailableException('Kafka producer is unavailable');
+    try {
+      await this.producer.send({
+        topic: this.topicRequests,
+        messages: [{ key: requestId, value: JSON.stringify(payload) }],
+      });
+    } catch {
+      throw new ServiceUnavailableException('Kafka could not publish the operator request');
+    }
 
-    this.logger.log(`🚀 [PUBLISHED REQUEST] ID: ${requestId} -> ${this.topicRequests}`);
+    this.logger.log(`Operator request ${requestId} published`);
     return payload;
   }
 
-  public async publishAction(topic: string, param1: any, param2?: any): Promise<void> {
+  public async publishAction(topic: string, param1: any, param2?: any): Promise<boolean> {
+    if (!this.producerReady) return false;
     let key: string;
     let payload: any;
 
@@ -427,9 +493,10 @@ export class KafkaService implements OnModuleInit, OnModuleDestroy {
         topic,
         messages: [{ key, value: JSON.stringify(payload) }],
       });
-      this.logger.log(`🚀 [PUBLISHED ACTION] -> ${topic} [key=${key}]`);
+      return true;
     } catch (err: any) {
-      this.logger.error(`Failed to publish action to ${topic}: ${err?.message}`);
+      this.logger.warn('Could not publish operator action to Kafka');
+      return false;
     }
   }
 }

@@ -99,6 +99,7 @@ class WindowManager:
                     # AI REQUIREMENT: Set device_id to "device" for merged composite payload
                     merged_agg["device_id"] = "device"
                     merged_agg["station_id"] = "device"
+                    merged_agg["device_name"] = "Toàn trang trại"
                     emitted_aggregations.append(merged_agg)
 
             self.global_last_slide_time = current_watermark

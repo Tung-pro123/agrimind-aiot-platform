@@ -1,21 +1,32 @@
+"use client";
+
+import { useEffect, useState } from "react";
 import Sidebar from "../components/Sidebar";
+import Header from "../components/Header";
+import { useApiResource } from "../hooks/useApiResource";
+import { useWebSocket } from "../hooks/useWebSocket";
+import { apiOrigin, displayTime, webSocketUrl } from "../lib/api";
 
 export default function SettingsPage() {
-  return (
-    <div className="min-h-screen bg-slate-50 flex font-sans text-slate-900 selection:bg-emerald-200">
-      <Sidebar activePage="Settings" />
-      <div className="flex-1 md:ml-64 flex flex-col min-h-screen overflow-x-hidden p-8 items-center justify-center">
-        <div className="text-center w-full">
-          <h1 className="text-3xl font-bold text-slate-800 mb-6">Settings</h1>
-          <div className="clean-card p-12 max-w-lg mx-auto flex flex-col items-center border border-dashed border-slate-300 bg-slate-50/50">
-            <span className="text-5xl mb-4 grayscale opacity-80">⚙️</span>
-            <h2 className="text-xl font-semibold text-slate-700 mb-2">Tính năng sẽ phát triển sau</h2>
-            <p className="text-slate-500 text-center text-sm leading-relaxed">
-              Hệ thống cài đặt cấu hình trạm, ngưỡng cảm biến (thresholds), và thông số mô hình AI sẽ được ra mắt trong bản cập nhật sau.
-            </p>
-          </div>
-        </div>
-      </div>
+  const health = useApiResource<{ status: string; timestamp: number }>("/health");
+  const connected = useWebSocket(() => {});
+  const [urls, setUrls] = useState({ api: "", ws: "" });
+  useEffect(() => setUrls({ api: apiOrigin(), ws: webSocketUrl() }), []);
+  return <div className="min-h-screen bg-[#F6F8F7]">
+    <Sidebar activePage="Settings" />
+    <div className="md:ml-64">
+      <Header title="Kết nối hệ thống" connected={connected} />
+      <main className="p-5 md:p-7">
+        <section className="clean-card p-5 space-y-4">
+          <h2 className="font-bold">Kiểm tra kết nối</h2>
+          <dl className="text-sm space-y-2">
+            <div><dt className="font-semibold">REST API</dt><dd className="text-slate-600 break-all">{urls.api}</dd></div>
+            <div><dt className="font-semibold">WebSocket</dt><dd className="text-slate-600 break-all">{urls.ws}</dd></div>
+            <div><dt className="font-semibold">Trạng thái REST API</dt><dd role="status" className="text-slate-600">{health.error ? `Lỗi kết nối: ${health.error}` : health.data ? `${health.data.status} · ${displayTime(health.data.timestamp)}` : "Đang kiểm tra…"}</dd></div>
+          </dl>
+          <button type="button" onClick={health.refresh} className="rounded-md border border-emerald-700 text-emerald-700 px-3 py-2 text-sm font-semibold">Kiểm tra lại</button>
+        </section>
+      </main>
     </div>
-  );
+  </div>;
 }

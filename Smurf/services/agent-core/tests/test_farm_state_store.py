@@ -9,6 +9,16 @@ import pytest
 
 from agent_core.devices import DeviceId, Metric
 from agent_core.state.store import FarmStateStore
+from agent_core.kafka.parser import parse_raw
+
+
+def test_batch_keeps_latest_after_reopen(tmp_path):
+    path = tmp_path / "farm.db"
+    store = FarmStateStore(db_path=path)
+    now = time.time()
+    store.update_readings(parse_raw(_raw_soil(now, 0)) + parse_raw(_raw_soil(now - 1, 55)))
+    reopened = FarmStateStore(db_path=path)
+    assert reopened.latest(DeviceId.SOIL_01, Metric.SOIL_MOISTURE).value == 0
 
 
 def _raw_soil(t: float, moisture: float = 31.4, temp: float = 27.1) -> dict:

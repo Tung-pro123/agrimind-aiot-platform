@@ -47,7 +47,10 @@ services:
     build:
       context: ./services/ingestion-stream-engine
     container_name: smurf-stream-engine
+    volumes:
+      - crop-profiles:/profiles:ro
     environment:
+      - CROP_DIR=/profiles
       - KAFKA_BOOTSTRAP_SERVERS=redpanda:29092
       - MQTT_BROKER_HOST=${MQTT_BROKER_HOST:-mqtt-hackathon.lexatek.vn}
       - MQTT_BROKER_PORT=${MQTT_BROKER_PORT:-443}
@@ -55,7 +58,7 @@ services:
       - MQTT_WS_PATH=${MQTT_WS_PATH:-/mqtt}
       - MQTT_USE_TLS=${MQTT_USE_TLS:-true}
       - MQTT_USERNAME=${MQTT_USERNAME:-SMURF}
-      - MQTT_PASSWORD=${MQTT_PASSWORD:-mq_tlmUd5iH7C1_hyOdB0SKaA}
+      - MQTT_PASSWORD=${MQTT_PASSWORD:-}
       - MQTT_TOPIC_WEATHER=${MQTT_TOPIC_WEATHER:-hackathon/smurf/test/telemetry}
       - TOPIC_RAW=topic_raw
       - TOPIC_P=topic_p
@@ -119,8 +122,12 @@ services:
       - TOPIC_VERIFICATIONS=topic_verifications
       - AGENT_CORE_URL=http://agent-core:8100
       - DB_FILE=/data/smurf_database.sqlite
+      - ACCOUNT_DIR=/accounts
+      - CROP_DIR=/profiles
     volumes:
       - ./services/database-saver/data:/data
+      - agrimind-accounts:/accounts
+      - crop-profiles:/profiles
     ports:
       - "8000:8000"
     depends_on:
@@ -136,7 +143,7 @@ services:
       context: ./services/web-frontend
     container_name: smurf-web-frontend
     environment:
-      - NEXT_PUBLIC_WS_URL=ws://localhost:8000/ws
+      - INTERNAL_API_URL=http://web-backend:8000
     ports:
       - "3000:3000"
     depends_on:
@@ -173,6 +180,9 @@ services:
       - KAFKA_BOOTSTRAP_SERVERS=redpanda:29092
       - MQTT_BROKER_HOST=${MQTT_BROKER_HOST:-mosquitto}
       - MQTT_BROKER_PORT=${MQTT_BROKER_PORT:-1883}
+      - MQTT_TRANSPORT=${MQTT_TRANSPORT:-tcp}
+      - MQTT_WS_PATH=${MQTT_WS_PATH:-/mqtt}
+      - MQTT_USE_TLS=${MQTT_USE_TLS:-false}
       - MQTT_USERNAME=${MQTT_USERNAME:-}
       - MQTT_PASSWORD=${MQTT_PASSWORD:-}
       - MQTT_TOPIC_WEATHER=${MQTT_TOPIC_WEATHER:-hackathon/smurf/test/telemetry}
@@ -233,6 +243,10 @@ services:
     restart: on-failure
     networks:
       - smurf-net
+
+volumes:
+  agrimind-accounts:
+  crop-profiles:
 
 networks:
   smurf-net:

@@ -19,7 +19,14 @@ class OperationalInferenceEngine:
         root_causes = []
         decisions = []
 
-        if fuzzy_score >= 80:
+        weather_data = fuzzy_result.get("weather_data", True)
+        if not weather_data:
+            observations = fuzzy_result.get("anomalies", [])
+            anomalies = [item["type"] for item in observations if item.get("type")]
+            root_causes = [item["msg"] for item in observations if item.get("msg")]
+            decisions.append("Kiểm tra cảm biến và điều kiện tại thiết bị." if anomalies
+                             else "Tiếp tục theo dõi số liệu cảm biến.")
+        elif fuzzy_score >= 80:
             anomalies.append("CRITICAL_PRESSURE_DROP_STORM")
             root_causes.append("Khí áp sụt giảm đột ngột dưới 1000 hPa kèm xu hướng dốc")
             decisions.append("KÍCH HOẠT HỆ THỐNG BƠM XẢ LŨ CÔNG SUẤT LỚN")
@@ -33,6 +40,8 @@ class OperationalInferenceEngine:
 
         return {
             "device_id": raw_data.get("device_id") or raw_data.get("station_id"),
+            "weather_data": weather_data,
+            "fuzzy_score": fuzzy_score,
             "fuzzy_level": fuzzy_level,
             "anomalies": anomalies,
             "root_causes": root_causes,

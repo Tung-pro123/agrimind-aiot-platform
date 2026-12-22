@@ -147,6 +147,7 @@ class AgentSession:
 
     state: SessionState = SessionState.CREATED
     playbook: Playbook | None = None
+    zone: str = "ZONE_A"
 
     # Accumulated during DISPATCHING rounds
     findings: list[dict[str, Any]] = field(default_factory=list)

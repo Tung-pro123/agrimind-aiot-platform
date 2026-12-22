@@ -21,6 +21,7 @@ import time
 from kafka import KafkaConsumer
 from kafka.errors import KafkaError
 
+from agent_core.kafka.parser import parse_raw
 from agent_core.state.store import FarmStateStore
 
 logger = logging.getLogger(__name__)
@@ -178,11 +179,18 @@ class AgentCoreConsumer:
 
     def _drain(self, consumer: KafkaConsumer, *, timeout_ms: int) -> None:
         records = consumer.poll(timeout_ms=timeout_ms)
+        readings = []
         for batch in records.values():
             for message in batch:
-                if self._stop_event.is_set():
-                    return
-                self._handle_message(message.topic, message.value)
+                if message.topic == self._topic_raw and message.value is not None:
+                    try:
+                        readings.extend(parse_raw(message.value))
+                    except Exception:
+                        logger.exception("Skipping invalid raw sample")
+                else:
+                    self._handle_message(message.topic, message.value)
+        if readings:
+            self._store.update_readings(readings)
 
     def _handle_message(self, topic: str, payload: dict | None) -> None:
         if payload is None:

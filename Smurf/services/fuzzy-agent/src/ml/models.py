@@ -3,6 +3,7 @@ import torch.nn as nn
 import torch.optim as optim
 import numpy as np
 import os
+from pathlib import Path
 
 class SensorLSTM(nn.Module):
     def __init__(self, input_size=1, hidden_layer_size=64, num_layers=2, output_size=1):
@@ -31,8 +32,8 @@ class SensorLSTM(nn.Module):
 
 
 class SensorPredictorService:
-    def __init__(self, model_save_dir="models/"):
-        self.model_save_dir = model_save_dir
+    def __init__(self, model_save_dir=None):
+        self.model_save_dir = model_save_dir or Path(__file__).resolve().parents[2] / 'models'
         os.makedirs(self.model_save_dir, exist_ok=True)
         
         # 8 data fields to predict
@@ -43,7 +44,8 @@ class SensorPredictorService:
         
         # Initialize 8 separate models
         self.models = {field: SensorLSTM() for field in self.sensor_fields}
-        self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+        self.trained_fields = set()
+        self.device = torch.device(os.getenv('FUZZY_MODEL_DEVICE', 'cpu'))
         
         for field in self.sensor_fields:
             self.models[field].to(self.device)
@@ -57,7 +59,8 @@ class SensorPredictorService:
         path = self._get_model_path(field)
         if os.path.exists(path):
             try:
-                self.models[field].load_state_dict(torch.load(path, map_location=self.device))
+                self.models[field].load_state_dict(torch.load(path, map_location=self.device, weights_only=True))
+                self.trained_fields.add(field)
                 print(f"Loaded model for {field}")
             except Exception as e:
                 print(f"Could not load model for {field}: {e}")
@@ -66,6 +69,7 @@ class SensorPredictorService:
         """Saves model weights."""
         path = self._get_model_path(field)
         torch.save(self.models[field].state_dict(), path)
+        self.trained_fields.add(field)
         print(f"Saved model for {field} to {path}")
 
     def predict(self, field, current_10_values):
@@ -80,6 +84,8 @@ class SensorPredictorService:
         
         if len(current_10_values) != 10:
             raise ValueError("Exactly 10 values are required for prediction.")
+        if field not in self.trained_fields:
+            return float(current_10_values[-1])
             
         model = self.models[field]
         model.eval()

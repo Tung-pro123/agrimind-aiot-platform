@@ -25,7 +25,9 @@ if __name__ == "__main__":
     t2.start()
     
     try:
-        while True:
+        while t1.is_alive() and t2.is_alive():
             time.sleep(1)
     except KeyboardInterrupt:
         logger.info("Stopping microservice...")
+    else:
+        raise SystemExit("Ingestion bridge or stream processor stopped")

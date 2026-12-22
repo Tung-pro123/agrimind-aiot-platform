@@ -1,5 +1,31 @@
+import ast
 import re
 from skfuzzy import control as ctrl
+
+COMPARISON = re.compile(r"([a-zA-Z_0-9]+)\s*(?:==|IS|=)\s*['\"]([^'\"]+)['\"]")
+
+
+def evaluate_expression(expression, resolve):
+    terms = {}
+
+    def register(match):
+        name = f"term_{len(terms)}"
+        terms[name] = resolve(*match.groups())
+        return name
+
+    def walk(node):
+        if isinstance(node, ast.Name) and node.id in terms:
+            return terms[node.id]
+        if isinstance(node, ast.BinOp):
+            if isinstance(node.op, ast.BitAnd):
+                return walk(node.left) & walk(node.right)
+            if isinstance(node.op, ast.BitOr):
+                return walk(node.left) | walk(node.right)
+        raise ValueError("Unsupported fuzzy rule expression")
+
+    text = COMPARISON.sub(register, expression).replace(" OR ", " | ").replace(" AND ", " & ")
+    return walk(ast.parse(text.strip(), mode="eval").body)
+
 
 class FuzzyRuleParser:
     """
@@ -11,10 +37,11 @@ class FuzzyRuleParser:
         self.agent = agent
 
     def parse_rule(self, rule_str):
+        if not isinstance(rule_str, str):
+            return None
         raw_rule = rule_str
-        rule_id = "UNKNOWN"
         if ": IF " in rule_str:
-            rule_id, rule_str = rule_str.split(": IF ", 1)
+            _, rule_str = rule_str.split(": IF ", 1)
             rule_str = "IF " + rule_str
             
         if not rule_str.startswith("IF "):
@@ -42,56 +69,27 @@ class FuzzyRuleParser:
         # Dùng chuỗi gốc làm label
         return ctrl.Rule(ant_expr, cons_list, label=raw_rule)
 
-    def _parse_antecedent(self, ant_str):
-        # Pattern tìm các cụm như: soil_moisture == 'Very Dry' hoặc temperature = "Hot"
-        pattern = r'([a-zA-Z_0-9]+)\s*(?:==|IS|=)\s*[\'"]([^\'"]+)[\'"]'
-        
-        expr_dict = {}
-        cond_idx = 0
-        
-        def replacer(match):
-            nonlocal cond_idx
-            var_name = match.group(1)
-            term_name = match.group(2)
-            
-            ant_var = getattr(self.agent, var_name, None)
-            if ant_var is not None:
-                term = ant_var[term_name]
-                cond_key = f"cond_{cond_idx}"
-                expr_dict[cond_key] = term
-                cond_idx += 1
-                return cond_key
-            return "False" # Fallback if variable is missing
-            
-        # Thay thế các biểu thức so sánh bằng các khóa biến (cond_0, cond_1...)
-        parsed_str = re.sub(pattern, replacer, ant_str)
-        
-        # Chuyển đổi toán tử sang dạng bitwise của Python (skfuzzy dùng | và &)
-        parsed_str = parsed_str.replace(" OR ", " | ").replace(" AND ", " & ")
-        
+    def _parse_antecedent(self, expression):
+        def resolve(variable, term):
+            antecedent = getattr(self.agent, variable, None)
+            if not isinstance(antecedent, ctrl.Antecedent):
+                raise ValueError("Unknown fuzzy input")
+            return antecedent[term]
+
         try:
-            # Eval an toàn với context chỉ chứa các biến điều kiện
-            return eval(parsed_str, {"__builtins__": None}, expr_dict)
-        except Exception as e:
-            print(f"Failed to parse antecedent: {ant_str} -> {e}")
+            return evaluate_expression(expression, resolve)
+        except (ValueError, KeyError, SyntaxError, RecursionError):
             return None
 
-    def _parse_consequent(self, cons_str):
-        # Pattern giống Antecedent
-        pattern = r'([a-zA-Z_0-9]+)\s*(?:==|IS|=)\s*[\'"]([^\'"]+)[\'"]'
-        
-        # Hỗ trợ cả dấu phẩy và chữ AND trong vế THEN
-        cons_str = cons_str.replace(" AND ", ",")
-        parts = [p.strip() for p in cons_str.split(",")]
-        
-        cons_list = []
-        for part in parts:
-            match = re.search(pattern, part)
-            if match:
-                var_name = match.group(1)
-                term_name = match.group(2)
-                cons_var = getattr(self.agent, var_name, None)
-                if cons_var is not None:
-                    cons_list.append(cons_var[term_name])
-                    
-        return cons_list
+    def _parse_consequent(self, expression):
+        consequents = []
+        for part in expression.replace(" AND ", ",").split(","):
+            match = COMPARISON.fullmatch(part.strip())
+            if not match:
+                return []
+            variable, term = match.groups()
+            consequent = getattr(self.agent, variable, None)
+            if not isinstance(consequent, ctrl.Consequent) or term not in consequent.terms:
+                return []
+            consequents.append(consequent[term])
+        return consequents

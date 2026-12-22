@@ -5,9 +5,12 @@ from src.services.message_broker import broker
 
 app = create_app()
 
-if __name__ == '__main__':
-    # Bắt đầu background thread lắng nghe MQTT
+
+def create_worker_app():
     mqtt_service.start()
-    # Bắt đầu background thread lắng nghe Redpanda Kafka
     broker.start_consumer_thread()
-    app.run(host='0.0.0.0', port=5000)
+    return app
+
+
+if __name__ == '__main__':
+    create_worker_app().run(host='0.0.0.0', port=5000)

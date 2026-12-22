@@ -1,0 +1,14 @@
+# Tài liệu dự thi SMURF
+
+| Nhu cầu | Tài liệu |
+| --- | --- |
+| Khởi động lại sau khi mở máy | [Lệnh PowerShell và CMD cho AgriMind](engineering/khoi-dong-cmd.md) |
+| Nội dung mục 2.6 và ảnh dự thi mục 2.7A | [Hồ sơ AgriMind](competition/ho-so-agrimind.md) |
+| Hiểu sản phẩm và người dùng | [Theo dõi khu trồng](product/san-pham.md) |
+| Rà lỗi và nghiệm thu các dịch vụ | [Kế hoạch kiểm tra SMURF](engineering/kiem-tra-smurf.md) |
+| Xem thứ tự công việc và điều kiện hoàn thành | [Kế hoạch chuyển dự án và dự thi](competition/ke-hoach.md) |
+| Khởi động, kiểm tra dịch vụ và tìm lỗi | [Cấu hình demo](engineering/van-hanh.md) |
+| Diễn tập theo từng bước | [Kịch bản kiểm thử](testing/demo.md) |
+| Tra cứu thiết kế tác tử của nhóm SEAL | [Tài liệu Agent Core gốc](../Smurf/docs/agent-core/README.md) |
+
+Các lệnh chạy từ thư mục có [README chính](../README.md). Tài liệu triển khai nằm trong `docs/engineering`, nghiệp vụ trong `docs/product`, kiểm thử trong `docs/testing` và hồ sơ thi trong `docs/competition`.

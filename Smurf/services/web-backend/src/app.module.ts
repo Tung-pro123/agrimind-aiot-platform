@@ -10,6 +10,8 @@ import { RequestsModule } from './modules/requests/requests.module';
 import { AgentSessionsModule } from './modules/agent-sessions/agent-sessions.module';
 
 import { AppController } from './app.controller';
+import { AdminUsersController, AuthController } from './session';
+import { CropController } from './crops';
 
 @Module({
   imports: [
@@ -23,6 +25,6 @@ import { AppController } from './app.controller';
     RequestsModule,
     AgentSessionsModule,
   ],
-  controllers: [AppController],
+  controllers: [AppController, AuthController, AdminUsersController, CropController],
 })
 export class AppModule {}

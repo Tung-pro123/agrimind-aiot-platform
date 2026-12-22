@@ -7,13 +7,14 @@ This proves we actually hit persistence layer, not a hardcoded "verified": True.
 """
 from __future__ import annotations
 
+from dataclasses import asdict
 import time
 from enum import Enum
 
 from agent_core.config import Settings
 from agent_core.devices import Freshness
 from agent_core.evidence.ledger import EvidenceLedger
-from agent_core.schemas.action import IrrigationSchedule
+from agent_core.schemas.action import InspectionTicket, IrrigationSchedule
 from agent_core.schemas.verification import (
     EvidenceAudit,
     FieldDifference,
@@ -22,7 +23,7 @@ from agent_core.schemas.verification import (
 )
 from agent_core.state.store import FarmStateStore
 from agent_core.timeutil import to_iso
-from agent_core.tools.action import get_irrigation_schedule
+from agent_core.tools.action import get_inspection_ticket, get_irrigation_schedule
 
 
 def _generate_verification_id() -> str:
@@ -42,6 +43,28 @@ class Verifier:
         self.store = store
         self.ledger = ledger
         self.settings = settings
+
+    def verify_ticket(self, ticket: InspectionTicket, context: dict) -> VerificationResult:
+        stored = get_inspection_ticket(ticket.ticket_id)
+        actual = asdict(stored) if stored else {}
+        expected = asdict(ticket)
+        differences = [
+            FieldDifference(key, str(value), str(actual.get(key)))
+            for key, value in expected.items() if actual.get(key) != value
+        ]
+        audit = self._audit_evidence(ticket.evidence_refs, context)
+        verdict = VerificationStatus.VERIFIED
+        if differences or ticket.session_id != context["session_id"]:
+            verdict = VerificationStatus.MISMATCH
+        elif not audit.is_clean():
+            verdict = VerificationStatus.PARTIAL
+        return VerificationResult(
+            verification_id=_generate_verification_id(), session_id=context["session_id"],
+            object_type="INSPECTION_TICKET", object_id=ticket.ticket_id, verdict=verdict,
+            read_back_ok=stored is not None, field_matches=len(expected) - len(differences),
+            field_mismatches=len(differences), differences=differences, evidence_audit=audit,
+            verified_at_iso=to_iso(time.time()),
+        )
 
     def verify(
         self,

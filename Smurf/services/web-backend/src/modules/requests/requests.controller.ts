@@ -7,7 +7,7 @@ export class RequestsController {
 
   @Post()
   async submitRequest(@Body() body: { prompt: string; session_id?: string }) {
-    if (!body || !body.prompt || !body.prompt.trim()) {
+    if (typeof body?.prompt !== 'string' || !body.prompt.trim()) {
       throw new BadRequestException('Field "prompt" is required and cannot be empty.');
     }
 

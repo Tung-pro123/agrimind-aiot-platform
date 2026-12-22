@@ -17,7 +17,8 @@ from agent_core.state.store import FarmStateStore
 # §C.4). M3 replaces this with a self-adaptive rolling-24h median/MAD per pump
 # (05-ml-interfaces.md §3.3) — needs pandas/sklearn, not yet in requirements.txt.
 _PUMP_POWER_IDLE_THRESHOLD_W = 50.0  # below this the pump isn't running; efficiency is undefined, not a fault
-_PUMP_BASELINE_EFFICIENCY_LPM_PER_W = 8.0
+# Nominal simulator PUMP_01 output in L/min and electrical input in watts.
+_PUMP_BASELINE_EFFICIENCY_LPM_PER_W = 32.5 / 850.0
 _PUMP_FAULT_DEVIATION_PCT = 50.0
 _PUMP_DEGRADED_DEVIATION_PCT = 25.0
 

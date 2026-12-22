@@ -17,7 +17,9 @@ export class TelemetryController {
   @Get('health')
   getHealth() {
     return {
-      status: 'OK',
+      status: this.dbService.isReady() && this.kafkaService.getConnectionStatus().consumer ? 'OK' : 'DEGRADED',
+      database: this.dbService.isReady() ? 'READY' : 'UNAVAILABLE',
+      kafka: this.kafkaService.getConnectionStatus(),
       service: 'Smurf Smart Agriculture Backend',
       timestamp: Date.now(),
       webSocketsClients: this.eventsGateway.getClientCount(),
@@ -37,7 +39,10 @@ export class TelemetryController {
     const nowMs = Date.now();
 
     return expectedDevices.map((code) => {
-      const live = memoryMap.get(code) || dbStates[code] || null;
+      const memory = memoryMap.get(code);
+      const stored = dbStates[code];
+      const live = memory && (!stored || (this.eventTime(memory) || 0) >= (this.eventTime(stored) || 0))
+        ? memory : stored;
 
       if (!live) {
         return {
@@ -47,12 +52,12 @@ export class TelemetryController {
           is_stale: true,
           age_sec: 999999,
           payload: {},
+          metrics: {},
         };
       }
 
       // Calculate freshness
-      const eventTimeSec = live.event_time || live.timestamp || live.created_at || live.db_created_at || (nowMs / 1000);
-      const eventTimeMs = eventTimeSec > 1e11 ? eventTimeSec : eventTimeSec * 1000;
+      const eventTimeMs = this.eventTime(live) ?? nowMs;
       const ageSec = Math.max(0, Math.floor((nowMs - eventTimeMs) / 1000));
       const isStale = ageSec > 120; // Stale if > 2 minutes without updates
 
@@ -89,9 +94,9 @@ export class TelemetryController {
   getDeviceHistory(@Param('deviceId') deviceId: string) {
     const history = this.dbService.getDeviceHistory(deviceId, 25);
     
-    const slidingWindows = this.kafkaService.getSlidingWindows();
-    const hourlyWindows = this.kafkaService.getHourlyWindows();
-    const forecasts = this.kafkaService.getLatestForecasts();
+    const slidingWindows = this.getSlidingWindows();
+    const hourlyWindows = this.getHourlyWindows();
+    const forecasts = this.getForecasts();
     
     const minData = slidingWindows.find(w => w.device_id === deviceId) || {};
     const hourData = hourlyWindows.find(w => w.device_id === deviceId) || {};
@@ -107,30 +112,43 @@ export class TelemetryController {
 
   @Get('telemetry/windows')
   getSlidingWindows() {
-    return this.kafkaService.getSlidingWindows();
+    return this.mergeSnapshots(
+      this.dbService.getLatestWindows(process.env.TOPIC_P || 'topic_p'), this.kafkaService.getSlidingWindows(),
+    );
   }
 
   @Get('telemetry/hourly')
   getHourlyWindows() {
-    return this.kafkaService.getHourlyWindows();
+    return this.mergeSnapshots(
+      this.dbService.getLatestWindows(process.env.TOPIC_H || 'topic_h'), this.kafkaService.getHourlyWindows(),
+    );
   }
 
-  // ---------------------------------------------------------------------------
-  // 3. HUMAN-IN-THE-LOOP IRRIGATION APPROVAL APIs
-  // ---------------------------------------------------------------------------
-  @Get('irrigation/plans')
-  getIrrigationPlans() {
-    return this.kafkaService.getIrrigationPlans();
+  @Get('telemetry/forecasts')
+  getForecasts() {
+    return this.mergeSnapshots(this.dbService.getLatestForecasts(), this.kafkaService.getLatestForecasts());
   }
 
-  @Post('irrigation/plans/:planId/approve')
-  approvePlan(@Param('planId') planId: string, @Body() body?: { manager_note?: string }) {
-    return this.kafkaService.approvePlan(planId, body?.manager_note);
+  private eventTime(payload: any): number | null {
+    for (const value of [payload.event_time, payload.timestamp, payload.created_at, payload.db_created_at]) {
+      const number = typeof value === 'number' || (typeof value === 'string' && value.trim()) ? Number(value) : NaN;
+      const timestamp = Number.isFinite(number) ? (number > 1e11 ? number : number * 1000)
+        : typeof value === 'string' ? Date.parse(value) : NaN;
+      if (Number.isFinite(timestamp) && Math.abs(timestamp) <= 8.64e15) return timestamp;
+    }
+    return null;
   }
 
-  @Post('irrigation/plans/:planId/reject')
-  rejectPlan(@Param('planId') planId: string, @Body() body?: { reason?: string }) {
-    return this.kafkaService.rejectPlan(planId, body?.reason);
+  private mergeSnapshots(stored: any[], live: any[]) {
+    const snapshots = new Map<string, any>();
+    for (const point of [...stored, ...live]) {
+      const key = JSON.stringify([point.device_id || point.station_id, point.window_type]);
+      const previous = snapshots.get(key);
+      if (!previous || (this.eventTime(point) || 0) >= (this.eventTime(previous) || 0)) {
+        snapshots.set(key, point);
+      }
+    }
+    return Array.from(snapshots.values());
   }
 
   // ---------------------------------------------------------------------------
@@ -144,24 +162,6 @@ export class TelemetryController {
   @Patch('alerts/:alertId/ack')
   ackAlert(@Param('alertId') alertId: string) {
     return this.kafkaService.ackAlert(alertId);
-  }
-
-  // ---------------------------------------------------------------------------
-  // 5. FIELD INSPECTION TASKS APIs
-  // ---------------------------------------------------------------------------
-  @Get('tasks')
-  getTasks() {
-    return this.kafkaService.getInspectionTasks();
-  }
-
-  @Post('tasks')
-  createTask(@Body() body: any) {
-    return this.kafkaService.createInspectionTask(body);
-  }
-
-  @Patch('tasks/:taskId/verify')
-  verifyTask(@Param('taskId') taskId: string, @Body() body?: { note?: string }) {
-    return this.kafkaService.verifyTask(taskId, body?.note);
   }
 
   // ---------------------------------------------------------------------------

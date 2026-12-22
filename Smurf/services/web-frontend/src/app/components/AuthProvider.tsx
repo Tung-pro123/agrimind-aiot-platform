@@ -1,0 +1,237 @@
+"use client";
+
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { AlertTriangle, Loader2, RefreshCw, Sprout } from "lucide-react";
+import { onUnauthorized, readApi } from "../lib/api";
+import type { AuthSession, RoleCode } from "../lib/types";
+import LoginView from "./LoginView";
+
+type AuthStatus = "loading" | "unauthenticated" | "authenticated" | "error";
+
+export interface AuthUser {
+  id: number;
+  email: string;
+  name: string;
+  role: RoleCode;
+  roleLabel: string;
+}
+
+interface RegisterPayload {
+  name: string;
+  email: string;
+  password: string;
+}
+
+interface AuthContextValue {
+  status: AuthStatus;
+  user: AuthUser | null;
+  email: string | null;
+  isAdmin: boolean;
+  error: string;
+  refreshSession: () => Promise<void>;
+  login: (email: string, password: string) => Promise<void>;
+  register: (payload: RegisterPayload) => Promise<void>;
+  logout: () => Promise<void>;
+}
+
+const AuthContext = createContext<AuthContextValue | null>(null);
+
+export function useAuth() {
+  const ctx = useContext(AuthContext);
+  if (!ctx) throw new Error("useAuth must be used inside AuthProvider");
+  return ctx;
+}
+
+const ADMIN_ALLOWED_PATHS = new Set(["/admin/accounts", "/profile"]);
+
+export default function AuthProvider({ children }: { children: ReactNode }) {
+  const pathname = usePathname();
+  const router = useRouter();
+  const returnTo = useRef<string>("/");
+
+  const [status, setStatus] = useState<AuthStatus>("loading");
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [error, setError] = useState("");
+
+  const isAdmin = user?.role === "ADMIN";
+
+  const refreshSession = useCallback(async () => {
+    setError("");
+    try {
+      const session = await readApi<AuthSession>("/auth/session");
+      if (session.email && session.role) {
+        setUser({
+          id: Number(session.id ?? 0),
+          email: session.email,
+          name: session.name || session.email.split("@")[0] || "Người dùng",
+          role: session.role,
+          roleLabel: session.roleLabel || (session.role === "ADMIN" ? "Quản trị viên" : "Người dùng"),
+        });
+        setStatus("authenticated");
+      } else {
+        setUser(null);
+        setStatus("unauthenticated");
+      }
+    } catch (err) {
+      setUser(null);
+      setStatus("error");
+      setError(err instanceof Error ? err.message : "Không kết nối được máy chủ xác thực.");
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshSession();
+  }, [refreshSession]);
+
+  useEffect(() => {
+    return onUnauthorized(() => {
+      setUser(null);
+      setStatus("unauthenticated");
+    });
+  }, []);
+
+  useEffect(() => {
+    if (status === "unauthenticated" && pathname !== "/login") {
+      if (pathname && !pathname.startsWith("/admin")) {
+        returnTo.current = pathname;
+      }
+      router.replace("/login");
+      return;
+    }
+    if (status === "authenticated" && user) {
+      if (user.role === "ADMIN") {
+        if (!ADMIN_ALLOWED_PATHS.has(pathname)) {
+          router.replace("/admin/accounts");
+        }
+      } else if (pathname === "/login" || pathname.startsWith("/admin")) {
+        const target =
+          returnTo.current && returnTo.current !== "/login" && !returnTo.current.startsWith("/admin")
+            ? returnTo.current
+            : "/";
+        router.replace(target);
+      }
+    }
+  }, [status, user, pathname, router]);
+
+  const applyAuthenticatedUser = useCallback(
+    (result: AuthUser) => {
+      setUser(result);
+      setStatus("authenticated");
+      if (result.role === "ADMIN") {
+        router.replace("/admin/accounts");
+      } else {
+        const target =
+          returnTo.current && returnTo.current !== "/login" && !returnTo.current.startsWith("/admin")
+            ? returnTo.current
+            : "/";
+        router.replace(target);
+      }
+    },
+    [router],
+  );
+
+  const login = useCallback(
+    async (rawEmail: string, password: string) => {
+      const result = await readApi<AuthUser>("/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: rawEmail.trim(), password }),
+      });
+      applyAuthenticatedUser(result);
+    },
+    [applyAuthenticatedUser],
+  );
+
+  const register = useCallback(
+    async (payload: RegisterPayload) => {
+      const result = await readApi<AuthUser>("/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: payload.name.trim(),
+          email: payload.email.trim(),
+          password: payload.password,
+        }),
+      });
+      applyAuthenticatedUser(result);
+    },
+    [applyAuthenticatedUser],
+  );
+
+  const logout = useCallback(async () => {
+    try {
+      await readApi("/auth/logout", { method: "POST" });
+    } catch {
+      // Clear client auth view even if the server connection was interrupted.
+    } finally {
+      returnTo.current = "/";
+      setUser(null);
+      setStatus("unauthenticated");
+      router.replace("/login");
+    }
+  }, [router]);
+
+  const value: AuthContextValue = {
+    status,
+    user,
+    email: user?.email ?? null,
+    isAdmin,
+    error,
+    refreshSession,
+    login,
+    register,
+    logout,
+  };
+
+  let content: ReactNode = children;
+
+  const redirectingRoute =
+    status === "authenticated" &&
+    user &&
+    ((user.role === "ADMIN" && !ADMIN_ALLOWED_PATHS.has(pathname)) ||
+      (user.role !== "ADMIN" && (pathname === "/login" || pathname.startsWith("/admin"))));
+
+  if (status === "loading" || redirectingRoute) {
+    content = (
+      <div className="min-h-screen bg-[#F6F8F7] flex items-center justify-center p-6">
+        <div className="clean-card px-6 py-5 flex items-center gap-3.5 text-sm font-medium text-slate-700">
+          <span className="p-2 rounded-xl bg-emerald-50 text-emerald-700">
+            <Sprout size={18} />
+          </span>
+          <Loader2 size={18} className="animate-spin text-emerald-600" />
+          <span>{status === "loading" ? "Đang kết nối AgriMind…" : "Đang chuyển trang…"}</span>
+        </div>
+      </div>
+    );
+  } else if (status === "error") {
+    content = (
+      <div className="min-h-screen bg-[#F6F8F7] flex items-center justify-center p-6">
+        <div className="clean-card max-w-md w-full p-7 space-y-4">
+          <div className="flex items-center gap-3 text-amber-700">
+            <span className="p-2.5 rounded-xl bg-amber-50">
+              <AlertTriangle size={22} />
+            </span>
+            <h1 className="text-lg font-bold text-slate-900">Chưa kết nối được máy chủ</h1>
+          </div>
+          <p className="text-sm text-slate-600 leading-relaxed">
+            Không thể kiểm tra phiên đăng nhập từ hệ thống API. Vui lòng kiểm tra máy chủ backend rồi thử kết nối lại.
+          </p>
+          {error && (
+            <p role="alert" className="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs text-rose-700">
+              {error}
+            </p>
+          )}
+          <button type="button" onClick={refreshSession} className="btn-primary w-full">
+            <RefreshCw size={16} />
+            Thử kết nối lại
+          </button>
+        </div>
+      </div>
+    );
+  } else if (status === "unauthenticated") {
+    content = <LoginView />;
+  }
+
+  return <AuthContext.Provider value={value}>{content}</AuthContext.Provider>;
+}

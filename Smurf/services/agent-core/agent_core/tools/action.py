@@ -5,6 +5,7 @@ These are WRITE tools — idempotent via idempotency_key, return stable IDs.
 """
 from __future__ import annotations
 
+from copy import deepcopy
 import time
 from datetime import datetime
 
@@ -187,7 +188,7 @@ def create_inspection_ticket(
         created_by_agent="FarmActionAgent",
         created_at_iso=to_iso(time.time()),
     )
-    _ticket_store[ticket_id] = ticket
+    _ticket_store[ticket_id] = deepcopy(ticket)
 
     markdown = f"✅ Tạo phiếu kiểm tra **{ticket_id}**: {device_id} - {issue_type}. Giao cho {assignee_name}."
 

@@ -1,4 +1,3 @@
-from agent_core.llm.client import LLMClient
 """Router Agent — classifies user requests into 5 playbooks.
 
 Follows docs/agent-core/02-agents-and-tools.md §B.1.
@@ -6,7 +5,10 @@ Has heuristic fallback when LLM fails (keywords-based).
 """
 from __future__ import annotations
 
+from agent_core.llm.client import LLMClient
+
 import logging
+import re
 import time
 
 from agent_core.config import Settings
@@ -76,14 +78,8 @@ def heuristic_fallback(user_request: str) -> dict:
         # Default: PLAN_IRRIGATION
         playbook = "PLAN_IRRIGATION"
 
-    # Extract zone
-    zone = "ZONE_A"  # Default
-    if "zone" in request_lower:
-        # Simple extraction: "zone_a", "zone a", "khu a"
-        if "a" in request_lower:
-            zone = "ZONE_A"
-        elif "b" in request_lower:
-            zone = "ZONE_B"
+    match = re.search(r"\b(?:zone|khu(?: vực)?)[ _-]+([a-z])\b", request_lower)
+    zone = f"ZONE_{match[1].upper()}" if match else "ZONE_A"
 
     return {
         "playbook": playbook,
@@ -122,22 +118,22 @@ class RouterAgent:
             if result.ok:
                 duration_ms = int((time.time() - start_time) * 1000)
                 return {
-                    "playbook": Playbook(result.parsed["playbook"]),
-                    "zone": result.parsed["zone"],
-                    "reasoning": result.parsed["reasoning"],
+                    "playbook": Playbook(result.data["playbook"]),
+                    "zone": result.data["zone"],
+                    "reasoning": result.data["reasoning"],
                     "llm_call_metadata": LLMCallMetadata(
                         used=True,
-                        model=result.model_used,
+                        model=result.model,
                         provider=result.provider,
                         duration_ms=duration_ms,
-                        prompt_tokens=result.usage.get("prompt_tokens", 0),
-                        completion_tokens=result.usage.get("completion_tokens", 0),
+                        prompt_tokens=result.prompt_tokens,
+                        completion_tokens=result.completion_tokens,
                     ),
                     "duration_ms": duration_ms,
                 }
             else:
                 # LLM failed → fallback
-                logger.warning("Router LLM failed: %s. Using heuristic fallback.", result.error)
+                logger.warning("Router LLM failed: %s. Using heuristic fallback.", result.message)
                 fallback_result = heuristic_fallback(user_request)
                 duration_ms = int((time.time() - start_time) * 1000)
 

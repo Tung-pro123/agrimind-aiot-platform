@@ -4,6 +4,8 @@ experiments/*
 Code_Demo/
 Code_Demo
 *.md
+!docs/**/*.md
+!docs/README.md
 !Smurf/README.md
 !Smurf/software_architecture.md
 

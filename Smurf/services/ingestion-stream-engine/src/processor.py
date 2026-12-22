@@ -6,6 +6,8 @@ from kafka import KafkaConsumer, KafkaProducer
 from src.config import settings
 from src.watermark import WatermarkManager
 from src.windowing import WindowManager
+from src.telemetry import normalize_reading
+from src.signals import SignalDetector
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] (Stream-Engine) %(message)s")
 logger = logging.getLogger("stream_processor")
@@ -18,6 +20,7 @@ class StreamProcessingEngine:
     - TOPIC_H (hourly aggregated windows) -> For LLM & Macro RAG
     """
     def __init__(self):
+        self.detector = SignalDetector()
         self.watermark_mgr = WatermarkManager(max_out_of_orderness_sec=settings.WATERMARK_DELAY_SECONDS)
         self.window_mgr = WindowManager(
             tumbling_size_sec=settings.TUMBLING_WINDOW_SIZE_SEC,
@@ -41,7 +44,6 @@ class StreamProcessingEngine:
                 self.consumer = KafkaConsumer(
                     settings.TOPIC_RAW,
                     bootstrap_servers=settings.KAFKA_BOOTSTRAP_SERVERS.split(","),
-                    value_deserializer=lambda m: json.loads(m.decode("utf-8")),
                     group_id="smurf-stream-processing-group",
                     auto_offset_reset="latest",
                     enable_auto_commit=True
@@ -49,16 +51,25 @@ class StreamProcessingEngine:
                 logger.info(f"Stream Engine connected to Redpanda Kafka: {settings.KAFKA_BOOTSTRAP_SERVERS}")
                 return
             except Exception as e:
+                if self.producer:
+                    self.producer.close(timeout=0)
+                    self.producer = None
                 logger.warning(f"Waiting for Redpanda ({settings.KAFKA_BOOTSTRAP_SERVERS})... {e}")
                 time.sleep(2)
                 retries -= 1
-        logger.error("Could not connect Stream Engine to Redpanda.")
+        raise RuntimeError("Could not connect Stream Engine to Redpanda")
 
     def process_raw_event(self, record: Dict[str, Any]):
-        station_id = record.get("station_id", "STN_UNKNOWN")
+        if not isinstance(record, dict):
+            return
+        record = normalize_reading(record, "STN_UNKNOWN", time.time())
+        station_id = record["station_id"]
         is_on_time, event_time, current_watermark = self.watermark_mgr.process_event(record)
 
         if is_on_time:
+            alert = self.detector.observe(record)
+            if alert and self.producer:
+                self.producer.send(settings.TOPIC_ALERTS, key=station_id, value=alert)
             self.window_mgr.assign_tumbling_window(station_id, record, event_time)
             self.window_mgr.assign_sliding_window(station_id, record, event_time)
             self.window_mgr.assign_hourly_window(station_id, record, event_time)
@@ -94,7 +105,7 @@ class StreamProcessingEngine:
         if len(anomalies) > 0:
             alert = {
                 "station_id": station_id,
-                "station_name": agg.get("station_name"),
+                "station_name": agg.get("device_name"),
                 "window_type": win_type,
                 "anomalies": anomalies,
                 "created_at": time.time()
@@ -111,7 +122,7 @@ class StreamProcessingEngine:
                 if not self.is_running:
                     break
                 try:
-                    record = message.value
+                    record = json.loads(message.value)
                     self.process_raw_event(record)
                 except Exception as e:
                     logger.error(f"Error processing record from Redpanda: {e}")
