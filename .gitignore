@@ -1,9 +1,14 @@
 env/*
+.env
+**/.env
+!.env.example
+!**/.env.example
 experiments/*
 # Ignore Teacher Demo Code & Private Docs
 Code_Demo/
 Code_Demo
 *.md
+!README.md
 !docs/**/*.md
 !docs/README.md
 !Smurf/README.md
