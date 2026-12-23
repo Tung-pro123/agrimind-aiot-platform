@@ -11,6 +11,7 @@ export class PgService implements OnModuleInit, OnModuleDestroy {
   private appPool: Pool | null = null;
   private workerPool: Pool | null = null;
   private ready = false;
+  readonly workerPoolWaitMs: number[] = [];
 
   readonly enabled = isMultiTenantEnabled() || Boolean(process.env.PG_HOST);
 
@@ -30,7 +31,7 @@ export class PgService implements OnModuleInit, OnModuleDestroy {
       database,
       user: process.env.PG_APP_USER || 'agrimind_app',
       password: process.env.PG_APP_PASSWORD || 'agrimind_v2_app_dev',
-      max: Number(process.env.PG_APP_POOL_MAX || 20),
+      max: Number(process.env.PG_APP_POOL_MAX || 30),
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 5_000,
     });
@@ -41,7 +42,7 @@ export class PgService implements OnModuleInit, OnModuleDestroy {
       database,
       user: process.env.PG_WORKER_USER || 'agrimind_worker',
       password: process.env.PG_WORKER_PASSWORD || 'agrimind_v2_worker_dev',
-      max: Number(process.env.PG_WORKER_POOL_MAX || 12),
+      max: Number(process.env.PG_WORKER_POOL_MAX || 32),
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 5_000,
     });
@@ -112,7 +113,11 @@ export class PgService implements OnModuleInit, OnModuleDestroy {
     if (!this.workerPool) {
       throw new ServiceUnavailableException('Kho dữ liệu worker chưa sẵn sàng.');
     }
+    const waitStart = Date.now();
     const client = await this.workerPool.connect();
+    const waitMs = Date.now() - waitStart;
+    this.workerPoolWaitMs.push(waitMs);
+    if (this.workerPoolWaitMs.length > 500) this.workerPoolWaitMs.shift();
     try {
       await client.query('BEGIN');
       const result = await fn(client);
@@ -124,6 +129,30 @@ export class PgService implements OnModuleInit, OnModuleDestroy {
     } finally {
       client.release();
     }
+  }
+
+  getPoolMetrics() {
+    const sorted = [...this.workerPoolWaitMs].sort((a, b) => a - b);
+    const pct = (p: number) => (sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))] : 0);
+    return {
+      workerPool: this.workerPool
+        ? {
+            total: this.workerPool.totalCount,
+            idle: this.workerPool.idleCount,
+            waiting: this.workerPool.waitingCount,
+            waitMsP50: pct(0.5),
+            waitMsP95: pct(0.95),
+            waitMsP99: pct(0.99),
+          }
+        : null,
+      appPool: this.appPool
+        ? {
+            total: this.appPool.totalCount,
+            idle: this.appPool.idleCount,
+            waiting: this.appPool.waitingCount,
+          }
+        : null,
+    };
   }
 
   /** Non-transactional single query on worker pool (read-only/health/metrics). */

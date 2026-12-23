@@ -50,6 +50,10 @@ export class IngestV2Service {
   private readonly logger = new Logger(IngestV2Service.name);
   private readonly deviceBuckets = new Map<string, TokenBucket>();
   private readonly tenantBuckets = new Map<string, TokenBucket>();
+  // PR20: Throttle credential last_used_at write (once per 30s) & cache pending outbox check (1s TTL)
+  private readonly credLastUsedFlush = new Map<string, number>();
+  private cachedOutboxPending = 0;
+  private cachedOutboxPendingAt = 0;
 
   // Lightweight runtime telemetry metrics (PR09 / PR19 / PR20)
   readonly stats = {
@@ -370,11 +374,13 @@ export class IngestV2Service {
               d.device_id, d.tenant_id, d.farm_id, d.zone_id, d.display_code, d.name, d.device_type,
               d.status AS device_status, d.binding_version, d.mapping_version,
               t.status AS tenant_status,
-              mm.mapping_json
+              mm.mapping_json,
+              db.effective_from AS binding_effective_from
        FROM device_credentials c
        JOIN devices d ON d.device_id = c.device_id AND d.tenant_id = c.tenant_id
        JOIN tenants t ON t.tenant_id = d.tenant_id
        LEFT JOIN metric_mappings mm ON mm.device_id = d.device_id AND mm.version = d.mapping_version
+       LEFT JOIN device_bindings db ON db.device_id = d.device_id AND db.tenant_id = d.tenant_id AND db.version = d.binding_version AND db.effective_to IS NULL
        WHERE c.key_hash = $1 AND c.transport = 'https'
        LIMIT 1`,
       [keyHash],
@@ -529,30 +535,46 @@ export class IngestV2Service {
     const topicRawV2 = process.env.TOPIC_RAW_V2 || 'telemetry.raw.v2';
     const partitionKey = `${deviceRow.tenant_id}:${opts.source}:${deviceRow.device_id}`;
 
+    const txStartedMs = Date.now();
     try {
       const txResult = await this.pg.withWorker(async client => {
-        // Backpressure check on pending outbox
-        const pendingRes = await client.query(
-          `SELECT COUNT(*)::int AS cnt FROM outbox WHERE status = 'PENDING'`,
-        );
-        if (Number(pendingRes.rows[0]?.cnt || 0) >= MAX_OUTBOX_BACKLOG) {
+        // Backpressure check on pending outbox (PR20: 1s TTL cache cuts hot COUNT(*) query under 100 Hz load!)
+        const nowWall = Date.now();
+        if (nowWall - this.cachedOutboxPendingAt >= 1000) {
+          const pendingRes = await client.query(
+            `SELECT COUNT(*)::int AS cnt FROM outbox WHERE status = 'PENDING'`,
+          );
+          this.cachedOutboxPending = Number(pendingRes.rows[0]?.cnt || 0);
+          this.cachedOutboxPendingAt = nowWall;
+        }
+        if (this.cachedOutboxPending >= MAX_OUTBOX_BACKLOG) {
           throw new ServiceUnavailableException(
             'Hàng đợi tiếp nhận đang đầy tải. Vui lòng giữ mẫu và thử lại sau ít giây.',
           );
         }
 
-        // Resolve historical binding at event_time (supports T14 historical backfill accurately!)
-        const bindingRes = await client.query(
-          `SELECT farm_id, zone_id, version FROM device_bindings
-           WHERE tenant_id = $1 AND device_id = $2
-             AND effective_from <= $3::timestamptz
-             AND (effective_to IS NULL OR effective_to > $3::timestamptz)
-           ORDER BY version DESC LIMIT 1`,
-          [deviceRow.tenant_id, deviceRow.device_id, normalized.eventTimeIso],
-        );
-        const resolvedFarmId = bindingRes.rows[0]?.farm_id ?? deviceRow.farm_id;
-        const resolvedZoneId = bindingRes.rows[0] ? bindingRes.rows[0].zone_id : deviceRow.zone_id;
-        const resolvedBindingVer = Number(bindingRes.rows[0]?.version ?? deviceRow.binding_version ?? 1);
+        // Fast-path active binding when event_time >= current binding effective_from;
+        // falls back to historical device_bindings lookup for older backfill samples (T14!).
+        let resolvedFarmId = deviceRow.farm_id;
+        let resolvedZoneId = deviceRow.zone_id;
+        let resolvedBindingVer = Number(deviceRow.binding_version ?? 1);
+        const activeEffMs = deviceRow.binding_effective_from ? Date.parse(deviceRow.binding_effective_from) : NaN;
+        const evMs = Date.parse(normalized.eventTimeIso);
+        if (!Number.isFinite(activeEffMs) || !Number.isFinite(evMs) || evMs < activeEffMs) {
+          const bindingRes = await client.query(
+            `SELECT farm_id, zone_id, version FROM device_bindings
+             WHERE tenant_id = $1 AND device_id = $2
+               AND effective_from <= $3::timestamptz
+               AND (effective_to IS NULL OR effective_to > $3::timestamptz)
+             ORDER BY version DESC LIMIT 1`,
+            [deviceRow.tenant_id, deviceRow.device_id, normalized.eventTimeIso],
+          );
+          if (bindingRes.rows[0]) {
+            resolvedFarmId = bindingRes.rows[0].farm_id;
+            resolvedZoneId = bindingRes.rows[0].zone_id;
+            resolvedBindingVer = Number(bindingRes.rows[0].version);
+          }
+        }
 
         // Idempotent receipt check with concurrency-safe ON CONFLICT DO NOTHING (PR19 R10: globally unique UUID event_id!)
         const candidateEventId = `evt-${randomUUID()}`;
@@ -712,10 +734,16 @@ export class IngestV2Service {
           throw new Error(`Outbox row not created for new receipt=${receiptId} event_id=${eventId}`);
         }
 
+        // PR20: Throttle credential last_used_at update to once per 30s per credential to avoid hot row locks
         if (opts.credentialId) {
-          await client.query(`UPDATE device_credentials SET last_used_at = now() WHERE credential_id = $1`, [
-            opts.credentialId,
-          ]);
+          const nowMs = Date.now();
+          const lastUpd = this.credLastUsedFlush.get(opts.credentialId) || 0;
+          if (nowMs - lastUpd >= 30_000) {
+            this.credLastUsedFlush.set(opts.credentialId, nowMs);
+            await client.query(`UPDATE device_credentials SET last_used_at = now() WHERE credential_id = $1`, [
+              opts.credentialId,
+            ]);
+          }
         }
 
         return {
@@ -727,7 +755,10 @@ export class IngestV2Service {
         };
       });
 
+      const txElapsed = Date.now() - txStartedMs;
       const elapsed = Date.now() - startedMs;
+      this.stats.txLatenciesMs.push(txElapsed);
+      if (this.stats.txLatenciesMs.length > 500) this.stats.txLatenciesMs.shift();
       this.stats.ingestLatenciesMs.push(elapsed);
       if (this.stats.ingestLatenciesMs.length > 500) this.stats.ingestLatenciesMs.shift();
 
