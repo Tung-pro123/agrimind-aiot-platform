@@ -1,0 +1,93 @@
+{
+  "passed": true,
+  "verifiedAt": "2026-12-23T15:53:34.737Z",
+  "hardwareScopeNote": "Verified with real Python HTTPS-TLS (local TLS 1.3) and Python MQTT-TLS (Mosquitto 18883 TLS) clients against live agrimind_v2_test Docker stack. Physical ESP32 hardware (T16) remains UNVERIFIED (CHƯA KIỂM CHỨNG) due to lack of physical ESP32 board.",
+  "pythonClientDrills": {
+    "httpsTlsDrill": {
+      "mode": "https_tls",
+      "tlsVersion": "TLSv1.3",
+      "boot1": "py-https-b1-0a75bf",
+      "boot2": "py-https-b2-b2fd47",
+      "liveSentOk": 5,
+      "outageDurationSec": 30.02,
+      "bufferedDuringOutage": 30,
+      "backfilledOk": 30,
+      "backfillLost": 0,
+      "backfillDurationSec": 14.94,
+      "rebootNewBootAccepted": true,
+      "idempotentRetryHttp200": true,
+      "totalUniqueStoredExpected": 36,
+      "pgStoredCount": 36,
+      "exactPgParity": true
+    },
+    "mqttTlsDrill": {
+      "mode": "mqtt_tls",
+      "broker": "127.0.0.1:18883",
+      "boot1": "py-mqtt-b1-146ad6",
+      "boot2": "py-mqtt-b2-658bc3",
+      "liveAckedOk": 5,
+      "outageDurationSec": 30.02,
+      "bufferedDuringOutage": 30,
+      "backfillAckedOk": 30,
+      "backfillLost": 0,
+      "backfillDurationSec": 15.81,
+      "rebootNewBootAcked": true,
+      "idempotentRetryAckedDuplicate": true,
+      "totalUniqueStoredExpected": 36,
+      "pgStoredCount": 36,
+      "exactPgParity": true
+    },
+    "lifecycleChecks": {
+      "keyRotationOldRejected401": true,
+      "keyRotationNewAccepted202": true,
+      "pausedRejected403": true,
+      "resumedAccepted202": true,
+      "stale15MinDetected": true,
+      "liveFreshDetected": true
+    },
+    "secretsRedactedFromReport": true
+  },
+  "twoAccountDemoAndScreenshots": {
+    "guestAuth401Checks": {
+      "latest": 401,
+      "alerts": 401,
+      "devices": 401,
+      "aiAsk": 401
+    },
+    "historyCounts": {
+      "tenantA": 12,
+      "tenantB": 4
+    },
+    "alertCounts": {
+      "tenantA": 3,
+      "tenantASignals": [
+        "STORM:CLOSED:RECOVERED",
+        "RAIN:CLOSED:LEVEL_CHANGED",
+        "DRY_SOIL:OPEN:"
+      ],
+      "tenantB": 0
+    },
+    "chromeTwoAccountDemo": {
+      "screenshots": [
+        "docs/testing/iot-v2/pr32/01_onboarding_hub_redacted.png",
+        "docs/testing/iot-v2/pr32/02_dashboard_tenant_a_30pct_alerts_ai.png",
+        "docs/testing/iot-v2/pr32/03_dashboard_tenant_b_70pct_isolated.png"
+      ],
+      "tenantA": {
+        "sameDeviceName": "Độ ẩm 01",
+        "soilDisplayed": "30%",
+        "cropVerdict": "Thấp hơn ngưỡng",
+        "aiContainsOwn30": true,
+        "zeroTenantBLeak": true
+      },
+      "tenantB": {
+        "sameDeviceName": "Độ ẩm 01",
+        "soilDisplayed": "70%",
+        "cropVerdict": "Cao hơn ngưỡng",
+        "closedStormAlerts": 0,
+        "aiContainsOwn70": true,
+        "zeroTenantALeak": true
+      }
+    }
+  }
+}
