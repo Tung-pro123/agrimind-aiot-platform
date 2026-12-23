@@ -30,6 +30,7 @@ export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect, 
   server: Server;
 
   private activeClients = new Map<WebSocket, ClientMeta>();
+  private clientsByTenant = new Map<string, Set<WebSocket>>();
   private eventSeq = 0;
 
   constructor(
@@ -91,6 +92,14 @@ export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect, 
       sources: new Set(['live']),
     };
     this.activeClients.set(client, meta);
+    if (tenantId) {
+      let set = this.clientsByTenant.get(tenantId);
+      if (!set) {
+        set = new Set();
+        this.clientsByTenant.set(tenantId, set);
+      }
+      set.add(client);
+    }
 
     // Handle scoped client subscription updates (always confined to server-derived tenantId)
     client.on('message', raw => {
@@ -144,14 +153,26 @@ export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect, 
     );
   }
 
-  handleDisconnect(client: WebSocket) {
+  private removeClient(client: WebSocket) {
+    const meta = this.activeClients.get(client);
+    if (meta?.tenantId) {
+      const set = this.clientsByTenant.get(meta.tenantId);
+      if (set) {
+        set.delete(client);
+        if (set.size === 0) this.clientsByTenant.delete(meta.tenantId);
+      }
+    }
     this.activeClients.delete(client);
   }
 
+  handleDisconnect(client: WebSocket) {
+    this.removeClient(client);
+  }
+
   /**
-   * Strictly tenant-scoped delivery (PR05). Drops any event missing tenantId,
-   * re-verifies session cookie before every send, applies client zone/device/source filters,
-   * and protects memory against slow browsers via bufferedAmount backpressure.
+   * Strictly tenant-scoped delivery (PR05 / PR26). Uses O(tenant_clients) tenant index
+   * and per-frame cookie verification deduplication to avoid starving the event loop under
+   * 50+ concurrent WS subscribers @ 100 Hz while keeping instant session/revocation enforcement.
    */
   emitToTenant(
     tenantId: string | null | undefined,
@@ -160,6 +181,9 @@ export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect, 
     scope?: { zoneId?: string | null; deviceId?: string | null; source?: string },
   ) {
     if (!tenantId || !tenantId.trim()) return;
+    const tenantClients = this.clientsByTenant.get(tenantId);
+    if (!tenantClients || tenantClients.size === 0) return;
+
     const seq = ++this.eventSeq;
     const payload = JSON.stringify({
       schema_version: 2,
@@ -170,35 +194,47 @@ export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect, 
       timestamp: Date.now(),
     });
     const isPriority = type.includes('ALERT') || type.includes('REVOKED');
+    const cookieValidCache = new Map<string, ReturnType<Sessions['currentUser']>>();
 
-    this.activeClients.forEach((meta, client) => {
-      if (meta.tenantId !== tenantId) return;
-      const current = this.sessions.currentUser(meta.cookie);
+    for (const client of Array.from(tenantClients)) {
+      const meta = this.activeClients.get(client);
+      if (!meta || meta.tenantId !== tenantId) {
+        tenantClients.delete(client);
+        continue;
+      }
+      let current = cookieValidCache.get(meta.cookie);
+      if (current === undefined) {
+        current = this.sessions.currentUser(meta.cookie);
+        cookieValidCache.set(meta.cookie, current);
+      }
       if (!current || current.id !== meta.userId || current.role === 'ADMIN' || current.role === 'EXPERT') {
-        this.activeClients.delete(client);
+        this.removeClient(client);
         client.close(1008);
-        return;
+        continue;
       }
 
-      if (scope?.source && meta.sources.size && !meta.sources.has(scope.source)) return;
-      if (scope?.zoneId && meta.zoneIds && !meta.zoneIds.has(scope.zoneId)) return;
-      if (scope?.deviceId && meta.deviceIds && !meta.deviceIds.has(scope.deviceId)) return;
+      if (scope?.source && meta.sources.size && !meta.sources.has(scope.source)) continue;
+      if (scope?.zoneId && meta.zoneIds && !meta.zoneIds.has(scope.zoneId)) continue;
+      if (scope?.deviceId && meta.deviceIds && !meta.deviceIds.has(scope.deviceId)) continue;
 
-      if (client.readyState !== WebSocket.OPEN) return;
+      if (client.readyState !== WebSocket.OPEN) continue;
 
       // Bound queue for slow browsers (T15): drop coalescable telemetry and request REST resync
       if (!isPriority && client.bufferedAmount > MAX_CLIENT_BUFFER_BYTES) {
         client.send(JSON.stringify({ schema_version: 2, type: 'RESYNC_REQUIRED', seq, timestamp: Date.now() }));
-        return;
+        continue;
       }
       client.send(payload);
-    });
+    }
   }
 
   /** Immediately disconnects all sockets for a tenant when permissions are revoked or bumped (T10). */
   disconnectTenant(tenantId: string, newPermVersion: number, revoked = false) {
-    this.activeClients.forEach((meta, client) => {
-      if (meta.tenantId !== tenantId) return;
+    const tenantClients = this.clientsByTenant.get(tenantId);
+    if (!tenantClients) return;
+    for (const client of Array.from(tenantClients)) {
+      const meta = this.activeClients.get(client);
+      if (!meta) continue;
       if (revoked || meta.permVersion !== newPermVersion) {
         if (client.readyState === WebSocket.OPEN) {
           client.send(
@@ -210,10 +246,10 @@ export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect, 
             }),
           );
         }
-        this.activeClients.delete(client);
+        this.removeClient(client);
         client.close(1008);
       }
-    });
+    }
   }
 
   /** Legacy single-tenant broadcast. In MULTI_TENANT_MODE, strictly restricted to public FORUM_* events! */

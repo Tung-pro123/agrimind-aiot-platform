@@ -1,0 +1,102 @@
+{
+  "bootId": "load-20261223-my03ywxd",
+  "reconciledThroughChunk": 1,
+  "reconciledThroughSeq": 119,
+  "totalsA": {
+    "nominal": 9600,
+    "accepted": 9600,
+    "unacceptedNominalCount": 0,
+    "serverEventIdCollisions": 0,
+    "receiptsInPg": 9600,
+    "persistedInPg": 9600,
+    "outboxInPg": 9600,
+    "wsDeliveredUnique": 9600,
+    "wsDuplicateFrames": 0,
+    "missingInReceiptsCount": 0,
+    "extraInReceiptsCount": 0,
+    "dupInReceiptsCount": 0,
+    "missingInPgCount": 0,
+    "extraInPgCount": 0,
+    "dupInPgCount": 0,
+    "missingInOutboxCount": 0,
+    "extraInOutboxCount": 0,
+    "dupInOutboxCount": 0,
+    "missingInWsCount": 0,
+    "extraInWsCount": 0,
+    "pagesScanned": 6,
+    "chunksReconciled": 2
+  },
+  "totalsB": {
+    "nominal": 2400,
+    "accepted": 2400,
+    "unacceptedNominalCount": 0,
+    "serverEventIdCollisions": 0,
+    "receiptsInPg": 2400,
+    "persistedInPg": 2400,
+    "outboxInPg": 2400,
+    "wsDeliveredUnique": 2400,
+    "wsDuplicateFrames": 0,
+    "missingInReceiptsCount": 0,
+    "extraInReceiptsCount": 0,
+    "dupInReceiptsCount": 0,
+    "missingInPgCount": 0,
+    "extraInPgCount": 0,
+    "dupInPgCount": 0,
+    "missingInOutboxCount": 0,
+    "extraInOutboxCount": 0,
+    "dupInOutboxCount": 0,
+    "missingInWsCount": 0,
+    "extraInWsCount": 0,
+    "pagesScanned": 6,
+    "chunksReconciled": 2
+  },
+  "intervalStats": [
+    {
+      "chunkIdx": 0,
+      "seqRange": [
+        0,
+        60
+      ],
+      "elapsedSec": 66.1,
+      "acceptedInChunk": 6000,
+      "heapUsedMb": 38.28,
+      "outboxPending": 0,
+      "dbBytes": 110730263,
+      "streamCheckpoints": [
+        {
+          "partition": 0,
+          "lastOffset": 18547,
+          "ageSec": 0.32
+        }
+      ],
+      "chunkMismatches": 0
+    },
+    {
+      "chunkIdx": 1,
+      "seqRange": [
+        60,
+        120
+      ],
+      "elapsedSec": 120.6,
+      "acceptedInChunk": 6000,
+      "heapUsedMb": 74.47,
+      "outboxPending": 0,
+      "dbBytes": 134036503,
+      "streamCheckpoints": [
+        {
+          "partition": 0,
+          "lastOffset": 23947,
+          "ageSec": 1.32
+        }
+      ],
+      "chunkMismatches": 0
+    }
+  ],
+  "mismatchLog": {
+    "totalRecorded": 0,
+    "sampleCap": 50,
+    "truncated": false,
+    "samples": []
+  },
+  "updatedAt": "2026-12-23T12:30:03.722Z"
+}

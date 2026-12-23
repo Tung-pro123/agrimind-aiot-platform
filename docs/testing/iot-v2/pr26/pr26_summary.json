@@ -1,0 +1,77 @@
+{
+  "pr": "PR26",
+  "verifiedAt": "2026-12-23T12:30:04Z",
+  "architecturalChanges": [
+    "Replaced single-query 64 MiB json_agg reconciliation with keyset-paginated chunked SQL reconciliation by (tenant_id, boot_id, seq_range) in load_reconciler_lib.mjs & run_load_1hz.mjs.",
+    "Eliminated unbounded RAM accumulation via self-cleaning in-flight Promise Set, constant-RAM LatencyHistogram, bounded mismatch sample log (max 50), rolling interval stats, durable JSON checkpoint/resume marker, and immediate chunk eviction.",
+    "Measured real bottleneck under 100 devices + 50 WS subscribers (pre-fix: workerPool wait p95=586ms, serverPersist p95=1075ms, WS p95=2475ms, DOM p95=5374ms) and fixed root causes: prepared statement + 1s invalidated session cache in session.ts, tenant-indexed WS broadcast with per-frame cookie dedup in events.gateway.ts, single workerPool checkout per HTTPS ingest in ingest-v2.service.ts, and PG_WORKER_POOL_MAX=48."
+  ],
+  "verifiedRuns": {
+    "reconciler250kScaleTest": "PASS (250,000 events, 50 chunks, 302 pages, 485 ms, exact missing/extra/dup fault detection, 100 legitimate HTTP retries ignored, bounded 50-sample mismatch log, checkpoint reload verified)",
+    "strict10DevAFirst": {
+      "passed": true,
+      "serverPersistP95Ms": { "A": 67, "B": 33 },
+      "wsP95Ms": { "A": 1675, "B": 1675 },
+      "browserDomP95Ms": 1708,
+      "alertMs": 89,
+      "completenessPct": 100
+    },
+    "strict10DevReverse": {
+      "passed": true,
+      "serverPersistP95Ms": { "A": 26, "B": 32 },
+      "wsP95Ms": { "A": 1854, "B": 1853 },
+      "browserDomP95Ms": 1887,
+      "alertMs": 70,
+      "completenessPct": 100
+    },
+    "strict100Dev15sAFirstWith50WsAndChrome": {
+      "passed": true,
+      "concurrentWsSubscribers": 50,
+      "realChromeBrowserPages": 1,
+      "scheduleLagP95Ms": 11,
+      "serverPersistP95Ms": { "A": 170, "B": 170 },
+      "wsP95Ms": { "A": 250, "B": 205 },
+      "browserDomP95Ms": 1511,
+      "alertMs": 326,
+      "completenessPct": 100
+    },
+    "strict100Dev15sReverseWith50WsAndChrome": {
+      "passed": true,
+      "concurrentWsSubscribers": 50,
+      "realChromeBrowserPages": 1,
+      "scheduleLagP95Ms": 14,
+      "serverPersistP95Ms": { "A": 130, "B": 110 },
+      "wsP95Ms": { "A": 155, "B": 205 },
+      "browserDomP95Ms": 429,
+      "alertMs": 171,
+      "completenessPct": 100
+    },
+    "sustained100Dev120sMultiChunkWith50WsAndChrome": {
+      "passed": true,
+      "samplesReconciled": 12000,
+      "chunksReconciled": 2,
+      "concurrentWsSubscribers": 50,
+      "realChromeBrowserPages": 1,
+      "scheduleLagP95Ms": 14,
+      "serverPersistP95Ms": { "A": 125, "B": 145 },
+      "wsP95Ms": { "A": 195, "B": 200 },
+      "wsP99Ms": { "A": 265, "B": 250 },
+      "browserDomP95Ms": 565,
+      "browserDomP99Ms": 575,
+      "alertMs": 339,
+      "outboxPendingAtEnd": 0,
+      "pythonStreamCheckpointAgeSec": 1.32,
+      "dbGrowthMbPerMin": 32.714,
+      "projectedDbGrowthMbPerHour": 1962.84,
+      "projected8HrDbGrowthGb": 15.33,
+      "completenessPct": 100,
+      "crossTenantLeaks": 0
+    }
+  },
+  "honestUnverifiedLimits": {
+    "soak30Min180k": "NOT_RUN (verified up to 120s / 12,000 live samples + 250,000-event reconciler scale test)",
+    "soak8Hour2_88M": "NOT_RUN (projected ~15.3 GB PG growth incl. published outbox rows; requires dedicated 8h soak host & disk budget)",
+    "fiftySimultaneousRealChromeBrowsers": "NOT_RUN (verified 50 concurrent authenticated WS subscribers + 1 real headless Chrome DOM observer)",
+    "oneThousandDevices": "DEFERRED_PER_SPEC"
+  }
+}

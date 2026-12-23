@@ -360,7 +360,9 @@ export class IngestV2Service {
     };
   }
 
-  /** Public HTTPS hardware endpoint authenticated strictly by X-Device-Key SHA-256. */
+  /** Public HTTPS hardware endpoint authenticated strictly by X-Device-Key SHA-256.
+   * PR26: Executes auth lookup + durable write inside a SINGLE workerPool connection checkout,
+   * halving PG pool contention under 100 Hz bursts while keeping instant real-time key revocation! */
   async ingestByHttpsKey(apiKey: string | undefined, rawPayload: IngestInput) {
     const cleanKey = (apiKey || '').trim();
     if (!cleanKey) {
@@ -369,45 +371,126 @@ export class IngestV2Service {
     }
     const keyHash = hashSecret(cleanKey);
 
-    const lookup = await this.pg.workerQuery(
-      `SELECT c.credential_id, c.status AS cred_status, c.expires_at,
-              d.device_id, d.tenant_id, d.farm_id, d.zone_id, d.display_code, d.name, d.device_type,
-              d.status AS device_status, d.binding_version, d.mapping_version, d.sample_interval_sec,
-              t.status AS tenant_status,
-              mm.mapping_json,
-              db.effective_from AS binding_effective_from
-       FROM device_credentials c
-       JOIN devices d ON d.device_id = c.device_id AND d.tenant_id = c.tenant_id
-       JOIN tenants t ON t.tenant_id = d.tenant_id
-       LEFT JOIN metric_mappings mm ON mm.device_id = d.device_id AND mm.version = d.mapping_version
-       LEFT JOIN device_bindings db ON db.device_id = d.device_id AND db.tenant_id = d.tenant_id AND db.version = d.binding_version AND db.effective_to IS NULL
-       WHERE c.key_hash = $1 AND c.transport = 'https'
-       LIMIT 1`,
-      [keyHash],
-    );
+    return this.commitIngestFromHttpsKey(keyHash, rawPayload);
+  }
 
-    if (!lookup.length) {
-      this.stats.rejected++;
-      await this.recordRejected(null, null, 'https', 'INVALID_KEY', 'Unknown X-Device-Key');
-      throw new UnauthorizedException('API Key thiết bị không hợp lệ hoặc đã bị thu hồi.');
-    }
+  private async commitIngestFromHttpsKey(keyHash: string, rawPayload: IngestInput) {
+    const startedMs = Date.now();
+    const txStartedMs = Date.now();
+    let rejectRecord: { tenantId: string | null; deviceId: string | null; code: string; detail: string } | null = null;
+    try {
+      const txResult = await this.pg.withWorker(async client => {
+        const lookupRes = await client.query(
+          `SELECT c.credential_id, c.status AS cred_status, c.expires_at,
+                  d.device_id, d.tenant_id, d.farm_id, d.zone_id, d.display_code, d.name, d.device_type,
+                  d.status AS device_status, d.binding_version, d.mapping_version, d.sample_interval_sec,
+                  t.status AS tenant_status,
+                  mm.mapping_json,
+                  db.effective_from AS binding_effective_from
+           FROM device_credentials c
+           JOIN devices d ON d.device_id = c.device_id AND d.tenant_id = c.tenant_id
+           JOIN tenants t ON t.tenant_id = d.tenant_id
+           LEFT JOIN metric_mappings mm ON mm.device_id = d.device_id AND mm.version = d.mapping_version
+           LEFT JOIN device_bindings db ON db.device_id = d.device_id AND db.tenant_id = d.tenant_id AND db.version = d.binding_version AND db.effective_to IS NULL
+           WHERE c.key_hash = $1 AND c.transport = 'https'
+           LIMIT 1`,
+          [keyHash],
+        );
+        if (!lookupRes.rows.length) {
+          this.stats.rejected++;
+          rejectRecord = { tenantId: null, deviceId: null, code: 'INVALID_KEY', detail: 'Unknown X-Device-Key' };
+          throw new UnauthorizedException('API Key thiết bị không hợp lệ hoặc đã bị thu hồi.');
+        }
+        const row = lookupRes.rows[0];
+        if (row.cred_status !== 'ACTIVE' || (row.expires_at && Date.parse(row.expires_at) <= Date.now())) {
+          this.stats.rejected++;
+          throw new UnauthorizedException('API Key thiết bị đã hết hạn hoặc bị thu hồi.');
+        }
+        if (row.tenant_status !== 'ACTIVE' || row.device_status !== 'ACTIVE') {
+          this.stats.rejected++;
+          throw new ForbiddenException('Thiết bị hoặc không gian dữ liệu đang tạm ngưng.');
+        }
+        this.enforceQuotas(row.tenant_id, row.device_id, 'live');
+        let normalized;
+        try {
+          normalized = this.normalizeAndValidatePayload(rawPayload, row.mapping_json || {}, {
+            requireBootSeq: true,
+          });
+        } catch (err: any) {
+          this.stats.rejected++;
+          rejectRecord = {
+            tenantId: row.tenant_id,
+            deviceId: row.device_id,
+            code: 'VALIDATION_FAILED',
+            detail: err?.message || 'Validation failed',
+          };
+          throw err;
+        }
+        const out = await this.executeIngestTxOnClient(client, row, rawPayload, normalized, {
+          source: 'live',
+          transport: 'https',
+          credentialId: row.credential_id,
+        });
+        return { ...out, deviceId: row.device_id };
+      });
 
-    const row = lookup[0];
-    if (row.cred_status !== 'ACTIVE' || (row.expires_at && Date.parse(row.expires_at) <= Date.now())) {
-      this.stats.rejected++;
-      throw new UnauthorizedException('API Key thiết bị đã hết hạn hoặc bị thu hồi.');
-    }
-    if (row.tenant_status !== 'ACTIVE' || row.device_status !== 'ACTIVE') {
-      this.stats.rejected++;
-      throw new ForbiddenException('Thiết bị hoặc không gian dữ liệu đang tạm ngưng.');
-    }
+      const txElapsed = Date.now() - txStartedMs;
+      const elapsed = Date.now() - startedMs;
+      this.stats.txLatenciesMs.push(txElapsed);
+      if (this.stats.txLatenciesMs.length > 500) this.stats.txLatenciesMs.shift();
+      this.stats.ingestLatenciesMs.push(elapsed);
+      if (this.stats.ingestLatenciesMs.length > 500) this.stats.ingestLatenciesMs.shift();
 
-    return this.commitIngest(row, rawPayload, {
-      source: 'live',
-      transport: 'https',
-      requireBootSeq: true,
-      credentialId: row.credential_id,
-    });
+      if (txResult.kind === 'CONFLICT') {
+        this.stats.conflicts++;
+        throw new ConflictException({
+          message: 'Trùng (boot_id, seq) nhưng nội dung khác với mẫu đã ghi nhận trước đó.',
+          receipt_id: txResult.receiptId,
+          event_id: txResult.eventId,
+        });
+      }
+      if (txResult.kind === 'DUPLICATE') {
+        this.stats.duplicates++;
+        return {
+          httpStatus: HttpStatus.OK,
+          body: {
+            status: 'DUPLICATE_IGNORED',
+            duplicate: true,
+            receipt_id: txResult.receiptId,
+            event_id: txResult.eventId,
+            device_id: txResult.deviceId,
+            source: 'live',
+          },
+        };
+      }
+      this.stats.accepted++;
+      const kafkaReady = this.kafkaService.getConnectionStatus().producer;
+      return {
+        httpStatus: HttpStatus.ACCEPTED,
+        body: {
+          status: 'ACCEPTED',
+          duplicate: false,
+          receipt_id: txResult.receiptId,
+          event_id: txResult.eventId,
+          device_id: txResult.deviceId,
+          source: 'live',
+          processing_state: kafkaReady ? 'QUEUED_FOR_STREAM' : 'SAVED_PENDING_STREAM',
+          received_at: txResult.receivedAtIso,
+          persisted_at: txResult.persistedAt,
+          server_processing_ms: elapsed,
+          event: txResult.eventV2,
+        },
+      };
+    } catch (err: any) {
+      if (rejectRecord) {
+        await this.recordRejected(rejectRecord.tenantId, rejectRecord.deviceId, 'https', rejectRecord.code, rejectRecord.detail);
+      }
+      if (err instanceof HttpException) throw err;
+      this.logger.error(`Durable HTTPS ingest DB transaction failed: ${err?.message}`);
+      throw new ServiceUnavailableException(
+        'Kho lưu trữ tiếp nhận tạm thời chưa sẵn sàng. Mẫu chưa được lưu, thiết bị hãy thử gửi lại.',
+      );
+    }
   }
 
   /** Internal MQTT Bridge endpoint (PR06): trusts verified deviceUuid from broker ACL + internal service token. */
@@ -521,240 +604,15 @@ export class IngestV2Service {
       throw err;
     }
 
-    const receivedAtIso = new Date().toISOString();
-    const canonicalPayloadForHash = JSON.stringify({
-      event_time: normalized.eventTimeIso,
-      metrics: Object.keys(normalized.metrics)
-        .sort()
-        .reduce((acc, k) => {
-          acc[k] = normalized.metrics[k];
-          return acc;
-        }, {} as Record<string, number>),
-    });
-    const payloadHash = hashSecret(canonicalPayloadForHash);
-    const topicRawV2 = process.env.TOPIC_RAW_V2 || 'telemetry.raw.v2';
-    const partitionKey = `${deviceRow.tenant_id}:${opts.source}:${deviceRow.device_id}`;
-
     const txStartedMs = Date.now();
     try {
-      const txResult = await this.pg.withWorker(async client => {
-        // Backpressure check on pending outbox (PR20: 1s TTL cache cuts hot COUNT(*) query under 100 Hz load!)
-        const nowWall = Date.now();
-        if (nowWall - this.cachedOutboxPendingAt >= 1000) {
-          const pendingRes = await client.query(
-            `SELECT COUNT(*)::int AS cnt FROM outbox WHERE status = 'PENDING'`,
-          );
-          this.cachedOutboxPending = Number(pendingRes.rows[0]?.cnt || 0);
-          this.cachedOutboxPendingAt = nowWall;
-        }
-        if (this.cachedOutboxPending >= MAX_OUTBOX_BACKLOG) {
-          throw new ServiceUnavailableException(
-            'Hàng đợi tiếp nhận đang đầy tải. Vui lòng giữ mẫu và thử lại sau ít giây.',
-          );
-        }
-
-        // Fast-path active binding when event_time >= current binding effective_from;
-        // falls back to historical device_bindings lookup for older backfill samples (T14!).
-        let resolvedFarmId = deviceRow.farm_id;
-        let resolvedZoneId = deviceRow.zone_id;
-        let resolvedBindingVer = Number(deviceRow.binding_version ?? 1);
-        const activeEffMs = deviceRow.binding_effective_from ? Date.parse(deviceRow.binding_effective_from) : NaN;
-        const evMs = Date.parse(normalized.eventTimeIso);
-        if (!Number.isFinite(activeEffMs) || !Number.isFinite(evMs) || evMs < activeEffMs) {
-          const bindingRes = await client.query(
-            `SELECT farm_id, zone_id, version FROM device_bindings
-             WHERE tenant_id = $1 AND device_id = $2
-               AND effective_from <= $3::timestamptz
-               AND (effective_to IS NULL OR effective_to > $3::timestamptz)
-             ORDER BY version DESC LIMIT 1`,
-            [deviceRow.tenant_id, deviceRow.device_id, normalized.eventTimeIso],
-          );
-          if (bindingRes.rows[0]) {
-            resolvedFarmId = bindingRes.rows[0].farm_id;
-            resolvedZoneId = bindingRes.rows[0].zone_id;
-            resolvedBindingVer = Number(bindingRes.rows[0].version);
-          }
-        }
-
-        // Idempotent receipt check with concurrency-safe ON CONFLICT DO NOTHING (PR19 R10: globally unique UUID event_id!)
-        const candidateEventId = `evt-${randomUUID()}`;
-        const insertReceipt = await client.query(
-          `INSERT INTO ingest_receipts (
-             tenant_id, source, device_id, boot_id, seq, event_id, payload_hash, transport, status, event_time, received_at
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'ACCEPTED',$9::timestamptz,$10::timestamptz)
-           ON CONFLICT (tenant_id, source, device_id, boot_id, seq) DO NOTHING
-           RETURNING receipt_id, event_id, received_at`,
-          [
-            deviceRow.tenant_id,
-            opts.source,
-            deviceRow.device_id,
-            normalized.bootId,
-            normalized.seq,
-            candidateEventId,
-            payloadHash,
-            opts.transport,
-            normalized.eventTimeIso,
-            receivedAtIso,
-          ],
-        );
-
-        if (!insertReceipt.rows.length) {
-          // Existing receipt found — distinguish exact idempotent replay (200) vs conflict (409)!
-          const existingRes = await client.query(
-            `SELECT receipt_id, event_id, payload_hash, received_at FROM ingest_receipts
-             WHERE tenant_id = $1 AND source = $2 AND device_id = $3 AND boot_id = $4 AND seq = $5`,
-            [deviceRow.tenant_id, opts.source, deviceRow.device_id, normalized.bootId, normalized.seq],
-          );
-          const existing = existingRes.rows[0];
-          if (existing.payload_hash !== payloadHash) {
-            await client.query(
-              `INSERT INTO rejected_events (tenant_id, device_id, transport, reason_code, detail, payload_preview)
-               VALUES ($1,$2,$3,'SEQ_CONFLICT',$4,$5)`,
-              [
-                deviceRow.tenant_id,
-                deviceRow.device_id,
-                opts.transport,
-                `Same (boot_id=${normalized.bootId}, seq=${normalized.seq}) with different payload`,
-                canonicalPayloadForHash.slice(0, 300),
-              ],
-            );
-            return { kind: 'CONFLICT' as const, receiptId: existing.receipt_id, eventId: existing.event_id };
-          }
-          return {
-            kind: 'DUPLICATE' as const,
-            receiptId: existing.receipt_id,
-            eventId: existing.event_id,
-            receivedAt: existing.received_at,
-          };
-        }
-
-        const receiptId = insertReceipt.rows[0].receipt_id as string;
-        const eventId = insertReceipt.rows[0].event_id as string;
-
-        const eventV2 = {
-          schema_version: 2,
-          event_id: eventId,
-          tenant_id: deviceRow.tenant_id,
-          farm_id: resolvedFarmId,
-          zone_id: resolvedZoneId,
-          device_id: deviceRow.device_id,
-          display_code: deviceRow.display_code,
-          device_name: deviceRow.name,
-          device_type: deviceRow.device_type,
-          binding_version: resolvedBindingVer,
-          mapping_version: Number(deviceRow.mapping_version || 1),
-          sample_interval_sec: Number(deviceRow.sample_interval_sec || 1),
+      const txResult = await this.pg.withWorker(async client =>
+        this.executeIngestTxOnClient(client, deviceRow, rawPayload, normalized, {
           source: opts.source,
           transport: opts.transport,
-          boot_id: normalized.bootId,
-          seq: normalized.seq,
-          event_time: normalized.eventTimeIso,
-          received_at: receivedAtIso,
-          metrics: normalized.metrics,
-          quality: 'valid',
-          ...(typeof rawPayload.simulation_id === 'string' ? { simulation_id: rawPayload.simulation_id } : {}),
-        };
-
-        await client.query(
-          `INSERT INTO telemetry_raw (
-             event_id, tenant_id, farm_id, zone_id, device_id, binding_version, mapping_version,
-             source, transport, boot_id, seq, event_time, received_at, metrics_json, raw_json, quality
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::timestamptz,$13::timestamptz,$14::jsonb,$15::jsonb,'valid')`,
-          [
-            eventId,
-            deviceRow.tenant_id,
-            resolvedFarmId,
-            resolvedZoneId,
-            deviceRow.device_id,
-            resolvedBindingVer,
-            Number(deviceRow.mapping_version || 1),
-            opts.source,
-            opts.transport,
-            normalized.bootId,
-            normalized.seq,
-            normalized.eventTimeIso,
-            receivedAtIso,
-            JSON.stringify(normalized.metrics),
-            JSON.stringify(rawPayload),
-          ],
-        );
-
-        // Update latest_telemetry ONLY if incoming event_time >= current latest (never roll back on backfill!)
-        await client.query(
-          `INSERT INTO latest_telemetry (
-             tenant_id, source, device_id, farm_id, zone_id, event_id, event_time, received_at,
-             metrics_json, seq, boot_id, transport, quality
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7::timestamptz,$8::timestamptz,$9::jsonb,$10,$11,$12,'valid')
-           ON CONFLICT (tenant_id, source, device_id) DO UPDATE SET
-             farm_id = EXCLUDED.farm_id,
-             zone_id = EXCLUDED.zone_id,
-             event_id = EXCLUDED.event_id,
-             event_time = EXCLUDED.event_time,
-             received_at = EXCLUDED.received_at,
-             metrics_json = EXCLUDED.metrics_json,
-             seq = EXCLUDED.seq,
-             boot_id = EXCLUDED.boot_id,
-             transport = EXCLUDED.transport,
-             quality = EXCLUDED.quality,
-             cursor_seq = nextval(pg_get_serial_sequence('latest_telemetry', 'cursor_seq'))
-           WHERE EXCLUDED.event_time >= latest_telemetry.event_time`,
-          [
-            deviceRow.tenant_id,
-            opts.source,
-            deviceRow.device_id,
-            resolvedFarmId,
-            resolvedZoneId,
-            eventId,
-            normalized.eventTimeIso,
-            receivedAtIso,
-            JSON.stringify(normalized.metrics),
-            normalized.seq,
-            normalized.bootId,
-            opts.transport,
-          ],
-        );
-
-        // Transactional Outbox row — PR19 R10: MUST insert exactly 1 outbox row per new receipt, NEVER silently ignore!
-        let outboxRes;
-        try {
-          outboxRes = await client.query(
-            `INSERT INTO outbox (tenant_id, topic, partition_key, event_id, payload_json, status)
-             VALUES ($1,$2,$3,$4,$5::jsonb,'PENDING')
-             RETURNING id`,
-            [deviceRow.tenant_id, topicRawV2, partitionKey, eventId, JSON.stringify(eventV2)],
-          );
-        } catch (outboxErr: any) {
-          this.stats.outboxIntegrityErrors++;
-          this.logger.error(
-            `PR19 outbox integrity violation for receipt=${receiptId} event_id=${eventId}: ${outboxErr?.message}`,
-          );
-          throw outboxErr;
-        }
-        if (outboxRes.rows.length !== 1) {
-          this.stats.outboxIntegrityErrors++;
-          throw new Error(`Outbox row not created for new receipt=${receiptId} event_id=${eventId}`);
-        }
-
-        // PR20: Throttle credential last_used_at update to once per 30s per credential to avoid hot row locks
-        if (opts.credentialId) {
-          const nowMs = Date.now();
-          const lastUpd = this.credLastUsedFlush.get(opts.credentialId) || 0;
-          if (nowMs - lastUpd >= 30_000) {
-            this.credLastUsedFlush.set(opts.credentialId, nowMs);
-            await client.query(`UPDATE device_credentials SET last_used_at = now() WHERE credential_id = $1`, [
-              opts.credentialId,
-            ]);
-          }
-        }
-
-        return {
-          kind: 'ACCEPTED' as const,
-          receiptId,
-          eventId,
-          eventV2,
-          persistedAt: new Date().toISOString(),
-        };
-      });
+          credentialId: opts.credentialId,
+        }),
+      );
 
       const txElapsed = Date.now() - txStartedMs;
       const elapsed = Date.now() - startedMs;
@@ -799,7 +657,7 @@ export class IngestV2Service {
           device_id: deviceRow.device_id,
           source: opts.source,
           processing_state: kafkaReady ? 'QUEUED_FOR_STREAM' : 'SAVED_PENDING_STREAM',
-          received_at: receivedAtIso,
+          received_at: txResult.receivedAtIso,
           persisted_at: txResult.persistedAt,
           server_processing_ms: elapsed,
           event: txResult.eventV2,
@@ -812,6 +670,244 @@ export class IngestV2Service {
         'Kho lưu trữ tiếp nhận tạm thời chưa sẵn sàng. Mẫu chưa được lưu, thiết bị hãy thử gửi lại.',
       );
     }
+  }
+
+  private async executeIngestTxOnClient(
+    client: any,
+    deviceRow: any,
+    rawPayload: IngestInput,
+    normalized: { bootId: string; seq: number; eventTimeIso: string; metrics: Record<string, number> },
+    opts: {
+      source: 'live' | 'test' | 'sim';
+      transport: 'https' | 'mqtt' | 'web_tester' | 'simulator';
+      credentialId?: string;
+    },
+  ) {
+    const receivedAtIso = new Date().toISOString();
+    const canonicalPayloadForHash = JSON.stringify({
+      event_time: normalized.eventTimeIso,
+      metrics: Object.keys(normalized.metrics)
+        .sort()
+        .reduce((acc, k) => {
+          acc[k] = normalized.metrics[k];
+          return acc;
+        }, {} as Record<string, number>),
+    });
+    const payloadHash = hashSecret(canonicalPayloadForHash);
+    const topicRawV2 = process.env.TOPIC_RAW_V2 || 'telemetry.raw.v2';
+    const partitionKey = `${deviceRow.tenant_id}:${opts.source}:${deviceRow.device_id}`;
+
+    // Backpressure check on pending outbox (PR20: 1s TTL cache cuts hot COUNT(*) query under 100 Hz load!)
+    const nowWall = Date.now();
+    if (nowWall - this.cachedOutboxPendingAt >= 1000) {
+      const pendingRes = await client.query(`SELECT COUNT(*)::int AS cnt FROM outbox WHERE status = 'PENDING'`);
+      this.cachedOutboxPending = Number(pendingRes.rows[0]?.cnt || 0);
+      this.cachedOutboxPendingAt = nowWall;
+    }
+    if (this.cachedOutboxPending >= MAX_OUTBOX_BACKLOG) {
+      throw new ServiceUnavailableException(
+        'Hàng đợi tiếp nhận đang đầy tải. Vui lòng giữ mẫu và thử lại sau ít giây.',
+      );
+    }
+
+    // Fast-path active binding when event_time >= current binding effective_from;
+    // falls back to historical device_bindings lookup for older backfill samples (T14!).
+    let resolvedFarmId = deviceRow.farm_id;
+    let resolvedZoneId = deviceRow.zone_id;
+    let resolvedBindingVer = Number(deviceRow.binding_version ?? 1);
+    const activeEffMs = deviceRow.binding_effective_from ? Date.parse(deviceRow.binding_effective_from) : NaN;
+    const evMs = Date.parse(normalized.eventTimeIso);
+    if (!Number.isFinite(activeEffMs) || !Number.isFinite(evMs) || evMs < activeEffMs) {
+      const bindingRes = await client.query(
+        `SELECT farm_id, zone_id, version FROM device_bindings
+         WHERE tenant_id = $1 AND device_id = $2
+           AND effective_from <= $3::timestamptz
+           AND (effective_to IS NULL OR effective_to > $3::timestamptz)
+         ORDER BY version DESC LIMIT 1`,
+        [deviceRow.tenant_id, deviceRow.device_id, normalized.eventTimeIso],
+      );
+      if (bindingRes.rows[0]) {
+        resolvedFarmId = bindingRes.rows[0].farm_id;
+        resolvedZoneId = bindingRes.rows[0].zone_id;
+        resolvedBindingVer = Number(bindingRes.rows[0].version);
+      }
+    }
+
+    // Idempotent receipt check with concurrency-safe ON CONFLICT DO NOTHING (PR19 R10: globally unique UUID event_id!)
+    const candidateEventId = `evt-${randomUUID()}`;
+    const insertReceipt = await client.query(
+      `INSERT INTO ingest_receipts (
+         tenant_id, source, device_id, boot_id, seq, event_id, payload_hash, transport, status, event_time, received_at
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'ACCEPTED',$9::timestamptz,$10::timestamptz)
+       ON CONFLICT (tenant_id, source, device_id, boot_id, seq) DO NOTHING
+       RETURNING receipt_id, event_id, received_at`,
+      [
+        deviceRow.tenant_id,
+        opts.source,
+        deviceRow.device_id,
+        normalized.bootId,
+        normalized.seq,
+        candidateEventId,
+        payloadHash,
+        opts.transport,
+        normalized.eventTimeIso,
+        receivedAtIso,
+      ],
+    );
+
+    if (!insertReceipt.rows.length) {
+      const existingRes = await client.query(
+        `SELECT receipt_id, event_id, payload_hash, received_at FROM ingest_receipts
+         WHERE tenant_id = $1 AND source = $2 AND device_id = $3 AND boot_id = $4 AND seq = $5`,
+        [deviceRow.tenant_id, opts.source, deviceRow.device_id, normalized.bootId, normalized.seq],
+      );
+      const existing = existingRes.rows[0];
+      if (existing.payload_hash !== payloadHash) {
+        await client.query(
+          `INSERT INTO rejected_events (tenant_id, device_id, transport, reason_code, detail, payload_preview)
+           VALUES ($1,$2,$3,'SEQ_CONFLICT',$4,$5)`,
+          [
+            deviceRow.tenant_id,
+            deviceRow.device_id,
+            opts.transport,
+            `Same (boot_id=${normalized.bootId}, seq=${normalized.seq}) with different payload`,
+            canonicalPayloadForHash.slice(0, 300),
+          ],
+        );
+        return { kind: 'CONFLICT' as const, receiptId: existing.receipt_id, eventId: existing.event_id };
+      }
+      return {
+        kind: 'DUPLICATE' as const,
+        receiptId: existing.receipt_id,
+        eventId: existing.event_id,
+        receivedAt: existing.received_at,
+      };
+    }
+
+    const receiptId = insertReceipt.rows[0].receipt_id as string;
+    const eventId = insertReceipt.rows[0].event_id as string;
+
+    const eventV2 = {
+      schema_version: 2,
+      event_id: eventId,
+      tenant_id: deviceRow.tenant_id,
+      farm_id: resolvedFarmId,
+      zone_id: resolvedZoneId,
+      device_id: deviceRow.device_id,
+      display_code: deviceRow.display_code,
+      device_name: deviceRow.name,
+      device_type: deviceRow.device_type,
+      binding_version: resolvedBindingVer,
+      mapping_version: Number(deviceRow.mapping_version || 1),
+      sample_interval_sec: Number(deviceRow.sample_interval_sec || 1),
+      source: opts.source,
+      transport: opts.transport,
+      boot_id: normalized.bootId,
+      seq: normalized.seq,
+      event_time: normalized.eventTimeIso,
+      received_at: receivedAtIso,
+      metrics: normalized.metrics,
+      quality: 'valid',
+      ...(typeof rawPayload.simulation_id === 'string' ? { simulation_id: rawPayload.simulation_id } : {}),
+    };
+
+    await client.query(
+      `INSERT INTO telemetry_raw (
+         event_id, tenant_id, farm_id, zone_id, device_id, binding_version, mapping_version,
+         source, transport, boot_id, seq, event_time, received_at, metrics_json, raw_json, quality
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::timestamptz,$13::timestamptz,$14::jsonb,$15::jsonb,'valid')`,
+      [
+        eventId,
+        deviceRow.tenant_id,
+        resolvedFarmId,
+        resolvedZoneId,
+        deviceRow.device_id,
+        resolvedBindingVer,
+        Number(deviceRow.mapping_version || 1),
+        opts.source,
+        opts.transport,
+        normalized.bootId,
+        normalized.seq,
+        normalized.eventTimeIso,
+        receivedAtIso,
+        JSON.stringify(normalized.metrics),
+        JSON.stringify(rawPayload),
+      ],
+    );
+
+    await client.query(
+      `INSERT INTO latest_telemetry (
+         tenant_id, source, device_id, farm_id, zone_id, event_id, event_time, received_at,
+         metrics_json, seq, boot_id, transport, quality
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7::timestamptz,$8::timestamptz,$9::jsonb,$10,$11,$12,'valid')
+       ON CONFLICT (tenant_id, source, device_id) DO UPDATE SET
+         farm_id = EXCLUDED.farm_id,
+         zone_id = EXCLUDED.zone_id,
+         event_id = EXCLUDED.event_id,
+         event_time = EXCLUDED.event_time,
+         received_at = EXCLUDED.received_at,
+         metrics_json = EXCLUDED.metrics_json,
+         seq = EXCLUDED.seq,
+         boot_id = EXCLUDED.boot_id,
+         transport = EXCLUDED.transport,
+         quality = EXCLUDED.quality,
+         cursor_seq = nextval(pg_get_serial_sequence('latest_telemetry', 'cursor_seq'))
+       WHERE EXCLUDED.event_time >= latest_telemetry.event_time`,
+      [
+        deviceRow.tenant_id,
+        opts.source,
+        deviceRow.device_id,
+        resolvedFarmId,
+        resolvedZoneId,
+        eventId,
+        normalized.eventTimeIso,
+        receivedAtIso,
+        JSON.stringify(normalized.metrics),
+        normalized.seq,
+        normalized.bootId,
+        opts.transport,
+      ],
+    );
+
+    let outboxRes;
+    try {
+      outboxRes = await client.query(
+        `INSERT INTO outbox (tenant_id, topic, partition_key, event_id, payload_json, status)
+         VALUES ($1,$2,$3,$4,$5::jsonb,'PENDING')
+         RETURNING id`,
+        [deviceRow.tenant_id, topicRawV2, partitionKey, eventId, JSON.stringify(eventV2)],
+      );
+    } catch (outboxErr: any) {
+      this.stats.outboxIntegrityErrors++;
+      this.logger.error(
+        `PR19 outbox integrity violation for receipt=${receiptId} event_id=${eventId}: ${outboxErr?.message}`,
+      );
+      throw outboxErr;
+    }
+    if (outboxRes.rows.length !== 1) {
+      this.stats.outboxIntegrityErrors++;
+      throw new Error(`Outbox row not created for new receipt=${receiptId} event_id=${eventId}`);
+    }
+
+    if (opts.credentialId) {
+      const nowMs = Date.now();
+      const lastUpd = this.credLastUsedFlush.get(opts.credentialId) || 0;
+      if (nowMs - lastUpd >= 30_000) {
+        this.credLastUsedFlush.set(opts.credentialId, nowMs);
+        await client.query(`UPDATE device_credentials SET last_used_at = now() WHERE credential_id = $1`, [
+          opts.credentialId,
+        ]);
+      }
+    }
+
+    return {
+      kind: 'ACCEPTED' as const,
+      receiptId,
+      eventId,
+      eventV2,
+      receivedAtIso,
+      persistedAt: new Date().toISOString(),
+    };
   }
 
   private async recordRejected(
