@@ -1,0 +1,37 @@
+{
+  "passed": true,
+  "sourceContainer": "agrimind_v2_test-postgres-v2-1",
+  "dumpBytes": 13738990,
+  "dumpDurationMs": 791,
+  "restoreDurationMs": 1885,
+  "rowCountsMatched": {
+    "tenants": 40,
+    "farms": 40,
+    "zones": 45,
+    "devices": 478,
+    "ingest_receipts": 7130,
+    "telemetry_raw": 7130,
+    "outbox": 7129,
+    "telemetry_windows": 603,
+    "alerts": 20,
+    "stream_checkpoints": 1
+  },
+  "rlsRestoredChecks": {
+    "tenantA": "tenant-41",
+    "tenantB": "tenant-18",
+    "unsetTenantDevicesVisible": 0,
+    "tenantACrossTenantLeakToB": 0,
+    "tenantAOwnDevicesVisible": 80
+  },
+  "postRestoreContinuation": {
+    "streamEngineCheckpointLoadedAndComputedWindow": {
+      "checkpointVersion": 2,
+      "restoredOffset": 7128,
+      "postRestoreWindowCount": 60,
+      "postRestoreAvg": 42
+    },
+    "newPostRestoreReceiptAndOutboxInserted": true,
+    "postRestoreEventId": "evt-postrestore-1798025250634"
+  },
+  "recordedAt": "2026-12-23T11:27:31.071Z"
+}
