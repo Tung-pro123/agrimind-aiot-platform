@@ -1,0 +1,30 @@
+{
+  "testId": "T19",
+  "status": "Đạt",
+  "pass1": {
+    "sourceTotal": 6,
+    "migrated": 3,
+    "duplicate": 0,
+    "quarantined": 3,
+    "reasons": {
+      "UNOWNED_OR_AMBIGUOUS": 2,
+      "MIXED_TENANT_AGGREGATE": 1
+    }
+  },
+  "pass2Idempotent": {
+    "sourceTotal": 6,
+    "migrated": 0,
+    "duplicate": 3,
+    "quarantined": 3,
+    "reasons": {
+      "UNOWNED_OR_AMBIGUOUS": 2,
+      "MIXED_TENANT_AGGREGATE": 1
+    }
+  },
+  "verifiedCounts": {
+    "tenantA": 2,
+    "tenantB": 1
+  },
+  "legacyDemoSqliteUntouched": true,
+  "recordedAt": "2026-12-23T10:37:03.927Z"
+}
