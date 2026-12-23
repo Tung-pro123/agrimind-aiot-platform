@@ -62,6 +62,154 @@ def _num(v: Any) -> bool:
     return type(v) in (int, float) and math.isfinite(v)
 
 
+class DeviceBootSeqDedup:
+    """PR24 (R13): Per-(tenant, source, device, boot_id) contiguous integer interval deduplication.
+
+    Stores sorted disjoint inclusive ranges `[[lo, hi], ...]` per `(tenant_id, source, device_id, boot_id)`:
+    - Normal monotonic 1 Hz traffic across 100 devices x 100k seconds compresses to 100 single intervals
+      (`[[0, 99999]]`), NEVER evicting `(device-0, seq=0)` when other devices emit 20k+ events!
+    - Out-of-order samples with `seq < max_seq` are NEVER dropped: missing gaps remain unadmitted until
+      their exact seq arrives, then merge seamlessly with adjacent intervals.
+    - Isolated per device (`max_boots_per_device` only caps old boot sessions of the same device).
+    - Keeps a compact per-device fallback set ONLY for legacy/synthetic events lacking `boot_id`/`seq`
+      or pre-v3 checkpoints migrating `seen_events` IDs.
+    """
+
+    def __init__(self, max_boots_per_device: int = 64, max_intervals_per_boot: int = 2048, fallback_per_device: int = 2048):
+        self.max_boots_per_device = max_boots_per_device
+        self.max_intervals_per_boot = max_intervals_per_boot
+        self.fallback_per_device = fallback_per_device
+        # {(tenant_id, source, device_id): OrderedDict[boot_id -> list[list[int]]]}
+        self._devices: dict[tuple[str, str, str], OrderedDict[str, list[list[int]]]] = {}
+        # {(tenant_id, source, device_id): OrderedDict[event_id -> None]} (only used when boot/seq absent or legacy v1/v2 ckpt)
+        self._fallback_ids: dict[tuple[str, str, str], OrderedDict[str, None]] = {}
+
+    @staticmethod
+    def _insert_interval(intervals: list[list[int]], seq: int, max_intervals: int) -> bool:
+        lo_i, hi_i = 0, len(intervals)
+        while lo_i < hi_i:
+            mid = (lo_i + hi_i) // 2
+            if intervals[mid][0] <= seq:
+                lo_i = mid + 1
+            else:
+                hi_i = mid
+        pos = lo_i
+        if pos > 0 and intervals[pos - 1][1] >= seq:
+            return False  # Already seen!
+
+        merge_left = pos > 0 and intervals[pos - 1][1] + 1 == seq
+        merge_right = pos < len(intervals) and seq + 1 == intervals[pos][0]
+        if merge_left and merge_right:
+            intervals[pos - 1][1] = intervals[pos][1]
+            del intervals[pos]
+        elif merge_left:
+            intervals[pos - 1][1] = seq
+        elif merge_right:
+            intervals[pos][0] = seq
+        else:
+            intervals.insert(pos, [seq, seq])
+            if len(intervals) > max_intervals:
+                intervals.pop(0)
+        return True
+
+    def add_seq(self, tenant_id: str, source: str, device_id: str, boot_id: str, seq: int) -> bool:
+        dev_key = (tenant_id, source, device_id)
+        boots = self._devices.get(dev_key)
+        if boots is None:
+            boots = OrderedDict()
+            self._devices[dev_key] = boots
+        intervals = boots.get(boot_id)
+        if intervals is None:
+            intervals = []
+            boots[boot_id] = intervals
+            while len(boots) > self.max_boots_per_device:
+                boots.popitem(last=False)
+        else:
+            boots.move_to_end(boot_id)
+        return self._insert_interval(intervals, seq, self.max_intervals_per_boot)
+
+    def add_event(self, event: dict[str, Any]) -> bool:
+        tenant_id = str(event.get("tenant_id") or "")
+        source = str(event.get("source") or "live")
+        device_id = str(event.get("device_id") or "")
+        dev_key = (tenant_id, source, device_id)
+        boot_id = event.get("boot_id")
+        seq_val = event.get("seq")
+        ev_id = event.get("event_id")
+
+        # Check legacy fallback IDs (populated ONLY if loaded from v1/v2 checkpoint or missing boot/seq)
+        fb = self._fallback_ids.get(dev_key)
+        if fb and isinstance(ev_id, str) and ev_id in fb:
+            if isinstance(boot_id, str) and boot_id.strip() and type(seq_val) is int and seq_val >= 0:
+                self.add_seq(tenant_id, source, device_id, boot_id.strip(), seq_val)
+            return False
+
+        if isinstance(boot_id, str) and boot_id.strip() and type(seq_val) is int and seq_val >= 0:
+            return self.add_seq(tenant_id, source, device_id, boot_id.strip(), seq_val)
+
+        if isinstance(ev_id, str) and ev_id:
+            if fb is None:
+                fb = OrderedDict()
+                self._fallback_ids[dev_key] = fb
+            if ev_id in fb:
+                return False
+            fb[ev_id] = None
+            while len(fb) > self.fallback_per_device:
+                fb.popitem(last=False)
+        return True
+
+    def dump_state(self) -> dict[str, Any]:
+        def enc(k: tuple[str, str, str]) -> str:
+            return json.dumps(list(k), separators=(",", ":"))
+
+        out: dict[str, Any] = {
+            "devices": {
+                enc(dk): {boot: [[int(a), int(b)] for a, b in ivs] for boot, ivs in boots.items()}
+                for dk, boots in self._devices.items()
+            },
+        }
+        if self._fallback_ids:
+            out["fallback_ids"] = {enc(dk): list(fb.keys()) for dk, fb in self._fallback_ids.items() if fb}
+        return out
+
+    def load_state(self, data: dict[str, Any]) -> None:
+        self._devices.clear()
+        self._fallback_ids.clear()
+        for dk_raw, boots_raw in (data.get("devices") or {}).items():
+            dk = tuple(json.loads(dk_raw))
+            boots: OrderedDict[str, list[list[int]]] = OrderedDict()
+            for boot, ivs in (boots_raw or {}).items():
+                boots[str(boot)] = [[int(a), int(b)] for a, b in ivs]
+            self._devices[dk] = boots
+        for dk_raw, id_list in (data.get("fallback_ids") or {}).items():
+            dk = tuple(json.loads(dk_raw))
+            fb: OrderedDict[str, None] = OrderedDict()
+            for eid in (id_list or [])[-self.fallback_per_device :]:
+                fb[str(eid)] = None
+            if fb:
+                self._fallback_ids[dk] = fb
+
+    def load_legacy_seen_ids(self, legacy_items: list[str], *, is_signal_format: bool) -> None:
+        """Migrates v1/v2 `seen_ids` or `seen_events` lists into per-device dedup seamlessly."""
+        for raw in legacy_items or ():
+            parts = str(raw).split("|")
+            if is_signal_format and len(parts) == 5:
+                tenant_id, source, device_id, boot_id, seq_str = parts
+                if boot_id:
+                    try:
+                        self.add_seq(tenant_id, source, device_id, boot_id, int(seq_str))
+                        continue
+                    except ValueError:
+                        pass
+            if len(parts) >= 4:
+                dev_key = (parts[0], parts[1], parts[2])
+                ev_id = parts[3]
+                fb = self._fallback_ids.setdefault(dev_key, OrderedDict())
+                fb[ev_id] = None
+                while len(fb) > self.fallback_per_device:
+                    fb.popitem(last=False)
+
+
 class OrderedDedupSet:
     """FIFO bounded deduplication store (replaces unordered set slicing for T09 determinism)."""
 
@@ -133,7 +281,7 @@ class CapabilitySignalDetectorV2:
         self.confirm_samples = confirm_samples
         self.max_gap_sec = max_gap_sec
         self.recover_samples = recover_samples
-        self._seen_ids = OrderedDedupSet(max_size=20_000)
+        self._seq_dedup = DeviceBootSeqDedup()
         # Active binding per device stream: {(tenant, source, device): (farm, zone, binding_version)}
         self._device_binding: dict[tuple[str, str, str], tuple[str, str | None, int]] = {}
         # Rule state keyed by (tenant, source, farm, zone, binding_version, device, family)
@@ -259,15 +407,12 @@ class CapabilitySignalDetectorV2:
         zone_id = event.get("zone_id")
         device_id = event["device_id"]
         binding_ver = int(event.get("binding_version", 1))
-        boot_id = str(event.get("boot_id", ""))
-        seq = int(event.get("seq", 0))
         event_ts = _iso_to_epoch(event.get("event_time"))
         if event_ts is None:
             return []
 
-        dedup_key = f"{tenant_id}|{source}|{device_id}|{boot_id}|{seq}"
-        if not self._seen_ids.add(dedup_key):
-            return []  # Exact replay NEVER increments confirmation count
+        if not self._seq_dedup.add_event(event):
+            return []  # Exact replay NEVER increments confirmation count (PR24 R13 per-device/boot!)
 
         emitted: list[dict[str, Any]] = []
         stream_key = (tenant_id, source, device_id)
@@ -425,13 +570,17 @@ class CapabilitySignalDetectorV2:
 
     def dump_state(self) -> dict[str, Any]:
         return {
-            "seen_ids": self._seen_ids.to_list(),
+            "seq_dedup": self._seq_dedup.dump_state(),
             "device_binding": {json.dumps(list(k)): list(v) for k, v in self._device_binding.items()},
             "state": {json.dumps(list(k)): v for k, v in self._state.items()},
         }
 
     def load_state(self, data: dict[str, Any]) -> None:
-        self._seen_ids.load_list(data.get("seen_ids") or [])
+        if "seq_dedup" in data and isinstance(data["seq_dedup"], dict):
+            self._seq_dedup.load_state(data["seq_dedup"])
+        else:
+            self._seq_dedup.load_state({})
+            self._seq_dedup.load_legacy_seen_ids(data.get("seen_ids") or [], is_signal_format=True)
         self._device_binding = {tuple(json.loads(k)): tuple(v) for k, v in (data.get("device_binding") or {}).items()}
         self._state = {tuple(json.loads(k)): dict(v) for k, v in (data.get("state") or {}).items()}
 
@@ -527,7 +676,7 @@ class ScopedWindowManagerV2:
         self._stream_scopes: dict[tuple[str, str, str], set[tuple]] = {}
         # Tracks highest closed window_end per (stream_key, window_type) to enforce R01 immutability
         self._closed_watermark: dict[tuple[str, str, str, str], float] = {}
-        self._seen_events = OrderedDedupSet(max_size=20_000)
+        self._seq_dedup = DeviceBootSeqDedup()
         self.late_dropped_from_closed = 0
 
     def _aggregate_sliding(self, pairs: list[tuple[float, dict[str, float]]]) -> dict[str, float]:
@@ -548,8 +697,9 @@ class ScopedWindowManagerV2:
         device_id = event["device_id"]
         binding_ver = int(event.get("binding_version", 1))
 
-        ev_id = event.get("event_id")
-        if ev_id and not self._seen_events.add(f"{tenant_id}|{source}|{device_id}|{ev_id}"):
+        # PR24 (R13): Per-(tenant, source, device, boot_id) sequence interval dedup — never evicts
+        # device-0 seq=0 when 100+ devices emit 20k+ events, and never drops valid out-of-order seq < max!
+        if not self._seq_dedup.add_event(event):
             return []
 
         compact_m = _compact_metrics(event.get("metrics"))
@@ -597,6 +747,7 @@ class ScopedWindowManagerV2:
         watermark: float,
         *,
         force_partial: bool = False,
+        missing_data: bool = False,
     ) -> list[dict[str, Any]]:
         scopes = list(self._stream_scopes.get(stream_key, ()))
         emitted: list[dict[str, Any]] = []
@@ -620,10 +771,11 @@ class ScopedWindowManagerV2:
                     hourly_scope_counts=hourly_scope_counts,
                     all_scopes=scopes,
                     force_partial=force_partial,
+                    missing_data=missing_data,
                 )
             )
 
-        # Prune completely empty retired scopes so buffers never grow unbounded (R05)
+        # Prune completely empty retired scopes so buffers never grow unbounded (R05 & R14)
         remaining: set[tuple] = set()
         for sc in scopes:
             has_t = bool(self._tumbling.get(sc))
@@ -653,6 +805,7 @@ class ScopedWindowManagerV2:
         hourly_scope_counts: dict[int, int],
         all_scopes: list[tuple],
         force_partial: bool = False,
+        missing_data: bool = False,
     ) -> list[dict[str, Any]]:
         emitted: list[dict[str, Any]] = []
 
@@ -676,6 +829,7 @@ class ScopedWindowManagerV2:
                         int(acc["c"]),
                         _acc_finalize_metrics(acc),
                         is_partial=partial,
+                        missing_data=missing_data,
                     )
                 )
 
@@ -704,6 +858,7 @@ class ScopedWindowManagerV2:
                         len(recs),
                         self._aggregate_sliding(recs),
                         is_partial=partial,
+                        missing_data=missing_data,
                     )
                 )
             self._last_slide[scope] = watermark
@@ -730,21 +885,39 @@ class ScopedWindowManagerV2:
                         int(acc["c"]),
                         _acc_finalize_metrics(acc),
                         is_partial=partial,
+                        missing_data=missing_data,
                     )
                 )
 
         return emitted
 
     def flush_idle_streams(self, watermarks: PerStreamWatermark, now_ts: float, idle_timeout_sec: float = 120.0) -> list[dict[str, Any]]:
-        """Closes open windows for streams that stopped emitting beyond idle_timeout_sec (isolated per stream)."""
+        """PR24 (R14): Closes eligible windows for streams silent beyond `idle_timeout_sec` using
+        each stream's own last-activity clock and the processing clock (`now_ts - delay_sec`).
+
+        - Never uses device A's clock to close device B's open windows.
+        - On a short disconnect (e.g., 130s), closes finished TUMBLING_1M windows while keeping an
+          ongoing HOURLY_1H window open until `now_ts - delay_sec >= hour_end`.
+        - Once the hour finishes (e.g., 3720s), emits HOURLY_1H ONCE with actual observed samples
+          (`is_partial=True`, `missing_data=True`, NEVER zero-padded) and prunes expired buffers.
+        """
         emitted: list[dict[str, Any]] = []
         for stream_key in list(self._stream_scopes.keys()):
             last_wall = watermarks._last_wall.get(stream_key)
-            if last_wall is not None and (now_ts - last_wall) >= idle_timeout_sec:
-                max_ev = watermarks._max_seen.get(stream_key, 0.0)
-                if max_ev > 0:
-                    close_wm = (math.floor(max_ev / self.tumbling_sec) + 1) * self.tumbling_sec
-                    emitted.extend(self.flush_stream(stream_key, close_wm, force_partial=True))
+            if last_wall is None or (now_ts - last_wall) < idle_timeout_sec:
+                continue
+            max_ev = watermarks._max_seen.get(stream_key, 0.0)
+            if max_ev <= 0.0:
+                continue
+            idle_wm = max(watermarks.watermark_for(stream_key), now_ts - watermarks.delay_sec)
+            emitted.extend(
+                self.flush_stream(
+                    stream_key,
+                    idle_wm,
+                    force_partial=True,
+                    missing_data=True,
+                )
+            )
         return emitted
 
     def _build_window(
@@ -757,6 +930,7 @@ class ScopedWindowManagerV2:
         metrics: dict[str, float],
         *,
         is_partial: bool = False,
+        missing_data: bool = False,
     ) -> dict[str, Any]:
         tenant_id, source, farm_id, zone_id, binding_ver, device_id, profile_ver = scope
         w_start_iso = _epoch_to_iso(w_start)
@@ -765,6 +939,7 @@ class ScopedWindowManagerV2:
             "schema_version": 2,
             "revision": 1,
             "is_partial": bool(is_partial),
+            "missing_data": bool(missing_data or is_partial),
             "binding_version": int(binding_ver),
             "window_key": (
                 f"{tenant_id}:{source}:{zone_id or 'none'}:{device_id}:"
@@ -789,14 +964,14 @@ class ScopedWindowManagerV2:
             return json.dumps(list(sc), separators=(",", ":"))
 
         return {
-            "fmt": "inc_v1",
+            "fmt": "inc_v2",
             "tumbling": {enc(sc): {str(idx): acc for idx, acc in m.items()} for sc, m in self._tumbling.items()},
             "hourly": {enc(sc): {str(idx): acc for idx, acc in m.items()} for sc, m in self._hourly.items()},
             "sliding_buf": {enc(sc): [[ts, m] for ts, m in buf] for sc, buf in self._sliding_buf.items()},
             "last_slide": {enc(sc): v for sc, v in self._last_slide.items()},
             "stream_scopes": {enc(sk): [list(sc) for sc in scs] for sk, scs in self._stream_scopes.items()},
             "closed_watermark": {enc(k): v for k, v in self._closed_watermark.items()},
-            "seen_events": self._seen_events.to_list(),
+            "seq_dedup": self._seq_dedup.dump_state(),
             "late_dropped_from_closed": self.late_dropped_from_closed,
         }
 
@@ -830,7 +1005,11 @@ class ScopedWindowManagerV2:
             dec(sk): {tuple(sc) for sc in scs} for sk, scs in (data.get("stream_scopes") or {}).items()
         }
         self._closed_watermark = {dec(k): float(v) for k, v in (data.get("closed_watermark") or {}).items()}
-        self._seen_events.load_list(data.get("seen_events") or [])
+        if "seq_dedup" in data and isinstance(data["seq_dedup"], dict):
+            self._seq_dedup.load_state(data["seq_dedup"])
+        else:
+            self._seq_dedup.load_state({})
+            self._seq_dedup.load_legacy_seen_ids(data.get("seen_events") or [], is_signal_format=False)
         self.late_dropped_from_closed = int(data.get("late_dropped_from_closed", 0))
 
 
@@ -935,11 +1114,12 @@ class StreamEngineV2:
 
     def dump_checkpoint(self, *, topic: str | None = None, partition: int | None = None) -> dict[str, Any]:
         ckpt: dict[str, Any] = {
-            "version": 2,
+            "version": 3,
             "watermarks": self.watermarks.dump_state(),
             "signals": self.signals.dump_state(),
             "windows": self.windows.dump_state(),
             "future_skew_rejected": self.future_skew_rejected,
+            "stale_alerts_suppressed": self.stale_alerts_suppressed,
         }
         if topic is not None and partition is not None:
             ckpt["partition_scope"] = {"topic": topic, "partition": int(partition)}
@@ -952,15 +1132,17 @@ class StreamEngineV2:
         expected_topic: str | None = None,
         expected_partition: int | None = None,
     ) -> None:
-        if not checkpoint or checkpoint.get("version") not in (1, 2):
+        if not checkpoint or checkpoint.get("version") not in (1, 2, 3):
             return
-        if checkpoint.get("version") == 1:
+        ver = int(checkpoint["version"])
+        if ver in (1, 2):
             logger.warning(
-                "Loaded legacy v1 checkpoint for %s:%s — upgrading in place to partition-scoped v2 format on next save",
+                "Loaded legacy v%d checkpoint for %s:%s — upgrading in place to v3 seq-interval format on next save",
+                ver,
                 expected_topic,
                 expected_partition,
             )
-        else:
+        if ver >= 2:
             scope = checkpoint.get("partition_scope")
             if (
                 isinstance(scope, dict)
@@ -975,6 +1157,7 @@ class StreamEngineV2:
         self.signals.load_state(checkpoint.get("signals") or {})
         self.windows.load_state(checkpoint.get("windows") or {})
         self.future_skew_rejected = int(checkpoint.get("future_skew_rejected", 0))
+        self.stale_alerts_suppressed = int(checkpoint.get("stale_alerts_suppressed", 0))
 
 
 def _pg_worker_conn():
@@ -1382,9 +1565,32 @@ def run_stream_engine_v2():
                     restored_offsets[tp] = last_offset
                     consumer.commit({tp: OffsetAndMetadata(last_offset + 1, "")})
 
-            # 4. Periodically flush idle silent devices per partition WITH output ack + durable checkpoint (PR18!)
+            # 4. Periodically flush idle silent devices per partition WITH output ack + durable checkpoint (PR18 & PR24 R14!)
+            # Eagerly restore assigned partitions from PG even when ZERO new messages arrive after restart!
             now_wall = time.time()
             if now_wall - last_idle_wall >= idle_check_interval_sec:
+                assigned_tps = consumer.assignment()
+                if isinstance(assigned_tps, (set, list, tuple)):
+                    for tp in assigned_tps:
+                        if not isinstance(tp, TopicPartition) or tp in partition_engines or tp in paused_until:
+                            continue
+                        try:
+                            saved_offset, saved_state = _load_pg_checkpoint(ckpt_conn, group_id, tp.topic, tp.partition)
+                        except Exception as idle_load_exc:
+                            _pause_partition_on_db_error(tp, None, idle_load_exc, "idle_checkpoint_load")
+                            continue
+                        if saved_state is not None and saved_offset is not None:
+                            eng = StreamEngineV2(profile_lookup=profile_lookup, delay_sec=delay_sec)
+                            eng.load_checkpoint(saved_state, expected_topic=tp.topic, expected_partition=tp.partition)
+                            partition_engines[tp] = eng
+                            restored_offsets[tp] = saved_offset
+                            logger.info(
+                                "✓ Eagerly restored idle partition %s:%d at offset %s for silent-stream checks",
+                                tp.topic,
+                                tp.partition,
+                                saved_offset,
+                            )
+
                 for tp, engine in list(partition_engines.items()):
                     if tp in paused_until:
                         continue

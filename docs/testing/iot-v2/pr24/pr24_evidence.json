@@ -1,0 +1,43 @@
+{
+  "pr": "PR24",
+  "verifiedAt": "2026-12-23T12:04:51Z",
+  "fixes": [
+    "R13: Replaced global bounded 20k OrderedDedupSet with per-(tenant, source, device, boot_id) contiguous integer interval deduplication (DeviceBootSeqDedup) in both CapabilitySignalDetectorV2 and ScopedWindowManagerV2; admits valid out-of-order seq < max_seq while never evicting seq=0 when 100+ devices emit 20k+ events.",
+    "R14: Updated ScopedWindowManagerV2.flush_idle_streams to advance per-stream idle watermark via processing clock (now_ts - delay_sec) strictly per silent stream; preserves ongoing HOURLY_1H on short disconnects (130s), closes HOURLY_1H once after hour end (3720s) with is_partial=True and missing_data=True (never zero-padded), prunes retired buffers, and eagerly restores assigned partitions in run_stream_engine_v2 so idle hourly flush runs even after restart with 0 new Kafka messages."
+  ],
+  "checkpointFormat": {
+    "currentVersion": 3,
+    "backwardCompatibility": "load_checkpoint accepts versions (1, 2, 3); legacy v1/v2 seen_ids and seen_events migrate cleanly into DeviceBootSeqDedup on load and upgrade in place to v3 on next save."
+  },
+  "testResults": {
+    "review_pr23_stream_py": "4/4 PASS (0.662s)",
+    "review_pr23_alert_pg_ps1": "PASS [('RAIN', 'CLOSED'), ('STORM', 'CLOSED')]",
+    "review_late_pg_ps1": "PASS [(60, 30.0)]",
+    "unittest_discover": "29/29 PASS (1.343s)",
+    "review_stream_cases_py": "5/5 PASS",
+    "review_pr18_recovery_py": "3/3 PASS",
+    "live_2part_t09_rebalance_v3": {
+      "passed": true,
+      "partitions": 2,
+      "workersInitial": 2,
+      "workersAfterMidMinuteKill": 1,
+      "finalOffsets": { "0": 66, "1": 66 },
+      "windowsCount": [60, 60],
+      "alerts": 4,
+      "duplicateAlerts": 0
+    }
+  },
+  "checkpointAndMemoryBenchmarks": {
+    "review_pr18_measure_10dev": [
+      { "seconds": 15, "bytes": 24575, "serializeMs": 0.69 },
+      { "seconds": 60, "bytes": 66034, "serializeMs": 1.45 },
+      { "seconds": 300, "bytes": 287525, "serializeMs": 4.7 },
+      { "seconds": 600, "bytes": 563544, "serializeMs": 10.82 }
+    ],
+    "scaling_300s_with_tracemalloc": [
+      { "devices": 10, "events": 3000, "checkpointKB": 260.1, "pythonCurrentMB": 1.2, "pythonPeakMB": 3.18 },
+      { "devices": 50, "events": 15000, "checkpointKB": 1299.6, "pythonCurrentMB": 5.71, "pythonPeakMB": 9.58 },
+      { "devices": 100, "events": 30000, "checkpointKB": 2598.9, "pythonCurrentMB": 11.47, "pythonPeakMB": 16.7 }
+    ]
+  }
+}
