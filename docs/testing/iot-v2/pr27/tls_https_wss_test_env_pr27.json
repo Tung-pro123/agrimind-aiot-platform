@@ -1,0 +1,23 @@
+{
+  "pr": "PR22",
+  "scope": "local_test_ca_tls_NOT_public_internet",
+  "untrustedClientRejected": {
+    "passed": true,
+    "errorCode": "UNABLE_TO_VERIFY_LEAF_SIGNATURE"
+  },
+  "httpsIngest": {
+    "passed": true,
+    "status": 202,
+    "eventId": "evt-3da18105-d471-4f9e-ad67-0acd78ec3f56",
+    "tlsProtocol": "TLSv1.3",
+    "tlsCipher": "TLS_AES_256_GCM_SHA384"
+  },
+  "wssDelivery": {
+    "passed": true,
+    "deliveredEventId": "evt-3da18105-d471-4f9e-ad67-0acd78ec3f56",
+    "tlsProtocol": "TLSv1.3",
+    "tenantScoped": true
+  },
+  "physicalEsp32T16": "NOT_VERIFIED (no physical ESP32 hardware attached)",
+  "recordedAt": "2026-12-23T12:32:51.963Z"
+}

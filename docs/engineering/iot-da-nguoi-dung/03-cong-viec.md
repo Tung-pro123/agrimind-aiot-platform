@@ -111,6 +111,17 @@ Chi tiết đầu việc, lệnh kiểm thử và bằng chứng xem tại [05-k
 - [x] **PR16 (AI/RAG):** Phân tách rõ LLM tắt vs gọi LLM, kiểm thử mock LLM / timeout / hủy quyền giữa chừng / rate limit theo tenant (`test_rag_v2_isolation.py` 5/5 đạt) + bảng phân định Fuzzy & PyTorch (`manifest-quyen.md`).
 - [x] **PR17 (T18–T20):** Nâng cấp `run_load_1hz.mjs` đối soát chặt 4 tập ID + chạy `run_t20_backup_restore.mjs` (`pg_dump` → restore DB sạch + xác minh RLS đạt). Còn giữ trạng thái **chưa kiểm chứng** với giữ tải 30p/8h, 50 trình duyệt, 1.000 thiết bị, `T15` 2 gateway và phần cứng `T16`.
 
+### PR18–PR27 · Các đợt củng cố độ tin cậy, AI thật từ trình duyệt & chuẩn bị vận hành (23/12/2026)
+
+Chi tiết đầu việc, lệnh chạy và bằng chứng xem tại [06-ke-hoach-gemini-sau-pr17.md](06-ke-hoach-gemini-sau-pr17.md), [07-ke-hoach-gemini-sau-pr22.md](07-ke-hoach-gemini-sau-pr22.md) và [bao-cao-nghiem-thu.md](../../testing/iot-v2/bao-cao-nghiem-thu.md):
+
+- [x] **PR18–PR22 (`2741ee5..fed5465`):** Đóng `R07–R10`, giảm checkpoint 600s từ 5,63 MB xuống 931 KB, xác minh 2 gateway sống `T15`, thử Ollama thật trên `agent-core`, kiểm chứng TLS 1.3 trên CA thử cục bộ và khôi phục DB + tiếp tục tính cửa sổ `T20`.
+- [x] **PR23 (`5df273f` / `1384a15` · P0 · R11, R12):** Một cảnh báo hiệu lực/nhóm quy tắc (`CLOSE LEVEL_CHANGED` trước `OPEN` + phòng vệ tiền tố nhóm `saver_v2.py`), tách `ack_by`/`ack_at` khỏi `status`, chặn mẫu gửi bù cũ tạo cảnh báo tức thời và hiển thị `Dữ liệu cũ` + giờ đo trên Web & AI (`review_pr23_alert_pg.ps1`, `test_pr23_alerts.py`, `test_pr23_e2e_alerts.mjs` đầu cuối tới Chrome Dashboard đạt).
+- [x] **PR24 (`e9584b3` / `996bcf0` · P0 · R13, R14):** Chống trùng theo khoảng seq `DeviceBootSeqDedup` per `(tenant, source, device, boot_id)` + chốt cửa sổ giờ cho thiết bị im lặng bằng đồng hồ xử lý (`is_partial=True`, `missing_data=True`) + tự nạp phân vùng sau restart dù 0 bản tin mới (`checkpoint v3` tương thích ngược `v1/v2`, giảm tiếp checkpoint 600s xuống `563 KB`). Đạt **4/4** `review_pr23_stream.py`, **29/29** `unittest`, T09 sống 2 phân vùng/2 worker `60/60`.
+- [x] **PR25 (`9f6bab0` / `5351538` · P1 · AI thật từ Dashboard):** Cấu hình thử [compose.v2-ollama.override.yaml](../compose.v2-ollama.override.yaml), mã tương quan đầu cuối, thống nhất timeout theo chặng chỉ cho route AI, UX hai chặng (ảnh nhanh `129–260 ms` + giải thích Ollama `qwen2.5:7b` lạnh `66s`/nóng `40s`), nút Hủy, chặn phản hồi cũ ghi đè, thu hồi quyền giữa chừng `403`, và tắt LLM giữ ingest `202` + trả trực tiếp `186 ms`.
+- [x] **PR26 (`ebcbec2` / `0fa0bc1` · P1 · Bộ đối soát phân trang hằng RAM & T18):** Phân trang keyset SQL (`load_reconciler_lib.mjs`, đã kiểm thử **250.000 sự kiện** trong `485 ms`), tối ưu sự kiện SQLite session & `workerPool` dưới 50 WS + 100 thiết bị, đạt `STRICT_ACCEPTANCE=1` 10 thiết bị (2 thứ tự), 100 thiết bị 15s (2 thứ tự) và **100 thiết bị 120s** (12.000 mẫu, 50 WS + 1 Chrome DOM thật: persist p95 `125/145 ms`, WS p95 `195/200 ms`, DOM p95 `565 ms`, cảnh báo `339 ms`). *(Chưa chạy: giữ tải 30 phút / 8 giờ, 50 Chrome thật đồng thời, 1.000 thiết bị.)*
+- [ ] **PR27 (P1 · Điều kiện thử thực địa):** Đạt khôi phục DB sạch hậu PR24 (40,68 MB, 10/10 bảng, đối chiếu 100% khớp cảnh báo/cửa sổ/lịch sử/biên nhận với luồng liên tục), đếm thử lưu giữ không xóa (`autoPurgeEnabled=false`), TLS 1.3 CA cục bộ và hồi quy đủ `R01–R14`. **Còn mở (chưa chạy):** `T16` trên phần cứng ESP32 vật lý thật, TLS công khai Internet và bật xóa tự động sau khi chốt chính sách.
+
 ## Mẫu báo cáo sau từng PR
 
 ```text

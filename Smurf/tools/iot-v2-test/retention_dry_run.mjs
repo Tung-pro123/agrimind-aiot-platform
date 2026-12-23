@@ -12,7 +12,8 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PG_CONTAINER = process.env.V2_PG_CONTAINER || "agrimind_v2_test-postgres-v2-1";
-const OUT_DIR = path.resolve(__dirname, "../../../docs/testing/iot-v2/pr22");
+const OUT_DIR = path.resolve(__dirname, process.env.RETENTION_OUT_DIR || "../../../docs/testing/iot-v2/pr22");
+const OUT_FILE = process.env.RETENTION_OUT_FILE || "retention_dry_run.json";
 fs.mkdirSync(OUT_DIR, { recursive: true });
 
 function bucketQuery(table, tsCol) {
@@ -55,5 +56,5 @@ const report = {
   recordedAt: new Date().toISOString(),
 };
 
-fs.writeFileSync(path.join(OUT_DIR, "retention_dry_run.json"), JSON.stringify(report, null, 2));
-console.log("✓ [PR22 Retention Dry-Run (Count-Only)] PASS:\n", JSON.stringify(report, null, 2));
+fs.writeFileSync(path.join(OUT_DIR, OUT_FILE), JSON.stringify(report, null, 2));
+console.log("✓ [Retention Dry-Run (Count-Only)] PASS:\n", JSON.stringify(report, null, 2));
