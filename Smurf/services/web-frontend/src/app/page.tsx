@@ -9,6 +9,8 @@ import Sidebar from "./components/Sidebar";
 import DevicePanel from "./components/DevicePanel";
 import SensorTrendPanel from "./components/SensorTrendPanel";
 import ChatPanel from "./components/ChatPanel";
+import { useAuth } from "./components/AuthProvider";
+import MultiTenantDashboard from "./components/MultiTenantDashboard";
 import { Operations, useOperations } from "./components/Operations";
 import { useApiResource } from "./hooks/useApiResource";
 import { useCropProfile } from "./hooks/useCropProfile";
@@ -19,6 +21,14 @@ interface AgentLog { id?: string | number; agent_name: string; action_type?: str
 interface Verification { action_plan_id?: string; verdict?: string; message_vi?: string }
 
 export default function DashboardPage() {
+  const { multiTenantMode } = useAuth();
+  if (multiTenantMode) {
+    return <MultiTenantDashboard activePage="Overview" title="Tổng quan nông trại" />;
+  }
+  return <LegacyDashboardPage />;
+}
+
+function LegacyDashboardPage() {
   const router = useRouter();
   const [deviceId, setDeviceId] = useState("SOIL_01");
   const [chatOpen, setChatOpen] = useState(false);

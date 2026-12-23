@@ -1,0 +1,539 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  Bot,
+  CheckCircle2,
+  Cpu,
+  FileText,
+  Leaf,
+  Send,
+  ShieldCheck,
+} from "lucide-react";
+import Sidebar from "./Sidebar";
+import Header from "./Header";
+import SensorTrendPanel from "./SensorTrendPanel";
+import { useAuth } from "./AuthProvider";
+import { useWebSocket } from "../hooks/useWebSocket";
+import { displayTime, readApiV2 } from "../lib/api";
+
+interface LatestDeviceV2 {
+  deviceId: string;
+  displayCode: string;
+  name: string;
+  deviceType: string;
+  farmId: string;
+  farmName: string;
+  zoneId: string | null;
+  zoneName: string | null;
+  protocol: string;
+  sampleIntervalSec: number;
+  connectivity: "WAITING_FIRST_SAMPLE" | "ONLINE" | "LAGGING" | "OFFLINE" | "PAUSED";
+  eventTime: string | null;
+  ageSec: number | null;
+  seq: number | null;
+  metrics: Record<string, number>;
+  cropProfile: {
+    cropName: string;
+    stage: string;
+    soil: [number, number];
+    airTemperature: [number, number];
+    airHumidity: [number, number];
+    version: number;
+  } | null;
+}
+
+interface AlertV2 {
+  alert_id: string;
+  signal_type: string;
+  severity: string;
+  status: string;
+  title: string;
+  message_vi: string;
+  last_seen_at: string;
+}
+
+const METRIC_LABELS: Record<string, [string, string]> = {
+  soil_moisture_pct: ["Độ ẩm đất", "%"],
+  soil_temperature_c: ["Nhiệt độ đất", "°C"],
+  air_temperature_c: ["Nhiệt độ KK", "°C"],
+  air_humidity_pct: ["Độ ẩm KK", "%"],
+  rainfall_mm_h: ["Mưa", " mm/h"],
+  wind_speed_m_s: ["Gió", " m/s"],
+  flow_rate_l_m: ["Lưu lượng", " L/phút"],
+  power_w: ["Công suất", " W"],
+  ph: ["pH", ""],
+  tank_level_pct: ["Mực nước", "%"],
+  lux: ["Ánh sáng", " lux"],
+};
+
+export default function MultiTenantDashboard({
+  activePage = "Overview",
+  title = "Tổng quan nông trại riêng",
+}: {
+  activePage?: "Overview" | "Live Sensors";
+  title?: string;
+}) {
+  const { user } = useAuth();
+  const [devices, setDevices] = useState<LatestDeviceV2[]>([]);
+  const [alerts, setAlerts] = useState<AlertV2[]>([]);
+  const [selectedId, setSelectedId] = useState<string>("");
+  const [history, setHistory] = useState<any[]>([]);
+  const [error, setError] = useState<string | null>(null);
+
+  // Scoped AI Q&A state
+  const [aiQuestion, setAiQuestion] = useState("Độ ẩm đất hiện tại của tôi là bao nhiêu, đo khi nào, ở khu nào?");
+  const [aiAnswer, setAiAnswer] = useState<any>(null);
+  const [aiLoading, setAiLoading] = useState(false);
+
+  // 1-second batch buffer for WebSocket TELEMETRY_V2 (PR15: strictly bound to deviceId + selectionToken!)
+  const selectedIdRef = useRef<string>("");
+  const selectionTokenRef = useRef<number>(0);
+  const pendingUpdatesRef = useRef<Map<string, any>>(new Map());
+  const pendingHistoryRef = useRef<{ deviceId: string; selectionToken: number; point: any }[]>([]);
+  const prevConnectedRef = useRef<boolean>(false);
+
+  const selectDevice = useCallback((nextId: string) => {
+    if (nextId === selectedIdRef.current) return;
+    selectionTokenRef.current += 1;
+    selectedIdRef.current = nextId;
+    // Drop any queued chart frames from previous device immediately so zero points bleed across devices!
+    pendingHistoryRef.current = [];
+    setSelectedId(nextId);
+  }, []);
+
+  const loadHistoryFor = useCallback(async (devId: string, token: number) => {
+    if (!devId) {
+      setHistory([]);
+      return;
+    }
+    try {
+      const res = await readApiV2<{ data: any[] }>(
+        `/telemetry/history/${encodeURIComponent(devId)}?source=live&limit=90`,
+      );
+      if (selectedIdRef.current !== devId || selectionTokenRef.current !== token) return;
+      setHistory(
+        (res.data || []).map(row => ({
+          deviceId: devId,
+          time: displayTime(row.eventTime),
+          eventTime: row.eventTime,
+          ...row.metrics,
+        })),
+      );
+    } catch {
+      // Keep existing state on transient history fetch failure
+    }
+  }, []);
+
+  const loadSnapshot = useCallback(async () => {
+    try {
+      const [latestResp, alertResp] = await Promise.all([
+        readApiV2<{ data: LatestDeviceV2[] }>("/telemetry/latest?source=live"),
+        readApiV2<{ data: AlertV2[] }>("/alerts?source=live&limit=20"),
+      ]);
+      setDevices(latestResp.data || []);
+      setAlerts(alertResp.data || []);
+      setError(null);
+      if (latestResp.data.length) {
+        const urlDev = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("device") : null;
+        const cur = selectedIdRef.current;
+        const nextId =
+          urlDev && latestResp.data.some(d => d.deviceId === urlDev)
+            ? urlDev
+            : cur && latestResp.data.some(d => d.deviceId === cur)
+              ? cur
+              : latestResp.data[0].deviceId;
+        if (nextId !== cur) {
+          selectDevice(nextId);
+        }
+      }
+    } catch (err: any) {
+      setError(err?.message || "Không tải được dữ liệu không gian của bạn.");
+    }
+  }, [selectDevice]);
+
+  useEffect(() => {
+    void loadSnapshot();
+  }, [loadSnapshot]);
+
+  useEffect(() => {
+    if (!selectedId) {
+      setHistory([]);
+      return;
+    }
+    selectedIdRef.current = selectedId;
+    const token = selectionTokenRef.current;
+    void loadHistoryFor(selectedId, token);
+  }, [selectedId, loadHistoryFor]);
+
+  const connected = useWebSocket(
+    ev => {
+      if (ev.type === "RESYNC_REQUIRED" || ev.type === "CROP_PROFILE_V2_UPDATED") {
+        void loadSnapshot();
+        if (selectedIdRef.current) {
+          void loadHistoryFor(selectedIdRef.current, selectionTokenRef.current);
+        }
+        return;
+      }
+      if (ev.type === "ALERT_V2") {
+        void readApiV2<{ data: AlertV2[] }>("/alerts?source=live&limit=20")
+          .then(r => setAlerts(r.data || []))
+          .catch(() => {});
+        return;
+      }
+      if (ev.type === "TELEMETRY_V2" && ev.data?.device_id) {
+        const devId = String(ev.data.device_id);
+        pendingUpdatesRef.current.set(devId, ev.data);
+        if (devId === selectedIdRef.current) {
+          pendingHistoryRef.current.push({
+            deviceId: devId,
+            selectionToken: selectionTokenRef.current,
+            point: {
+              deviceId: devId,
+              time: displayTime(ev.data.event_time),
+              eventTime: ev.data.event_time,
+              ...(ev.data.metrics || {}),
+            },
+          });
+        }
+      }
+    },
+    true,
+    { sources: ["live"] },
+  );
+
+  // PR15: Catch up latest snapshot + selected device history immediately upon WebSocket reconnect!
+  useEffect(() => {
+    if (connected && !prevConnectedRef.current) {
+      void loadSnapshot();
+      if (selectedIdRef.current) {
+        void loadHistoryFor(selectedIdRef.current, selectionTokenRef.current);
+      }
+    }
+    prevConnectedRef.current = connected;
+  }, [connected, loadSnapshot, loadHistoryFor]);
+
+  // Flush batched WS frames once every 1000 ms AND live-decay device connectivity (ONLINE -> LAGGING -> OFFLINE)
+  useEffect(() => {
+    const id = setInterval(() => {
+      const nowMs = Date.now();
+      const batch = pendingUpdatesRef.current.size > 0 ? new Map(pendingUpdatesRef.current) : null;
+      if (batch) pendingUpdatesRef.current.clear();
+
+      setDevices(prev =>
+        prev.map(dev => {
+          const incoming = batch?.get(dev.deviceId);
+          if (incoming) {
+            if (!dev.eventTime || Date.parse(incoming.event_time) >= Date.parse(dev.eventTime)) {
+              return {
+                ...dev,
+                connectivity: "ONLINE",
+                eventTime: incoming.event_time,
+                ageSec: 0,
+                seq: incoming.seq,
+                metrics: incoming.metrics || dev.metrics,
+              };
+            }
+          }
+          if (
+            dev.eventTime &&
+            dev.connectivity !== "PAUSED" &&
+            dev.connectivity !== "WAITING_FIRST_SAMPLE"
+          ) {
+            const evMs = Date.parse(dev.eventTime);
+            if (Number.isFinite(evMs)) {
+              const ageSec = Math.max(0, Math.floor((nowMs - evMs) / 1000));
+              const intervalSec = Math.max(1, Number(dev.sampleIntervalSec || 1));
+              const laggingAfter = Math.max(5, intervalSec * 3);
+              const offlineAfter = Math.max(15, intervalSec * 10);
+              const nextConn: LatestDeviceV2["connectivity"] =
+                ageSec <= laggingAfter ? "ONLINE" : ageSec <= offlineAfter ? "LAGGING" : "OFFLINE";
+              if (nextConn !== dev.connectivity || ageSec !== dev.ageSec) {
+                return { ...dev, connectivity: nextConn, ageSec };
+              }
+            }
+          }
+          return dev;
+        }),
+      );
+
+      if (pendingHistoryRef.current.length > 0) {
+        const activeDev = selectedIdRef.current;
+        const activeTok = selectionTokenRef.current;
+        const allQueued = pendingHistoryRef.current.splice(0, pendingHistoryRef.current.length);
+        const matched = allQueued
+          .filter(item => item.deviceId === activeDev && item.selectionToken === activeTok)
+          .map(item => item.point);
+        if (matched.length > 0) {
+          setHistory(prev => {
+            // Defense-in-depth: never allow points from another deviceId in the chart array
+            const cleanPrev = prev.filter(p => !p.deviceId || p.deviceId === activeDev);
+            const seenTimes = new Set(cleanPrev.map(p => p.eventTime));
+            const fresh = matched.filter(p => !p.eventTime || !seenTimes.has(p.eventTime));
+            return [...cleanPrev, ...fresh].slice(-90);
+          });
+        }
+      }
+    }, 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  const selectedDevice = useMemo(
+    () => devices.find(d => d.deviceId === selectedId) ?? devices[0] ?? null,
+    [devices, selectedId],
+  );
+
+  const chartLines = useMemo(() => {
+    const keys = Object.keys(selectedDevice?.metrics || {});
+    const palette = ["#059669", "#2563eb", "#d97706", "#7c3aed"];
+    return (keys.length ? keys : ["soil_moisture_pct"]).map((k, idx) => {
+      const [lbl, unit] = METRIC_LABELS[k] || [k, ""];
+      return { key: k, name: `${lbl}${unit}`, color: palette[idx % palette.length] };
+    });
+  }, [selectedDevice]);
+
+  async function handleAskAi(e: React.FormEvent) {
+    e.preventDefault();
+    if (!aiQuestion.trim()) return;
+    setAiLoading(true);
+    try {
+      const res = await readApiV2("/ai/ask", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question: aiQuestion }),
+      });
+      setAiAnswer(res);
+    } catch (err: any) {
+      setAiAnswer({ answer_vi: `Lỗi AI: ${err?.message || "không kết nối được"}`, mode: "error" });
+    } finally {
+      setAiLoading(false);
+    }
+  }
+
+  const onlineCount = devices.filter(d => d.connectivity === "ONLINE").length;
+
+  return (
+    <div className="min-h-screen bg-[#F6F8F7]">
+      <Sidebar activePage={activePage} />
+      <div className="md:ml-64">
+        <Header title={title} connected={connected} />
+        <main className="p-5 md:p-7 space-y-6">
+          {/* Tenant scope bar */}
+          <section className="clean-card p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 text-xs">
+              <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-1 font-semibold text-emerald-800 inline-flex items-center gap-1.5">
+                <ShieldCheck size={14} /> Không gian riêng: {user?.tenantId || "—"}
+              </span>
+              <span className="text-slate-600">
+                Thiết bị thật: <strong className="font-mono">{devices.length}</strong> · Trực tuyến:{" "}
+                <strong className="font-mono text-emerald-700">{onlineCount}</strong> · Cảnh báo mở:{" "}
+                <strong className="font-mono text-amber-700">{alerts.filter(a => a.status === "OPEN").length}</strong>
+              </span>
+            </div>
+            <Link
+              href="/settings"
+              className="rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white px-3.5 py-2 text-xs font-semibold inline-flex items-center gap-1.5"
+            >
+              <Cpu size={14} /> Thiết bị → Kết nối thiết bị mới
+            </Link>
+          </section>
+
+          {error && <p role="alert" className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-xs text-amber-900">{error}</p>}
+
+          {!devices.length ? (
+            <section className="clean-card p-10 text-center space-y-3">
+              <Cpu size={34} className="mx-auto text-emerald-700" />
+              <h2 className="text-lg font-bold text-slate-900">Không gian của bạn chưa có thiết bị IoT nào</h2>
+              <p className="text-sm text-slate-600 max-w-lg mx-auto">
+                Hệ thống ở chế độ đa người dùng không tự chèn dữ liệu demo của người khác. Bấm nút bên dưới để tạo trang trại,
+                khu trồng và kết nối thiết bị đầu tiên ở tần suất 1 Hz.
+              </p>
+              <Link
+                href="/settings"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 text-white px-4 py-2.5 text-sm font-semibold"
+              >
+                Kết nối thiết bị mới <ArrowUpRight size={15} />
+              </Link>
+            </section>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+              {/* Device cards */}
+              <div className="space-y-3">
+                {devices.map(dev => {
+                  const selected = dev.deviceId === selectedDevice?.deviceId;
+                  const soilVal = dev.metrics?.soil_moisture_pct;
+                  let verdictText: string | null = null;
+                  if (soilVal !== undefined && dev.cropProfile) {
+                    const [lo, hi] = dev.cropProfile.soil;
+                    verdictText = soilVal < lo ? "Thấp hơn ngưỡng" : soilVal > hi ? "Cao hơn ngưỡng" : "Trong ngưỡng";
+                  }
+                  return (
+                    <article
+                      key={dev.deviceId}
+                      data-testid={`device-card-${dev.deviceId}`}
+                      data-connectivity={dev.connectivity}
+                      onClick={() => selectDevice(dev.deviceId)}
+                      className={`clean-card p-4 cursor-pointer space-y-2.5 ${
+                        selected ? "border-emerald-600 ring-2 ring-emerald-500/20 bg-emerald-50/20" : "hover:border-emerald-300"
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <h3 className="text-sm font-bold text-slate-900">{dev.displayCode}</h3>
+                          <p className="text-[11px] text-slate-500">
+                            {dev.farmName} · {dev.zoneName || "Chưa gán khu"}
+                          </p>
+                        </div>
+                        <span
+                          data-testid={`device-badge-${dev.deviceId}`}
+                          className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                            dev.connectivity === "ONLINE"
+                              ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                              : dev.connectivity === "LAGGING"
+                                ? "bg-orange-50 border-orange-200 text-orange-800"
+                                : dev.connectivity === "OFFLINE"
+                                  ? "bg-rose-50 border-rose-200 text-rose-800"
+                                  : dev.connectivity === "PAUSED"
+                                    ? "bg-slate-100 border-slate-200 text-slate-600"
+                                    : "bg-amber-50 border-amber-200 text-amber-800"
+                          }`}
+                        >
+                          {dev.connectivity === "ONLINE"
+                            ? "Trực tuyến"
+                            : dev.connectivity === "LAGGING"
+                              ? "Chậm"
+                              : dev.connectivity === "OFFLINE"
+                                ? "Mất kết nối"
+                                : dev.connectivity === "PAUSED"
+                                  ? "Tạm dừng"
+                                  : "Chờ mẫu đầu"}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap gap-3">
+                        {Object.entries(dev.metrics || {}).map(([k, v]) => {
+                          const [lbl, unit] = METRIC_LABELS[k] || [k, ""];
+                          return (
+                            <div key={k} className="rounded-lg bg-slate-50 border border-slate-100 px-2.5 py-1.5">
+                              <span className="block text-[10px] text-slate-500">{lbl}</span>
+                              <span className="font-mono font-bold text-sm text-slate-900">
+                                {Number(v).toLocaleString("vi-VN")}{unit}
+                              </span>
+                            </div>
+                          );
+                        })}
+                        {Object.keys(dev.metrics || {}).length === 0 && (
+                          <span className="text-xs text-slate-400">Chưa nhận mẫu đo thực</span>
+                        )}
+                      </div>
+
+                      {dev.cropProfile && (
+                        <div className="flex items-center justify-between text-[11px] pt-1 border-t border-slate-100">
+                          <span className="text-slate-600 inline-flex items-center gap-1">
+                            <Leaf size={12} className="text-emerald-700" />
+                            {dev.cropProfile.cropName} ({dev.cropProfile.soil[0]}–{dev.cropProfile.soil[1]}%)
+                          </span>
+                          {verdictText && <strong className="text-emerald-800">{verdictText}</strong>}
+                        </div>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
+
+              {/* Charts + Alerts + Scoped AI */}
+              <div className="lg:col-span-2 space-y-5">
+                {selectedDevice && (
+                  <div
+                    data-testid="selected-chart-wrapper"
+                    data-selected-device={selectedDevice.deviceId}
+                    data-history-devices={Array.from(new Set(history.map(p => p.deviceId).filter(Boolean))).join(",")}
+                    data-history-count={history.length}
+                  >
+                    <SensorTrendPanel
+                      title={`${selectedDevice.displayCode} · ${selectedDevice.zoneName || selectedDevice.farmName}`}
+                      data={history}
+                      lines={chartLines}
+                    />
+                  </div>
+                )}
+
+                {/* Alerts */}
+                <section className="clean-card p-5 space-y-3">
+                  <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                    <AlertTriangle size={16} className="text-amber-600" />
+                    Cảnh báo quy tắc trong không gian của bạn ({alerts.length})
+                  </h2>
+                  {!alerts.length ? (
+                    <p className="text-xs text-slate-500 flex items-center gap-1.5">
+                      <CheckCircle2 size={14} className="text-emerald-600" /> Chưa có cảnh báo nào đang kích hoạt.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {alerts.slice(0, 6).map(a => (
+                        <div key={a.alert_id} className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <strong className="text-amber-950">{a.title}</strong>
+                            <span className="font-mono text-[10px] text-amber-800">{a.status} · {displayTime(a.last_seen_at)}</span>
+                          </div>
+                          <p className="text-amber-900 mt-1">{a.message_vi}</p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+
+                {/* Scoped Tenant AI & RAG Panel */}
+                <section className="clean-card p-5 space-y-3">
+                  <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                    <Bot size={16} className="text-emerald-700" />
+                    Trợ lý AI &amp; RAG theo dữ liệu riêng của bạn
+                  </h2>
+                  <form onSubmit={handleAskAi} className="flex gap-2">
+                    <input
+                      type="text"
+                      value={aiQuestion}
+                      onChange={e => setAiQuestion(e.target.value)}
+                      className="flex-1 rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                    />
+                    <button
+                      type="submit"
+                      disabled={aiLoading}
+                      className="rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white px-4 py-2 text-xs font-semibold inline-flex items-center gap-1.5"
+                    >
+                      <Send size={13} /> {aiLoading ? "Đang phân tích..." : "Hỏi AI"}
+                    </button>
+                  </form>
+                  {aiAnswer && (
+                    <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 text-xs space-y-2 whitespace-pre-wrap">
+                      <div className="flex items-center justify-between text-[11px] text-slate-500">
+                        <span>Chế độ: <strong className="font-mono">{aiAnswer.mode}</strong></span>
+                        <span>LLM: <strong className="font-mono">{aiAnswer.llm_status}</strong></span>
+                      </div>
+                      <p className="text-slate-800 leading-relaxed">{aiAnswer.answer_vi}</p>
+                      {Array.isArray(aiAnswer.citations) && aiAnswer.citations.length > 0 && (
+                        <div className="pt-2 border-t border-slate-200 space-y-1">
+                          <p className="font-semibold text-slate-700 flex items-center gap-1">
+                            <FileText size={12} /> Trích dẫn tài liệu thuộc phạm vi của bạn:
+                          </p>
+                          {aiAnswer.citations.map((c: any) => (
+                            <p key={c.src_id} className="text-[11px] text-slate-600">
+                              [{c.src_id}] {c.title}
+                            </p>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </section>
+              </div>
+            </div>
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}
