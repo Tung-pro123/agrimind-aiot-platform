@@ -586,6 +586,11 @@ export default function MultiTenantOnboardingHub() {
                     {selectedZoneId && (
                       <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 space-y-2">
                         <p className="text-[11px] font-semibold text-slate-700">Gán hồ sơ cây mẫu cho khu đang chọn (tùy chọn):</p>
+                        {!activeFarm?.zones.find(z => z.zoneId === selectedZoneId)?.activeProfile && (
+                          <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                            Khu này chưa có hồ sơ cây: bạn vẫn kết nối được thiết bị ngay, nhưng đánh giá ngưỡng cây trồng sẽ chờ bạn chọn hồ sơ.
+                          </p>
+                        )}
                         <div className="flex gap-2">
                           <select
                             value={cropPresetIdx}
@@ -641,6 +646,9 @@ export default function MultiTenantOnboardingHub() {
                         onChange={e => setSampleIntervalSec(Number(e.target.value) || 1)}
                         className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-mono"
                       />
+                      <p className="mt-1 text-[10px] text-slate-500">
+                        Kiểm tra cảm biến có hỗ trợ 1 giây/mẫu không; nếu đo mỗi 10 giây, nhập 10 để tránh báo Chậm/Mất kết nối nhầm.
+                      </p>
                     </div>
                   </div>
                   <div className="grid grid-cols-2 gap-2.5">
@@ -681,6 +689,21 @@ export default function MultiTenantOnboardingHub() {
                       </select>
                     </div>
                   </div>
+                  {data && (
+                    <div className="rounded-xl bg-emerald-50/60 border border-emerald-200/80 px-3 py-2 text-[11px] text-slate-700 space-y-0.5 font-mono">
+                      {protocol === "https" ? (
+                        <>
+                          <div><strong>POST:</strong> {(data.transports.https.publicBaseUrl || apiOrigin()).replace(/\/$/, "")}{data.transports.https.path}</div>
+                          <div className="font-sans text-[10px] text-slate-600">Xác thực bằng header <code>X-Device-Key</code> · Phản hồi <code>202</code> khi đã ghi bền vững.</div>
+                        </>
+                      ) : (
+                        <>
+                          <div><strong>Broker TLS:</strong> {data.transports.mqtt.brokerHost}:{data.transports.mqtt.brokerPort} (TLS={String(data.transports.mqtt.tls)})</div>
+                          <div><strong>Topic:</strong> {data.transports.mqtt.topicPattern} (QoS 1) · <strong>ACK:</strong> {data.transports.mqtt.ackPattern}</div>
+                        </>
+                      )}
+                    </div>
+                  )}
 
                   <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 space-y-2">
                     <div className="flex items-center justify-between">
@@ -711,7 +734,9 @@ export default function MultiTenantOnboardingHub() {
                           className="flex-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs"
                         >
                           {(data?.canonicalMetrics || []).map(m => (
-                            <option key={m.key} value={m.key}>{m.key} ({m.label})</option>
+                            <option key={m.key} value={m.key}>
+                              {m.key} — {m.label}{m.unit ? ` (${m.unit.trim()})` : ""}
+                            </option>
                           ))}
                         </select>
                       </div>
@@ -803,6 +828,20 @@ export default function MultiTenantOnboardingHub() {
                       Bước 6–8 · Cài đặt, Gửi thử tách biệt &amp; Đo tần suất 60 giây — {selectedDevice.displayCode}
                     </h2>
                   </div>
+
+                  {selectedDevice.connectivity === "WAITING_FIRST_SAMPLE" && (
+                    <div
+                      data-testid="waiting-first-sample-guide"
+                      className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 text-xs text-amber-950 space-y-1.5"
+                    >
+                      <p className="font-bold">Đang chờ mẫu thật đầu tiên — kiểm tra nhanh nếu sau 10 giây chưa thấy dữ liệu:</p>
+                      <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-amber-900">
+                        <li>Nguồn điện, mạng Wi-Fi/LAN và chứng chỉ TLS (<code>ca.crt</code> trên môi trường thử cục bộ).</li>
+                        <li>Đồng hồ thiết bị đồng bộ NTP UTC (tránh lệch tương lai quá 5 phút gây lỗi <code>422</code>).</li>
+                        <li>Đúng địa chỉ máy chủ / cổng, đúng khóa <code>X-Device-Key</code> (HTTPS) hoặc tài khoản MQTT, đúng tên khóa JSON đã ánh xạ.</li>
+                      </ul>
+                    </div>
+                  )}
 
                   {/* Step 6: Snippets */}
                   <div className="space-y-2">
