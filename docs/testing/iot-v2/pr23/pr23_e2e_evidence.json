@@ -1,0 +1,83 @@
+{
+  "passed": true,
+  "verifiedAt": "2026-12-23T11:59:54.196Z",
+  "deviceId": "ed6d87fc-6208-4b25-a8a2-910bd9a4d689",
+  "r12StaleBackfill": {
+    "sentSamples": 3,
+    "ageSec": 3601.94,
+    "apiIsStale": true,
+    "dashboardShowedStaleBadge": true,
+    "dashboardOpenAlertsDuringStale": "0",
+    "liveAlertsOpened": 0,
+    "aiFlaggedStale": true
+  },
+  "r11AlertLifecycle": {
+    "rainOpenedAndAckedWhileOpen": true,
+    "twoStormSamplesDidNotEscalate": true,
+    "rainClosedWithLevelChanged": true,
+    "rainAckPreservedAfterClose": true,
+    "dashboardDuringStorm": {
+      "openCnt": "1",
+      "stormVis": true,
+      "rainOpenVis": false
+    },
+    "stormClosedWithRecovered": true,
+    "finalOpenAlerts": 0,
+    "finalRows": [
+      {
+        "signal_type": "STORM",
+        "status": "CLOSED",
+        "ack_at": false,
+        "close_reason": "RECOVERED"
+      },
+      {
+        "signal_type": "RAIN",
+        "status": "CLOSED",
+        "ack_at": true,
+        "close_reason": "LEVEL_CHANGED"
+      }
+    ],
+    "wsAlertEventsReceived": [
+      {
+        "action": "OPEN",
+        "signal_type": "RAIN",
+        "close_reason": null
+      },
+      {
+        "action": "ACK",
+        "signal_type": "RAIN",
+        "close_reason": null
+      },
+      {
+        "action": "ACK",
+        "signal_type": "RAIN",
+        "close_reason": null
+      },
+      {
+        "action": "CLOSE",
+        "signal_type": "RAIN",
+        "close_reason": "LEVEL_CHANGED"
+      },
+      {
+        "action": "OPEN",
+        "signal_type": "STORM",
+        "close_reason": null
+      },
+      {
+        "action": "CLOSE",
+        "signal_type": "STORM",
+        "close_reason": "RECOVERED"
+      }
+    ],
+    "dashboardFinalDom": {
+      "openCnt": "0",
+      "noOpen": true,
+      "closedRain": true,
+      "closedStorm": true,
+      "hasLevelChangedLabel": true,
+      "hasRecoveredLabel": true,
+      "hasPreservedAckLabel": true,
+      "deviceTimeText": "Đo lúc: 18:59:44"
+    }
+  }
+}

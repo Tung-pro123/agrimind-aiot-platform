@@ -304,10 +304,10 @@ class CapabilitySignalDetectorV2:
             if event_ts < st["last_ts"]:
                 continue
 
-            # If crop profile version changed mid-streak, reset unconfirmed counter (R02/R04)
+            # If crop profile version changed mid-streak, reset unconfirmed counter (R02/R04/R11)
             if st.get("rule_ver") != rule_ver:
                 st["rule_ver"] = rule_ver
-                if st["open_kind"] is None:
+                if st["open_kind"] is None or st["kind"] != st["open_kind"]:
                     st["kind"] = None
                     st["count"] = 0
 
@@ -325,6 +325,7 @@ class CapabilitySignalDetectorV2:
                             "schema_version": 2,
                             "action": "CLOSE",
                             "close_reason": "RECOVERED",
+                            "family": family,
                             "dedup_key": f"{source}:{device_id}:{zone_id or 'none'}:b{binding_ver}:{family}:{closed_kind}",
                             "tenant_id": tenant_id,
                             "farm_id": farm_id,
@@ -337,7 +338,11 @@ class CapabilitySignalDetectorV2:
                             "title": f"Đã hồi phục: {closed_kind}",
                             "message_vi": message_vi,
                             "event_time": event["event_time"],
-                            "evidence": {"event_id": event["event_id"], "metrics": metrics},
+                            "evidence": {
+                                "event_id": event["event_id"],
+                                "close_reason": "RECOVERED",
+                                "metrics": metrics,
+                            },
                         })
                 continue
 
@@ -351,10 +356,47 @@ class CapabilitySignalDetectorV2:
             st["last_ts"] = event_ts
 
             if st["count"] == self.confirm_samples and st["open_kind"] != signal_type:
+                prev_open = st["open_kind"]
+                prev_dedup_key = None
+                # PR23 (R11): When transitioning levels within the same rule family/binding/source
+                # (e.g., RAIN <-> STORM, DRY_SOIL <-> WET_SOIL), close previous active alert FIRST!
+                if prev_open is not None:
+                    prev_dedup_key = f"{source}:{device_id}:{zone_id or 'none'}:b{binding_ver}:{family}:{prev_open}"
+                    emitted.append({
+                        "schema_version": 2,
+                        "action": "CLOSE",
+                        "close_reason": "LEVEL_CHANGED",
+                        "family": family,
+                        "replaced_by_signal_type": signal_type,
+                        "dedup_key": prev_dedup_key,
+                        "tenant_id": tenant_id,
+                        "farm_id": farm_id,
+                        "zone_id": zone_id,
+                        "device_id": device_id,
+                        "binding_version": binding_ver,
+                        "source": source,
+                        "signal_type": prev_open,
+                        "severity": "INFO",
+                        "title": f"Chuyển mức cảnh báo: {prev_open} → {signal_type}",
+                        "message_vi": (
+                            f"Tình trạng chuyển từ {prev_open} sang {signal_type} sau {self.confirm_samples} mẫu xác nhận."
+                        ),
+                        "event_time": event["event_time"],
+                        "evidence": {
+                            "event_id": event["event_id"],
+                            "close_reason": "LEVEL_CHANGED",
+                            "previous_signal_type": prev_open,
+                            "next_signal_type": signal_type,
+                            "metrics": metrics,
+                        },
+                    })
+
                 st["open_kind"] = signal_type
                 emitted.append({
                     "schema_version": 2,
                     "action": "OPEN",
+                    "family": family,
+                    "previous_dedup_key": prev_dedup_key,
                     "dedup_key": f"{source}:{device_id}:{zone_id or 'none'}:b{binding_ver}:{family}:{signal_type}",
                     "tenant_id": tenant_id,
                     "farm_id": farm_id,
@@ -376,6 +418,7 @@ class CapabilitySignalDetectorV2:
                         "metrics": metrics,
                         "binding_version": binding_ver,
                         "crop_profile_version": rule_ver,
+                        "previous_signal_type": prev_open,
                     },
                 })
         return emitted
@@ -798,14 +841,19 @@ class StreamEngineV2:
         self,
         profile_lookup: Callable[[str, str | None, str], dict[str, Any] | None] | None = None,
         delay_sec: float = 5.0,
+        live_alert_max_age_sec: float = 300.0,
+        clock: Callable[[], float] | None = None,
     ):
         self.watermarks = PerStreamWatermark(delay_sec=delay_sec)
         self.signals = CapabilitySignalDetectorV2()
         self.windows = ScopedWindowManagerV2()
         self.profile_lookup = profile_lookup
+        self.live_alert_max_age_sec = float(live_alert_max_age_sec)
+        self._clock = clock
         # Bounded immutable-interval profile cache: {(tenant_id, zone_id): [(eff_from_ts, eff_to_ts, profile)]}
         self._closed_profile_intervals: dict[tuple[str, str], list[tuple[float, float, dict[str, Any]]]] = {}
         self.future_skew_rejected = 0
+        self.stale_alerts_suppressed = 0
 
     def invalidate_profile_cache(self, tenant_id: str | None = None, zone_id: str | None = None) -> None:
         if tenant_id is None:
@@ -852,8 +900,9 @@ class StreamEngineV2:
         if ev_ts is None:
             return [], []
 
+        proc_ts = now_ts if now_ts is not None else (self._clock() if self._clock is not None else time.time())
         stream_key = (tenant_id, event.get("source", "live"), device_id)
-        is_on_time, wm, is_future_skew = self.watermarks.observe(stream_key, ev_ts, now_ts=now_ts)
+        is_on_time, wm, is_future_skew = self.watermarks.observe(stream_key, ev_ts, now_ts=proc_ts)
         if is_future_skew:
             # PR11: Do not admit future-clock-skewed samples into normal statistical windows or alerts
             self.future_skew_rejected += 1
@@ -862,9 +911,21 @@ class StreamEngineV2:
         profile = self._resolve_profile(tenant_id, event.get("zone_id"), event["event_time"])
         profile_ver = profile.get("version") if profile else None
 
+        # PR23 (R12): Separate historical stats/storage eligibility from live alert freshness!
+        # Stale backfill (aged beyond max(live_alert_max_age_sec, 10 * sample_interval_sec) relative
+        # to received_at OR processing time) NEVER opens, closes, or increments live alerts.
+        received_ts = _iso_to_epoch(event.get("received_at"))
+        ingest_lag = max(0.0, received_ts - ev_ts) if received_ts is not None else 0.0
+        processing_age = max(0.0, proc_ts - ev_ts)
+        sample_interval = max(1.0, float(event.get("sample_interval_sec") or 1.0))
+        max_live_age = max(self.live_alert_max_age_sec, sample_interval * 10.0)
+        is_fresh_for_live_alert = (ingest_lag <= max_live_age) and (processing_age <= max_live_age)
+
         alerts: list[dict[str, Any]] = []
-        if is_on_time:
+        if is_on_time and is_fresh_for_live_alert:
             alerts = self.signals.observe(event, crop_profile=profile)
+        elif not is_fresh_for_live_alert:
+            self.stale_alerts_suppressed += 1
 
         windows = self.windows.observe(event, watermark=wm, crop_profile_version=profile_ver)
         return alerts, windows

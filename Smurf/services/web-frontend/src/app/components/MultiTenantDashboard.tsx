@@ -31,8 +31,11 @@ interface LatestDeviceV2 {
   zoneName: string | null;
   protocol: string;
   sampleIntervalSec: number;
+  staleThresholdSec?: number;
+  isStale?: boolean;
   connectivity: "WAITING_FIRST_SAMPLE" | "ONLINE" | "LAGGING" | "OFFLINE" | "PAUSED";
   eventTime: string | null;
+  receivedAt?: string | null;
   ageSec: number | null;
   seq: number | null;
   metrics: Record<string, number>;
@@ -48,13 +51,25 @@ interface LatestDeviceV2 {
 
 interface AlertV2 {
   alert_id: string;
+  dedup_key?: string;
   signal_type: string;
   severity: string;
   status: string;
   title: string;
   message_vi: string;
+  started_at?: string;
   last_seen_at: string;
+  resolved_at?: string | null;
+  ack_by?: number | null;
+  ack_at?: string | null;
+  evidence_json?: Record<string, any> | null;
 }
+
+const CLOSE_REASON_LABELS: Record<string, string> = {
+  RECOVERED: "Đã hồi phục",
+  LEVEL_CHANGED: "Chuyển mức cảnh báo",
+  BINDING_CHANGED: "Đổi khu / liên kết",
+};
 
 const METRIC_LABELS: Record<string, [string, string]> = {
   soil_moisture_pct: ["Độ ẩm đất", "%"],
@@ -95,6 +110,20 @@ export default function MultiTenantDashboard({
   const pendingUpdatesRef = useRef<Map<string, any>>(new Map());
   const pendingHistoryRef = useRef<{ deviceId: string; selectionToken: number; point: any }[]>([]);
   const prevConnectedRef = useRef<boolean>(false);
+  const alertRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [ackingId, setAckingId] = useState<string | null>(null);
+
+  const refreshAlerts = useCallback(() => {
+    void readApiV2<{ data: AlertV2[] }>("/alerts?source=live&limit=30")
+      .then(r => setAlerts(r.data || []))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (alertRefreshTimerRef.current) clearTimeout(alertRefreshTimerRef.current);
+    };
+  }, []);
 
   const selectDevice = useCallback((nextId: string) => {
     if (nextId === selectedIdRef.current) return;
@@ -179,9 +208,12 @@ export default function MultiTenantDashboard({
         return;
       }
       if (ev.type === "ALERT_V2") {
-        void readApiV2<{ data: AlertV2[] }>("/alerts?source=live&limit=20")
-          .then(r => setAlerts(r.data || []))
-          .catch(() => {});
+        refreshAlerts();
+        if (alertRefreshTimerRef.current) clearTimeout(alertRefreshTimerRef.current);
+        // Follow-up sync after saver_v2 finishes PG transaction (prevents WS-ahead-of-PG race)
+        alertRefreshTimerRef.current = setTimeout(() => {
+          refreshAlerts();
+        }, 350);
         return;
       }
       if (ev.type === "TELEMETRY_V2" && ev.data?.device_id) {
@@ -228,11 +260,18 @@ export default function MultiTenantDashboard({
           const incoming = batch?.get(dev.deviceId);
           if (incoming) {
             if (!dev.eventTime || Date.parse(incoming.event_time) >= Date.parse(dev.eventTime)) {
+              const evMs = Date.parse(incoming.event_time);
+              const ageSec = Number.isFinite(evMs) ? Math.max(0, Math.floor((nowMs - evMs) / 1000)) : 0;
+              const intervalSec = Math.max(1, Number(dev.sampleIntervalSec || 1));
+              const staleThreshold = Math.max(300, intervalSec * 10);
               return {
                 ...dev,
-                connectivity: "ONLINE",
+                connectivity: ageSec <= Math.max(5, intervalSec * 3) ? "ONLINE" : ageSec <= Math.max(15, intervalSec * 10) ? "LAGGING" : "OFFLINE",
                 eventTime: incoming.event_time,
-                ageSec: 0,
+                receivedAt: incoming.received_at || dev.receivedAt || null,
+                ageSec,
+                staleThresholdSec: staleThreshold,
+                isStale: ageSec > staleThreshold,
                 seq: incoming.seq,
                 metrics: incoming.metrics || dev.metrics,
               };
@@ -249,10 +288,12 @@ export default function MultiTenantDashboard({
               const intervalSec = Math.max(1, Number(dev.sampleIntervalSec || 1));
               const laggingAfter = Math.max(5, intervalSec * 3);
               const offlineAfter = Math.max(15, intervalSec * 10);
+              const staleThreshold = Math.max(300, intervalSec * 10);
+              const isStale = ageSec > staleThreshold;
               const nextConn: LatestDeviceV2["connectivity"] =
                 ageSec <= laggingAfter ? "ONLINE" : ageSec <= offlineAfter ? "LAGGING" : "OFFLINE";
-              if (nextConn !== dev.connectivity || ageSec !== dev.ageSec) {
-                return { ...dev, connectivity: nextConn, ageSec };
+              if (nextConn !== dev.connectivity || ageSec !== dev.ageSec || isStale !== dev.isStale) {
+                return { ...dev, connectivity: nextConn, ageSec, staleThresholdSec: staleThreshold, isStale };
               }
             }
           }
@@ -313,7 +354,21 @@ export default function MultiTenantDashboard({
     }
   }
 
+  async function handleAckAlert(alertId: string) {
+    setAckingId(alertId);
+    try {
+      await readApiV2(`/alerts/${encodeURIComponent(alertId)}/ack`, { method: "PATCH" });
+      refreshAlerts();
+    } catch {
+      // Ignore transient ack errors
+    } finally {
+      setAckingId(null);
+    }
+  }
+
   const onlineCount = devices.filter(d => d.connectivity === "ONLINE").length;
+  const openAlerts = useMemo(() => alerts.filter(a => a.status === "OPEN" || a.status === "ACKED"), [alerts]);
+  const closedAlerts = useMemo(() => alerts.filter(a => a.status === "CLOSED"), [alerts]);
 
   return (
     <div className="min-h-screen bg-[#F6F8F7]">
@@ -330,7 +385,7 @@ export default function MultiTenantDashboard({
               <span className="text-slate-600">
                 Thiết bị thật: <strong className="font-mono">{devices.length}</strong> · Trực tuyến:{" "}
                 <strong className="font-mono text-emerald-700">{onlineCount}</strong> · Cảnh báo mở:{" "}
-                <strong className="font-mono text-amber-700">{alerts.filter(a => a.status === "OPEN").length}</strong>
+                <strong data-testid="open-alert-count" className="font-mono text-amber-700">{openAlerts.length}</strong>
               </span>
             </div>
             <Link
@@ -387,31 +442,48 @@ export default function MultiTenantDashboard({
                             {dev.farmName} · {dev.zoneName || "Chưa gán khu"}
                           </p>
                         </div>
-                        <span
-                          data-testid={`device-badge-${dev.deviceId}`}
-                          className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
-                            dev.connectivity === "ONLINE"
-                              ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                        <div className="flex flex-wrap items-center gap-1 justify-end">
+                          {dev.isStale && (
+                            <span
+                              data-testid={`device-stale-${dev.deviceId}`}
+                              className="rounded-full border border-slate-300 bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700"
+                            >
+                              Dữ liệu cũ
+                            </span>
+                          )}
+                          <span
+                            data-testid={`device-badge-${dev.deviceId}`}
+                            className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                              dev.connectivity === "ONLINE"
+                                ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                                : dev.connectivity === "LAGGING"
+                                  ? "bg-orange-50 border-orange-200 text-orange-800"
+                                  : dev.connectivity === "OFFLINE"
+                                    ? "bg-rose-50 border-rose-200 text-rose-800"
+                                    : dev.connectivity === "PAUSED"
+                                      ? "bg-slate-100 border-slate-200 text-slate-600"
+                                      : "bg-amber-50 border-amber-200 text-amber-800"
+                            }`}
+                          >
+                            {dev.connectivity === "ONLINE"
+                              ? "Trực tuyến"
                               : dev.connectivity === "LAGGING"
-                                ? "bg-orange-50 border-orange-200 text-orange-800"
+                                ? "Chậm"
                                 : dev.connectivity === "OFFLINE"
-                                  ? "bg-rose-50 border-rose-200 text-rose-800"
+                                  ? "Mất kết nối"
                                   : dev.connectivity === "PAUSED"
-                                    ? "bg-slate-100 border-slate-200 text-slate-600"
-                                    : "bg-amber-50 border-amber-200 text-amber-800"
-                          }`}
-                        >
-                          {dev.connectivity === "ONLINE"
-                            ? "Trực tuyến"
-                            : dev.connectivity === "LAGGING"
-                              ? "Chậm"
-                              : dev.connectivity === "OFFLINE"
-                                ? "Mất kết nối"
-                                : dev.connectivity === "PAUSED"
-                                  ? "Tạm dừng"
-                                  : "Chờ mẫu đầu"}
-                        </span>
+                                    ? "Tạm dừng"
+                                    : "Chờ mẫu đầu"}
+                          </span>
+                        </div>
                       </div>
+
+                      {dev.eventTime && (
+                        <p data-testid={`device-time-${dev.deviceId}`} className="text-[10px] text-slate-500 font-mono">
+                          Đo lúc: {displayTime(dev.eventTime)}
+                          {dev.isStale && dev.ageSec != null ? ` · cách đây ${Math.max(1, Math.round(dev.ageSec / 60))} phút` : ""}
+                        </p>
+                      )}
 
                       <div className="flex flex-wrap gap-3">
                         {Object.entries(dev.metrics || {}).map(([k, v]) => {
@@ -461,27 +533,102 @@ export default function MultiTenantDashboard({
                   </div>
                 )}
 
-                {/* Alerts */}
-                <section className="clean-card p-5 space-y-3">
-                  <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                    <AlertTriangle size={16} className="text-amber-600" />
-                    Cảnh báo quy tắc trong không gian của bạn ({alerts.length})
-                  </h2>
-                  {!alerts.length ? (
-                    <p className="text-xs text-slate-500 flex items-center gap-1.5">
-                      <CheckCircle2 size={14} className="text-emerald-600" /> Chưa có cảnh báo nào đang kích hoạt.
+                {/* Alerts: active OPEN vs CLOSED history + independent read ACK */}
+                <section className="clean-card p-5 space-y-3" data-testid="alerts-panel">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                      <AlertTriangle size={16} className="text-amber-600" />
+                      Cảnh báo trong không gian của bạn
+                    </h2>
+                    <div className="flex items-center gap-2 text-[11px]">
+                      <span className="rounded-full bg-amber-50 border border-amber-200 px-2 py-0.5 font-semibold text-amber-800">
+                        Đang diễn ra: {openAlerts.length}
+                      </span>
+                      <span className="rounded-full bg-slate-100 border border-slate-200 px-2 py-0.5 font-semibold text-slate-600">
+                        Lịch sử đã kết thúc: {closedAlerts.length}
+                      </span>
+                    </div>
+                  </div>
+                  {!openAlerts.length ? (
+                    <p className="text-xs text-slate-500 flex items-center gap-1.5" data-testid="no-open-alerts">
+                      <CheckCircle2 size={14} className="text-emerald-600" /> Hiện có 0 cảnh báo đang diễn ra.
                     </p>
                   ) : (
-                    <div className="space-y-2">
-                      {alerts.slice(0, 6).map(a => (
-                        <div key={a.alert_id} className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-xs">
-                          <div className="flex items-center justify-between gap-2">
-                            <strong className="text-amber-950">{a.title}</strong>
-                            <span className="font-mono text-[10px] text-amber-800">{a.status} · {displayTime(a.last_seen_at)}</span>
+                    <div className="space-y-2" data-testid="open-alerts-list">
+                      {openAlerts.slice(0, 6).map(a => (
+                        <div
+                          key={a.alert_id}
+                          data-testid={`alert-open-${a.signal_type}`}
+                          className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-xs space-y-1.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5">
+                              <strong className="text-amber-950">{a.title}</strong>
+                              <span className="rounded-full bg-amber-200/80 px-2 py-0.5 text-[10px] font-bold text-amber-950">
+                                Đang diễn ra
+                              </span>
+                              {a.ack_at && (
+                                <span
+                                  data-testid={`alert-acked-${a.alert_id}`}
+                                  className="rounded-full bg-emerald-100 border border-emerald-300 px-2 py-0.5 text-[10px] font-semibold text-emerald-800"
+                                >
+                                  Đã xác nhận đọc · {displayTime(a.ack_at)}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono text-[10px] text-amber-800">
+                                {a.signal_type} · {displayTime(a.last_seen_at)}
+                              </span>
+                              {!a.ack_at && (
+                                <button
+                                  type="button"
+                                  disabled={ackingId === a.alert_id}
+                                  onClick={() => void handleAckAlert(a.alert_id)}
+                                  className="rounded-lg border border-amber-400 bg-white px-2 py-0.5 text-[10px] font-semibold text-amber-900 hover:bg-amber-100"
+                                >
+                                  {ackingId === a.alert_id ? "Đang lưu..." : "Xác nhận đã đọc"}
+                                </button>
+                              )}
+                            </div>
                           </div>
-                          <p className="text-amber-900 mt-1">{a.message_vi}</p>
+                          <p className="text-amber-900">{a.message_vi}</p>
                         </div>
                       ))}
+                    </div>
+                  )}
+
+                  {closedAlerts.length > 0 && (
+                    <div className="pt-2 border-t border-slate-100 space-y-1.5" data-testid="closed-alerts-list">
+                      <p className="text-[11px] font-semibold text-slate-600">Lịch sử cảnh báo đã kết thúc gần đây</p>
+                      {closedAlerts.slice(0, 6).map(a => {
+                        const reasonCode = String(a.evidence_json?.close_reason || "");
+                        const reasonText = CLOSE_REASON_LABELS[reasonCode] || "Đã kết thúc";
+                        return (
+                          <div
+                            key={a.alert_id}
+                            data-testid={`alert-closed-${a.signal_type}`}
+                            className="rounded-xl border border-slate-200 bg-slate-50/80 p-2.5 text-xs text-slate-700"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-semibold text-slate-800">{a.title}</span>
+                                <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                                  {reasonText}
+                                </span>
+                                {a.ack_at && (
+                                  <span className="rounded-full bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10px] text-emerald-700">
+                                    Đã đọc
+                                  </span>
+                                )}
+                              </div>
+                              <span className="font-mono text-[10px] text-slate-500">
+                                {a.signal_type} · Kết thúc {displayTime(a.resolved_at || a.last_seen_at)}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </section>

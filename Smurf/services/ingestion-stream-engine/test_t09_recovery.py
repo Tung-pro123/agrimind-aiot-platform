@@ -105,14 +105,16 @@ class T09CrashRecoveryTests(unittest.TestCase):
     def setUp(self):
         self.base = datetime(2026, 12, 23, 8, 0, 0, tzinfo=timezone.utc)
         self.events = _make_events(self.base)
-        self.now_ts = (self.base + timedelta(hours=2)).timestamp()
+
+    def _event_clock(self, ev: dict) -> float:
+        return datetime.fromisoformat(ev["event_time"].replace("Z", "+00:00")).timestamp()
 
     def test_restart_after_sample_30_and_2nd_storm_matches_continuous_run_exactly(self):
-        # 1. Continuous reference run
+        # 1. Continuous reference run (explicit simulated processing clock aligned with event_time — R12!)
         ref = StreamEngineV2(delay_sec=5.0)
         ref_alerts, ref_wins = [], []
         for ev in self.events:
-            a, w = ref.process_event(ev, now_ts=self.now_ts)
+            a, w = ref.process_event(ev, now_ts=self._event_clock(ev))
             ref_alerts.extend(a)
             ref_wins.extend(w)
 
@@ -124,7 +126,7 @@ class T09CrashRecoveryTests(unittest.TestCase):
         eng1 = StreamEngineV2(delay_sec=5.0)
         rec_alerts, rec_wins = [], []
         for ev in self.events[:31]:
-            a, w = eng1.process_event(ev, now_ts=self.now_ts)
+            a, w = eng1.process_event(ev, now_ts=self._event_clock(ev))
             rec_alerts.extend(a)
             rec_wins.extend(w)
 
@@ -136,14 +138,15 @@ class T09CrashRecoveryTests(unittest.TestCase):
         eng2.load_checkpoint(json.loads(ckpt_json))
 
         # Malformed / non-v2 messages must NOT crash or block valid stream
+        crash_ts = self._event_clock(self.events[30])
         for bad in (None, "not-a-dict", {"schema_version": 1, "foo": "bar"}, {"schema_version": 2, "tenant_id": "t"}):
-            a_bad, w_bad = eng2.process_event(bad, now_ts=self.now_ts)  # type: ignore[arg-type]
+            a_bad, w_bad = eng2.process_event(bad, now_ts=crash_ts)  # type: ignore[arg-type]
             self.assertEqual(a_bad, [])
             self.assertEqual(w_bad, [])
 
         # Re-deliver uncommitted tail (s=28, 29, 30) BEFORE continuing to s=31..69
         for ev in self.events[28:]:
-            a, w = eng2.process_event(ev, now_ts=self.now_ts)
+            a, w = eng2.process_event(ev, now_ts=self._event_clock(ev))
             rec_alerts.extend(a)
             rec_wins.extend(w)
 

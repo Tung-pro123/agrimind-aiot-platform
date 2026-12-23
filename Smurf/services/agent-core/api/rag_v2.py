@@ -122,9 +122,25 @@ def _build_device_evidence(farm_snapshot: dict[str, Any]) -> tuple[list[str], li
             else:
                 verdict = f" → TRONG KHOẢNG ngưỡng {d['crop_name']} ({lo}–{hi}%)"
         metric_str = ", ".join(f"{k}={v}" for k, v in metrics.items()) if metrics else "Chưa có số đo"
+        age_sec = d.get("age_sec")
+        is_stale = bool(d.get("is_stale"))
+        if age_sec is None and isinstance(ev_time, str) and ev_time and ev_time != "chưa có mẫu":
+            try:
+                from datetime import datetime, timezone
+                ev_dt = datetime.fromisoformat(ev_time.replace("Z", "+00:00"))
+                age_sec = max(0, int((datetime.now(timezone.utc) - ev_dt).total_seconds()))
+                interval = max(1, int(d.get("sample_interval_sec") or 1))
+                is_stale = age_sec > max(300, interval * 10)
+            except ValueError:
+                pass
+        stale_note = (
+            f" | [DỮ LIỆU CŨ · cách đây {max(1, round((age_sec or 0) / 60))} phút, không kích hoạt cảnh báo tức thời]"
+            if is_stale
+            else ""
+        )
         lines.append(
             f"• Thiết bị \"{display}\" ({zone_name}{(' · ' + farm_name) if farm_name else ''}): "
-            f"{metric_str} | Đo lúc: {ev_time}{verdict}"
+            f"{metric_str} | Đo lúc: {ev_time}{verdict}{stale_note}"
         )
         evidence_devices.append({
             "device_id": d.get("device_id"),
@@ -132,6 +148,8 @@ def _build_device_evidence(farm_snapshot: dict[str, Any]) -> tuple[list[str], li
             "zone_name": zone_name,
             "farm_name": farm_name,
             "event_time": ev_time,
+            "age_sec": age_sec,
+            "is_stale": is_stale,
             "metrics": metrics,
             "crop_name": d.get("crop_name"),
             "soil_range": [d.get("soil_min"), d.get("soil_max")] if d.get("soil_min") is not None else None,
@@ -219,7 +237,11 @@ def build_rag_v2_router(
                 deterministic_parts.append("Không gian của bạn chưa có thiết bị cảm biến nào có dữ liệu trực tiếp.")
 
             if open_alerts:
-                alert_lines = [f"• [{a.get('severity')}] {a.get('title')}: {a.get('message_vi')}" for a in open_alerts[:5]]
+                alert_lines = [
+                    f"• [{a.get('severity')} · {'đã xác nhận đọc' if a.get('ack_at') else 'chưa xác nhận'}] "
+                    f"{a.get('title')}: {a.get('message_vi')}"
+                    for a in open_alerts[:5]
+                ]
                 deterministic_parts.append("Cảnh báo đang mở:\n" + "\n".join(alert_lines))
 
             if verified_chunks:

@@ -249,23 +249,59 @@ def persist_derived_message(conn, group_id: str, topic: str, partition: int, off
         elif topic == topic_alerts:
             action = str(payload.get("action", "OPEN")).upper()
             dedup_key = payload["dedup_key"]
+            ev_time = payload.get("event_time") or payload.get("last_seen_at")
             if action == "CLOSE":
+                # PR23 (R11): Close both OPEN and legacy ACKED alerts while preserving ack_by/ack_at
+                # and merging close_reason/close_evidence into evidence_json so transition history stays intact!
+                close_patch = {
+                    "close_reason": payload.get("close_reason")
+                    or (payload.get("evidence") or {}).get("close_reason")
+                    or "CLOSED",
+                    "closed_event_time": ev_time,
+                    "close_evidence": payload.get("evidence", {}),
+                }
+                if payload.get("replaced_by_signal_type"):
+                    close_patch["replaced_by"] = payload["replaced_by_signal_type"]
                 cur.execute(
                     """
                     UPDATE alerts
                     SET status = 'CLOSED', resolved_at = %s::timestamptz, last_seen_at = %s::timestamptz,
-                        evidence_json = %s::jsonb
-                    WHERE tenant_id = %s AND dedup_key = %s AND status = 'OPEN'
+                        evidence_json = COALESCE(evidence_json, '{}'::jsonb) || %s::jsonb
+                    WHERE tenant_id = %s AND dedup_key = %s AND status IN ('OPEN', 'ACKED')
                     """,
                     (
-                        payload.get("event_time") or payload.get("last_seen_at"),
-                        payload.get("event_time") or payload.get("last_seen_at"),
-                        json.dumps(payload.get("evidence", {})),
+                        ev_time,
+                        ev_time,
+                        json.dumps(close_patch),
                         tenant_id,
                         dedup_key,
                     ),
                 )
             else:
+                # PR23 (R11) Defense-in-depth: close any sibling active alert in the SAME
+                # (source:device:zone:binding:family) scope before opening the new level so a crash
+                # between CLOSE and OPEN can never leave two contradictory alerts OPEN!
+                family_prefix = dedup_key.rsplit(":", 1)[0] + ":%" if ":" in dedup_key else None
+                if family_prefix:
+                    cur.execute(
+                        """
+                        UPDATE alerts
+                        SET status = 'CLOSED', resolved_at = %s::timestamptz, last_seen_at = %s::timestamptz,
+                            evidence_json = COALESCE(evidence_json, '{}'::jsonb) || %s::jsonb
+                        WHERE tenant_id = %s
+                          AND dedup_key LIKE %s
+                          AND dedup_key <> %s
+                          AND status IN ('OPEN', 'ACKED')
+                        """,
+                        (
+                            ev_time,
+                            ev_time,
+                            json.dumps({"close_reason": "LEVEL_CHANGED", "replaced_by": payload["signal_type"]}),
+                            tenant_id,
+                            family_prefix,
+                            dedup_key,
+                        ),
+                    )
                 cur.execute(
                     """
                     INSERT INTO alerts (
@@ -292,8 +328,8 @@ def persist_derived_message(conn, group_id: str, topic: str, partition: int, off
                         payload.get("message_vi", ""),
                         json.dumps(payload.get("evidence", {})),
                         int(payload.get("sample_count", 1)),
-                        payload.get("started_at") or payload.get("event_time"),
-                        payload.get("last_seen_at") or payload.get("event_time"),
+                        payload.get("started_at") or ev_time,
+                        payload.get("last_seen_at") or ev_time,
                     ),
                 )
 
