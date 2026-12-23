@@ -30,3 +30,7 @@ __pycache__/
 .venv/
 *.sqlite
 redpanda-data/
+docs/engineering/mosquitto-v2/certs/*.key
+docs/engineering/mosquitto-v2/certs/*.crt
+docs/engineering/mosquitto-v2/certs/*.srl
+docs/engineering/mosquitto-v2/certs/*.csr

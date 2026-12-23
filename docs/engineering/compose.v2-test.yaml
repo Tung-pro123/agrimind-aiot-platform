@@ -1,0 +1,275 @@
+name: agrimind_v2_test
+
+# Isolated Multi-Tenant 1 Hz Test Stack (PR00–PR10)
+# - Zero container_name collisions with smurf_platform demo
+# - Separate volumes, PostgreSQL 16 (RLS), Redpanda v2 topics, Mosquitto TLS, ports 13000/18000/18100/15432/18883
+# - Never touches Smurf/services/database-saver/data/smurf_database.sqlite
+
+services:
+  postgres-v2:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: agrimind_v2
+      POSTGRES_USER: agrimind_migrator
+      POSTGRES_PASSWORD: ${V2_PG_MIGRATOR_PASS:-agrimind_v2_migrator_dev}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - v2-pg-data:/var/lib/postgresql/data
+      - ../../Smurf/db/migrations:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "127.0.0.1:15432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agrimind_migrator -d agrimind_v2"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+    networks:
+      - v2-net
+
+  redpanda-v2:
+    image: docker.redpanda.com/redpandadata/redpanda:v23.3.11
+    command:
+      - redpanda start
+      - --smp 1
+      - --memory 512M
+      - --reserve-memory 0M
+      - --overprovisioned
+      - --node-id 0
+      - --kafka-addr PLAINTEXT://0.0.0.0:29092,OUTSIDE://0.0.0.0:9092
+      - --advertise-kafka-addr PLAINTEXT://redpanda-v2:29092,OUTSIDE://127.0.0.1:19092
+    ports:
+      - "127.0.0.1:19092:9092"
+    networks:
+      - v2-net
+
+  mosquitto-v2:
+    image: eclipse-mosquitto:2.0
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        mkdir -p /mosquitto/auth
+        touch /mosquitto/auth/passwd /mosquitto/auth/aclfile
+        if ! grep -q '^agrimind_bridge:' /mosquitto/auth/passwd 2>/dev/null; then
+          mosquitto_passwd -b /mosquitto/auth/passwd agrimind_bridge "${V2_MQTT_BRIDGE_PASS:-agrimind_v2_bridge_dev}"
+        fi
+        if ! grep -q '^user agrimind_bridge' /mosquitto/auth/aclfile 2>/dev/null; then
+          printf "user agrimind_bridge\ntopic read agrimind/v2/devices/+/telemetry\ntopic write agrimind/v2/devices/+/ack\n" >> /mosquitto/auth/aclfile
+        fi
+        chown -R mosquitto:mosquitto /mosquitto/auth
+        chmod 0755 /mosquitto/auth
+        chmod 0644 /mosquitto/auth/passwd /mosquitto/auth/aclfile
+        mosquitto -c /mosquitto/config/mosquitto.conf &
+        MPID=$$!
+        LAST=""
+        while kill -0 $$MPID 2>/dev/null; do
+          CUR=$$(cat /mosquitto/auth/.reload_seq 2>/dev/null || true)
+          if [ -n "$$CUR" ] && [ "$$CUR" != "$$LAST" ]; then
+            LAST="$$CUR"
+            chmod 0644 /mosquitto/auth/passwd /mosquitto/auth/aclfile 2>/dev/null || true
+            kill -HUP $$MPID 2>/dev/null || true
+          fi
+          sleep 1
+        done
+        wait $$MPID
+    volumes:
+      - v2-mosquitto-auth:/mosquitto/auth
+      - ./mosquitto-v2/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./mosquitto-v2/certs:/mosquitto/certs:ro
+    ports:
+      - "127.0.0.1:18883:8883"
+    networks:
+      - v2-net
+
+  web-backend-v2:
+    build:
+      context: ../../Smurf/services/web-backend
+    environment:
+      - PORT=8000
+      - MULTI_TENANT_MODE=true
+      - DEMO_CONTROLS=0
+      - WEB_ORIGINS=http://localhost:13000,http://127.0.0.1:13000
+      - PG_HOST=postgres-v2
+      - PG_PORT=5432
+      - PG_DATABASE=agrimind_v2
+      - PG_APP_USER=agrimind_app
+      - PG_APP_PASSWORD=${V2_PG_APP_PASS:-agrimind_v2_app_dev}
+      - PG_WORKER_USER=agrimind_worker
+      - PG_WORKER_PASSWORD=${V2_PG_WORKER_PASS:-agrimind_v2_worker_dev}
+      - PG_MIGRATOR_USER=agrimind_migrator
+      - PG_MIGRATOR_PASSWORD=${V2_PG_MIGRATOR_PASS:-agrimind_v2_migrator_dev}
+      - KAFKA_BOOTSTRAP_SERVERS=redpanda-v2:29092
+      - KAFKA_WEB_GROUP_ID=agrimind-v2-backend-group
+      - TOPIC_RAW_V2=telemetry.raw.v2
+      - TOPIC_ZONE_V2=telemetry.zone.v2
+      - TOPIC_WINDOWS_V2=telemetry.windows.v2
+      - TOPIC_ALERTS_V2=alerts.v2
+      - TOPIC_AI_JOBS_V2=ai.jobs.v2
+      - TOPIC_AI_RESULTS_V2=ai.results.v2
+      - INTERNAL_SERVICE_TOKEN=${V2_INTERNAL_TOKEN:-agrimind_v2_internal_test_token}
+      - MQTT_V2_ENABLED=true
+      - MQTT_V2_AUTH_DIR=/mosquitto-auth
+      - MQTT_PUBLIC_BROKER=127.0.0.1
+      - MQTT_PUBLIC_PORT=18883
+      - MQTT_PUBLIC_TLS=true
+      - PUBLIC_INGEST_BASE_URL=http://127.0.0.1:18000
+      - AGENT_CORE_URL=http://agent-core-v2:8100
+      - ACCOUNT_DIR=/accounts
+      - CROP_DIR=/profiles
+      - FORUM_DIR=/forum
+      - IOT_DIR=/iot
+      - DB_FILE=/data/v2_legacy_unused.sqlite
+    volumes:
+      - v2-accounts:/accounts
+      - v2-profiles:/profiles
+      - v2-forum:/forum
+      - v2-iot:/iot
+      - v2-legacy-data:/data
+      - v2-mosquitto-auth:/mosquitto-auth
+    ports:
+      - "127.0.0.1:18000:8000"
+    depends_on:
+      postgres-v2:
+        condition: service_healthy
+      redpanda-v2:
+        condition: service_started
+      mosquitto-v2:
+        condition: service_started
+    restart: on-failure
+    networks:
+      - v2-net
+
+  stream-engine-v2:
+    build:
+      context: ../../Smurf/services/ingestion-stream-engine
+    environment:
+      - MULTI_TENANT_MODE=true
+      - KAFKA_BOOTSTRAP_SERVERS=redpanda-v2:29092
+      - TOPIC_RAW_V2=telemetry.raw.v2
+      - TOPIC_ZONE_V2=telemetry.zone.v2
+      - TOPIC_WINDOWS_V2=telemetry.windows.v2
+      - TOPIC_ALERTS_V2=alerts.v2
+      - PG_HOST=postgres-v2
+      - PG_PORT=5432
+      - PG_DATABASE=agrimind_v2
+      - PG_WORKER_USER=agrimind_worker
+      - PG_WORKER_PASSWORD=${V2_PG_WORKER_PASS:-agrimind_v2_worker_dev}
+      - MQTT_BROKER_HOST=mosquitto-v2
+      - MQTT_BROKER_PORT=8883
+      - MQTT_TRANSPORT=tcp
+      - MQTT_USE_TLS=true
+      - MQTT_CA_CERT=/mosquitto-certs/ca.crt
+      - MQTT_USERNAME=agrimind_bridge
+      - MQTT_PASSWORD=${V2_MQTT_BRIDGE_PASS:-agrimind_v2_bridge_dev}
+      - MQTT_V2_TOPIC_FILTER=agrimind/v2/devices/+/telemetry
+      - INTERNAL_INGEST_URL=http://web-backend-v2:8000/api/v2/internal/mqtt-ingest
+      - INTERNAL_SERVICE_TOKEN=${V2_INTERNAL_TOKEN:-agrimind_v2_internal_test_token}
+      - WATERMARK_DELAY_SECONDS=5.0
+      - SLIDING_WINDOW_SIZE_SEC=600
+      - SLIDING_WINDOW_SLIDE_SEC=60
+    volumes:
+      - ./mosquitto-v2/certs:/mosquitto-certs:ro
+    depends_on:
+      postgres-v2:
+        condition: service_healthy
+      redpanda-v2:
+        condition: service_started
+      mosquitto-v2:
+        condition: service_started
+      web-backend-v2:
+        condition: service_started
+    restart: on-failure
+    networks:
+      - v2-net
+
+  database-saver-v2:
+    build:
+      context: ../../Smurf/services/database-saver
+    environment:
+      - MULTI_TENANT_MODE=true
+      - KAFKA_BOOTSTRAP_SERVERS=redpanda-v2:29092
+      - KAFKA_DB_GROUP_ID=agrimind-v2-derived-saver
+      - TOPIC_WINDOWS_V2=telemetry.windows.v2
+      - TOPIC_ALERTS_V2=alerts.v2
+      - TOPIC_AI_RESULTS_V2=ai.results.v2
+      - PG_HOST=postgres-v2
+      - PG_PORT=5432
+      - PG_DATABASE=agrimind_v2
+      - PG_WORKER_USER=agrimind_worker
+      - PG_WORKER_PASSWORD=${V2_PG_WORKER_PASS:-agrimind_v2_worker_dev}
+    depends_on:
+      postgres-v2:
+        condition: service_healthy
+      redpanda-v2:
+        condition: service_started
+    restart: on-failure
+    networks:
+      - v2-net
+
+  agent-core-v2:
+    build:
+      context: ../../Smurf/services/agent-core
+    environment:
+      - MULTI_TENANT_MODE=true
+      - KAFKA_BOOTSTRAP_SERVERS=redpanda-v2:29092
+      - TOPIC_RAW_V2=telemetry.raw.v2
+      - TOPIC_WINDOWS_V2=telemetry.windows.v2
+      - TOPIC_ALERTS_V2=alerts.v2
+      - TOPIC_AI_JOBS_V2=ai.jobs.v2
+      - TOPIC_AI_RESULTS_V2=ai.results.v2
+      - PG_HOST=postgres-v2
+      - PG_PORT=5432
+      - PG_DATABASE=agrimind_v2
+      - PG_WORKER_USER=agrimind_worker
+      - PG_WORKER_PASSWORD=${V2_PG_WORKER_PASS:-agrimind_v2_worker_dev}
+      - INTERNAL_SERVICE_TOKEN=${V2_INTERNAL_TOKEN:-agrimind_v2_internal_test_token}
+      - LLM_PROFILE=${V2_LLM_PROFILE:-disabled}
+      - AGENT_CORE_PORT=8100
+      - RAG_DATA_DIR=/app/rag_data
+      - RAG_EMBED_MODE=tfidf
+    volumes:
+      - v2-rag:/app/rag_data
+    ports:
+      - "127.0.0.1:18100:8100"
+    depends_on:
+      postgres-v2:
+        condition: service_healthy
+      redpanda-v2:
+        condition: service_started
+    restart: on-failure
+    networks:
+      - v2-net
+
+  web-frontend-v2:
+    build:
+      context: ../../Smurf/services/web-frontend
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:18000
+        NEXT_PUBLIC_WS_URL: ws://localhost:18000/ws
+        NEXT_PUBLIC_MULTI_TENANT_MODE: "true"
+    environment:
+      - INTERNAL_API_URL=http://web-backend-v2:8000
+      - NEXT_PUBLIC_API_URL=http://localhost:18000
+      - NEXT_PUBLIC_WS_URL=ws://localhost:18000/ws
+      - NEXT_PUBLIC_MULTI_TENANT_MODE=true
+      - DEMO_CONTROLS=0
+    ports:
+      - "127.0.0.1:13000:3000"
+    depends_on:
+      - web-backend-v2
+    restart: on-failure
+    networks:
+      - v2-net
+
+volumes:
+  v2-pg-data:
+  v2-accounts:
+  v2-profiles:
+  v2-forum:
+  v2-iot:
+  v2-legacy-data:
+  v2-rag:
+  v2-mosquitto-auth:
+
+networks:
+  v2-net:
+    driver: bridge
