@@ -321,7 +321,7 @@ async function main() {
         return res && res.correlationId === stage1.correlationId && res.mode === expectedMode
           ? { ...res, totalBrowserMs: Date.now() - tStart }
           : null;
-      }, 85000, 300, `Stage 2 ${expectedMode}`);
+      }, 118000, 300, `Stage 2 ${expectedMode}`);
 
       assert(stage1.correlationId === stage2.correlationId, 'Correlation ID mismatch between Stage 1 and Stage 2');
       assert(!stage2.answerText.includes(tenantB.secretTag), 'CROSS-TENANT LEAK: Tenant B secret appeared in Tenant A UI!');
@@ -468,14 +468,17 @@ async function main() {
     model: 'qwen2.5:7b (local Ollama via host.docker.internal:11434/v1)',
     unscopedLegacyAiContainersRunning: unscopedFound.length,
     timeoutBudgetsAligned: {
-      browserFastSnapshotMs: 9000,
-      nestFastOnlyMs: 8000,
-      defaultCodeAgentCoreRagLlmSec: 65,
-      defaultCodeNestAiAskRouteMs: 75000,
+      browserFastSnapshotMs: 10000,
+      nestFastOnlyMs: 6000,
+      defaultCodeAgentCoreRagLlmSec: 55,
+      defaultCodeNestAiAskRouteMs: 65000,
+      defaultBrowserLlmExplainMs: 75000,
       ollamaOverrideAgentCoreRagLlmSec: 90,
-      ollamaOverrideNestAiAskRouteMs: 95000,
-      browserLlmExplainMs: 80000,
+      ollamaOverrideNestAiAskRouteMs: 105000,
+      ollamaOverrideBrowserLlmExplainMs: 115000,
+      proxyMinRecommendedMs: 125000,
       globalAppTimeoutsChanged: false,
+      actualReturnedBudgetFromServer: resB.json?.timeout_budget_ms || null,
     },
     dashboardChromeE2E: browserResults,
     concurrentAndMidFlightRevocation: {
@@ -496,9 +499,10 @@ async function main() {
     },
   };
 
-  fs.mkdirSync('docs/testing/iot-v2/pr25', { recursive: true });
-  fs.writeFileSync('docs/testing/iot-v2/pr25/pr25_dashboard_ollama_evidence.json', JSON.stringify(summary, null, 2));
-  console.log('✓ [PR25 Real Ollama End-to-End from Chrome Dashboard] PASS:');
+  const outFile = process.env.PR25_OUT_FILE || 'docs/testing/iot-v2/pr25/pr25_dashboard_ollama_evidence.json';
+  fs.mkdirSync(path.dirname(outFile), { recursive: true });
+  fs.writeFileSync(outFile, JSON.stringify(summary, null, 2));
+  console.log(`✓ [PR25/PR30 Real Ollama End-to-End from Chrome Dashboard] PASS -> ${outFile}:`);
   console.log(JSON.stringify(summary, null, 2));
 }
 

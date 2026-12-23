@@ -113,6 +113,9 @@ services:
       - MQTT_PUBLIC_TLS=true
       - PUBLIC_INGEST_BASE_URL=http://127.0.0.1:18000
       - AGENT_CORE_URL=http://agent-core-v2:8100
+      - AI_FAST_TIMEOUT_MS=6000
+      - AI_AGENT_LLM_TIMEOUT_SEC=55
+      - AI_ASK_TIMEOUT_MS=65000
       - ACCOUNT_DIR=/accounts
       - CROP_DIR=/profiles
       - FORUM_DIR=/forum
@@ -223,6 +226,7 @@ services:
       - PG_WORKER_PASSWORD=${V2_PG_WORKER_PASS:-agrimind_v2_worker_dev}
       - INTERNAL_SERVICE_TOKEN=${V2_INTERNAL_TOKEN:-agrimind_v2_internal_test_token}
       - LLM_PROFILE=${V2_LLM_PROFILE:-disabled}
+      - RAG_LLM_TIMEOUT_SEC=55
       - AGENT_CORE_PORT=8100
       - RAG_DATA_DIR=/app/rag_data
       - RAG_EMBED_MODE=tfidf

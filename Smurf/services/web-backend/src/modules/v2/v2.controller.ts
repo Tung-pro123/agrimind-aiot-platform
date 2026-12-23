@@ -821,6 +821,7 @@ export class V2Controller {
   @Post('ai/ask')
   async askTenantAi(
     @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
     @Headers('x-correlation-id') headerCorrId: string | undefined,
     @Body() body: { question?: string; zoneId?: string; fastOnly?: boolean; correlationId?: string },
   ) {
@@ -877,12 +878,41 @@ export class V2Controller {
       return { devices: enrichedDevices, openAlerts: openAlerts.rows };
     });
 
-    // Forward to agent-core v2 scoped RAG endpoint with explicit tenant_id + correlation_id + server-verified snapshot.
-    // PR25: Per-route aligned timeout ONLY on /api/v2/ai/ask (fastOnly=8s, LLM explain=AI_ASK_TIMEOUT_MS default 75s),
-    // never stretching timeouts globally across ingest/CRUD/telemetry routes!
-    const routeTimeoutMs = fastOnly
-      ? Number(process.env.AI_FAST_TIMEOUT_MS || 8000)
-      : Number(process.env.AI_ASK_TIMEOUT_MS || process.env.AGENT_CORE_TIMEOUT_MS || 75000);
+    // PR30: Enforce strict monotonic timeout hierarchy ONLY on /api/v2/ai/ask:
+    //   Agent Core LLM < NestJS route (+>=10s fallback margin) < Frontend client (+10s) < Proxy (+>=10s).
+    // Default (offline/generic): 55s -> 65s -> 75s. Local Ollama override: 90s -> 105s -> 115s.
+    const fastNestMs = Math.max(2000, Number(process.env.AI_FAST_TIMEOUT_MS || 6000));
+    const agentLlmSec = Math.max(
+      5,
+      Number(process.env.AI_AGENT_LLM_TIMEOUT_SEC || process.env.RAG_LLM_TIMEOUT_SEC || 55),
+    );
+    const agentLlmMs = Math.round(agentLlmSec * 1000);
+    const configuredAskMs = Number(
+      process.env.AI_ASK_TIMEOUT_MS || process.env.AGENT_CORE_TIMEOUT_MS || 65000,
+    );
+    const nestRouteMs = Math.max(configuredAskMs, agentLlmMs + 10_000);
+    const timeoutBudgetMs = {
+      fast_nest_ms: fastNestMs,
+      fast_client_ms: fastNestMs + 4_000,
+      agent_llm_ms: agentLlmMs,
+      nest_route_ms: nestRouteMs,
+      client_explain_ms: nestRouteMs + 10_000,
+      proxy_min_recommended_ms: nestRouteMs + 20_000,
+      max_llm_attempts: 1,
+    };
+
+    const routeTimeoutMs = fastOnly ? fastNestMs : nestRouteMs;
+    const clientAbort = new AbortController();
+    let clientDisconnected = false;
+    const onClientAbort = () => {
+      if (!res.writableEnded) {
+        clientDisconnected = true;
+        clientAbort.abort();
+      }
+    };
+    req.on('aborted', onClientAbort);
+    res.on('close', onClientAbort);
+
     const upstreamStartedMs = Date.now();
     let fallbackReason: string | null = null;
     try {
@@ -900,13 +930,14 @@ export class V2Controller {
           question,
           fast_only: fastOnly,
           correlation_id: correlationId,
+          llm_timeout_sec: agentLlmSec,
           farm_snapshot: context,
         }),
-        signal: AbortSignal.timeout(routeTimeoutMs),
+        signal: AbortSignal.any([AbortSignal.timeout(routeTimeoutMs), clientAbort.signal]),
       });
       const nestUpstreamMs = Date.now() - upstreamStartedMs;
       // Re-verify BOTH active session cookie AND permission version before returning AI response
-      // (T17 / PR25: mid-flight account switch, logout, or revocation MUST block stale AI delivery!)
+      // (T17 / PR25 / PR30: mid-flight account switch, logout, or revocation MUST block stale AI delivery!)
       const activeSession = this.sessions ? this.sessions.currentUser(req.headers.cookie) : user;
       const currentAuth = await this.repo.getTenantAuthState(user.id);
       if (
@@ -923,6 +954,7 @@ export class V2Controller {
         return {
           ...data,
           correlation_id: data.correlation_id || correlationId,
+          timeout_budget_ms: timeoutBudgetMs,
           timings_ms: {
             nest_total_ms: Date.now() - reqStartedMs,
             nest_to_agent_ms: nestUpstreamMs,
@@ -934,7 +966,21 @@ export class V2Controller {
       fallbackReason = `UPSTREAM_HTTP_${upstream.status}`;
     } catch (err: any) {
       if (err instanceof ForbiddenException) throw err;
+      if (clientDisconnected || clientAbort.signal.aborted) {
+        console.log(`[NestJS AI Cancel] correlation_id=${correlationId} tenant=${tenantId} aborted upstream fetch cleanly`);
+        return {
+          correlation_id: correlationId,
+          tenant_id: tenantId,
+          cancelled: true,
+          mode: 'client_cancelled',
+          llm_status: 'CANCELLED',
+          timeout_budget_ms: timeoutBudgetMs,
+        };
+      }
       fallbackReason = err?.name === 'TimeoutError' ? 'NEST_ROUTE_TIMEOUT' : 'AGENT_CORE_UNREACHABLE';
+    } finally {
+      req.off('aborted', onClientAbort);
+      res.off('close', onClientAbort);
     }
 
     // Re-verify session/permission even on fallback path before returning tenant sensor snapshot
@@ -950,11 +996,12 @@ export class V2Controller {
       throw new ForbiddenException('Quyền truy cập hoặc phiên đăng nhập đã thay đổi trong lúc AI đang xử lý.');
     }
 
-    // Deterministic grounded fallback when agent-core or LLM is offline/timed out (satisfies README + T17 + PR25!)
+    // Deterministic grounded fallback when agent-core or LLM is offline/timed out (satisfies README + T17 + PR25 + PR30!)
     return this.buildLocalGroundedAnswer(tenantId, question, context, {
       correlationId,
       fallbackReason,
       totalMs: Date.now() - reqStartedMs,
+      timeoutBudgetMs,
     });
   }
 
@@ -1044,7 +1091,7 @@ export class V2Controller {
     tenantId: string,
     question: string,
     context: { devices: any[]; openAlerts: any[] },
-    meta?: { correlationId?: string; fallbackReason?: string | null; totalMs?: number },
+    meta?: { correlationId?: string; fallbackReason?: string | null; totalMs?: number; timeoutBudgetMs?: Record<string, number> },
   ) {
     const lines: string[] = [];
     if (!context.devices.length) {
@@ -1085,6 +1132,7 @@ export class V2Controller {
       llm_enabled: false,
       llm_status: meta?.fallbackReason === 'NEST_ROUTE_TIMEOUT' ? 'TIMEOUT_FALLBACK' : 'DISABLED_OR_OFFLINE',
       fallback_reason: meta?.fallbackReason || 'DISABLED_OR_OFFLINE',
+      timeout_budget_ms: meta?.timeoutBudgetMs || null,
       confidence: context.devices.length ? 'HIGH' : 'LOW',
       answer_vi: lines.join('\n'),
       citations: [],

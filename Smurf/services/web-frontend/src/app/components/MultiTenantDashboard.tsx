@@ -115,7 +115,7 @@ export default function MultiTenantDashboard({
   const aiReqTokenRef = useRef<number>(0);
   const activeTenantRef = useRef<string | null>(null);
 
-  // Cancel any in-flight AI request & clear previous tenant's AI answer immediately on account switch/logout!
+  // Cancel any in-flight AI request & purge ALL previous tenant state immediately on account switch/logout (PR25/PR30)!
   useEffect(() => {
     const nextTenant = user?.tenantId || null;
     if (activeTenantRef.current !== null && activeTenantRef.current !== nextTenant) {
@@ -126,6 +126,14 @@ export default function MultiTenantDashboard({
       setAiLoading(false);
       setAiStage("idle");
       setAiCorrelationId("");
+      setDevices([]);
+      setAlerts([]);
+      setHistory([]);
+      setSelectedId("");
+      selectedIdRef.current = "";
+      pendingUpdatesRef.current.clear();
+      pendingCoalescedRef.current.clear();
+      pendingHistoryRef.current = [];
     }
     activeTenantRef.current = nextTenant;
   }, [user?.tenantId, user?.id]);
@@ -489,7 +497,8 @@ export default function MultiTenantDashboard({
 
     const fastCtrl = new AbortController();
     aiAbortRef.current = fastCtrl;
-    const fastTimer = setTimeout(() => fastCtrl.abort(), 9000);
+    // PR30: Stage 1 client timeout (10s) strictly > NestJS AI_FAST_TIMEOUT_MS (6s)
+    const fastTimer = setTimeout(() => fastCtrl.abort(), 10_000);
 
     let snapshotRes: any = null;
     try {
@@ -511,12 +520,16 @@ export default function MultiTenantDashboard({
         setAiLoading(false);
         return;
       }
-      setAiAnswer({
-        correlation_id: corrId,
-        answer_vi: `Lỗi AI: ${err?.message || "không kết nối được"}`,
-        mode: "error",
-        llm_status: "ERROR",
-      });
+      if (err?.status === 401 || err?.status === 403) {
+        setAiAnswer(null);
+      } else {
+        setAiAnswer({
+          correlation_id: corrId,
+          answer_vi: `Lỗi AI: ${err?.message || "không kết nối được"}`,
+          mode: "error",
+          llm_status: "ERROR",
+        });
+      }
       setAiStage("error");
       setAiLoading(false);
       return;
@@ -530,10 +543,13 @@ export default function MultiTenantDashboard({
     }
 
     // Stage 2: Request full grounded LLM explanation while immediate live sensor data is ALREADY visible!
+    // PR30: Dynamically adopt server-advertised monotonic client budget (default 75s, Ollama override 115s)
+    // so Frontend is ALWAYS strictly outside NestJS (+10s) and Agent Core (+25s)!
     setAiStage("waiting_llm");
     const llmCtrl = new AbortController();
     aiAbortRef.current = llmCtrl;
-    const llmTimeoutMs = 80_000;
+    const advertisedClientMs = Number(snapshotRes?.timeout_budget_ms?.client_explain_ms || 0);
+    const llmTimeoutMs = advertisedClientMs >= 15_000 ? advertisedClientMs : 75_000;
     let timedOutLocally = false;
     const llmTimer = setTimeout(() => {
       timedOutLocally = true;
@@ -570,6 +586,15 @@ export default function MultiTenantDashboard({
         } else {
           setAiStage("cancelled");
         }
+      } else if (err?.status === 401 || err?.status === 403) {
+        // Mid-flight revocation / session invalidation: purge previous private answer immediately!
+        setAiAnswer({
+          correlation_id: corrId,
+          mode: "access_revoked",
+          llm_status: "FORBIDDEN",
+          answer_vi: "Phiên đăng nhập hoặc quyền truy cập đã thay đổi. Dữ liệu phiên cũ đã được xóa.",
+        });
+        setAiStage("error");
       } else {
         setAiAnswer((prev: any) => ({
           ...(prev || {}),
@@ -580,7 +605,7 @@ export default function MultiTenantDashboard({
             ? `${prev.answer_vi}\n\n(Không gọi được phần giải thích LLM: ${err?.message || "lỗi kết nối"}; giữ nguyên số đo trực tiếp.)`
             : `Lỗi AI: ${err?.message || "không kết nối được"}`,
         }));
-        setAiStage(err?.status === 403 ? "error" : "timeout_fallback");
+        setAiStage("timeout_fallback");
       }
     } finally {
       if (myToken === aiReqTokenRef.current) {

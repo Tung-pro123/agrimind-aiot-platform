@@ -1,0 +1,200 @@
+{
+  "passed": true,
+  "verifiedAt": "2026-12-23T15:19:23.475Z",
+  "part1FakeClockSimulation": {
+    "oldMisalignedConfig": [
+      {
+        "ollamaSec": 79,
+        "stage1VisibleMs": 120,
+        "finishedMs": 79120,
+        "finalStage": "done",
+        "finalMode": "llm_generated_grounded",
+        "prematureClientAbortBeforeAgentTimeout": false
+      },
+      {
+        "ollamaSec": 81,
+        "stage1VisibleMs": 120,
+        "finishedMs": 80120,
+        "finalStage": "timeout_fallback",
+        "finalMode": "client_timeout_direct_data",
+        "prematureClientAbortBeforeAgentTimeout": true
+      },
+      {
+        "ollamaSec": 89,
+        "stage1VisibleMs": 120,
+        "finishedMs": 80120,
+        "finalStage": "timeout_fallback",
+        "finalMode": "client_timeout_direct_data",
+        "prematureClientAbortBeforeAgentTimeout": true
+      },
+      {
+        "ollamaSec": 91,
+        "stage1VisibleMs": 120,
+        "finishedMs": 80120,
+        "finalStage": "timeout_fallback",
+        "finalMode": "client_timeout_direct_data",
+        "prematureClientAbortBeforeAgentTimeout": false
+      },
+      {
+        "ollamaSec": 96,
+        "stage1VisibleMs": 120,
+        "finishedMs": 80120,
+        "finalStage": "timeout_fallback",
+        "finalMode": "client_timeout_direct_data",
+        "prematureClientAbortBeforeAgentTimeout": false
+      }
+    ],
+    "newAlignedOllamaConfig": [
+      {
+        "simulatedSec": 89,
+        "faultInjected": "none",
+        "stage1VisibleMs": 120,
+        "finishedMs": 89120,
+        "finalStage": "done",
+        "finalMode": "llm_generated_grounded",
+        "directSensorPreserved": true
+      },
+      {
+        "simulatedSec": 91,
+        "faultInjected": "none",
+        "stage1VisibleMs": 120,
+        "finishedMs": 90120,
+        "finalStage": "timeout_fallback",
+        "finalMode": "llm_fallback_deterministic",
+        "directSensorPreserved": true
+      },
+      {
+        "simulatedSec": 104,
+        "faultInjected": "agent_hung",
+        "stage1VisibleMs": 120,
+        "finishedMs": 104120,
+        "finalStage": "done",
+        "finalMode": "llm_generated_grounded",
+        "directSensorPreserved": true
+      },
+      {
+        "simulatedSec": 106,
+        "faultInjected": "agent_hung",
+        "stage1VisibleMs": 120,
+        "finishedMs": 105120,
+        "finalStage": "timeout_fallback",
+        "finalMode": "rule_fallback_llm_offline",
+        "directSensorPreserved": true
+      },
+      {
+        "simulatedSec": 114,
+        "faultInjected": "agent+nest_hung",
+        "stage1VisibleMs": 120,
+        "finishedMs": 114120,
+        "finalStage": "done",
+        "finalMode": "llm_generated_grounded",
+        "directSensorPreserved": true
+      },
+      {
+        "simulatedSec": 116,
+        "faultInjected": "agent+nest_hung",
+        "stage1VisibleMs": 120,
+        "finishedMs": 115120,
+        "finalStage": "timeout_fallback",
+        "finalMode": "client_timeout_direct_data",
+        "directSensorPreserved": true
+      }
+    ],
+    "newAlignedDefaultConfig": [
+      {
+        "simulatedSec": 54,
+        "finishedMs": 54120,
+        "finalStage": "done",
+        "finalMode": "llm_generated_grounded"
+      },
+      {
+        "simulatedSec": 56,
+        "finishedMs": 55120,
+        "finalStage": "timeout_fallback",
+        "finalMode": "llm_fallback_deterministic"
+      },
+      {
+        "simulatedSec": 64,
+        "finishedMs": 64120,
+        "finalStage": "done",
+        "finalMode": "llm_generated_grounded"
+      },
+      {
+        "simulatedSec": 66,
+        "finishedMs": 65120,
+        "finalStage": "timeout_fallback",
+        "finalMode": "rule_fallback_llm_offline"
+      },
+      {
+        "simulatedSec": 74,
+        "finishedMs": 74120,
+        "finalStage": "done",
+        "finalMode": "llm_generated_grounded"
+      },
+      {
+        "simulatedSec": 76,
+        "finishedMs": 75120,
+        "finalStage": "timeout_fallback",
+        "finalMode": "client_timeout_direct_data"
+      }
+    ],
+    "edgeCases": {
+      "ollamaStopped": {
+        "passed": true,
+        "stage": "timeout_fallback",
+        "mode": "llm_fallback_deterministic",
+        "finishedMs": 370
+      },
+      "userCancel": {
+        "passed": true,
+        "stage": "cancelled",
+        "upstreamAbortedAtNest": true,
+        "directDataKept": true
+      },
+      "reAskStaleBlocked": {
+        "passed": true,
+        "finalCorrelationId": "vc-2-tenant-A",
+        "keptQ2": true
+      },
+      "switchAtoBMidWait": {
+        "passed": true,
+        "purgedAOnSwitch": true,
+        "finalTenant": "tenant-B",
+        "zeroCrossTenantLeak": true
+      },
+      "midFlightRevocationPurge": {
+        "passed": true,
+        "stage": "error",
+        "mode": "access_revoked",
+        "purgedPrivateSnapshot": true
+      }
+    }
+  },
+  "part2LiveServicesAndChrome": {
+    "monotonicServerBudgetVerified": {
+      "fast_nest_ms": 6000,
+      "fast_client_ms": 10000,
+      "agent_llm_ms": 90000,
+      "nest_route_ms": 105000,
+      "client_explain_ms": 115000,
+      "proxy_min_recommended_ms": 125000,
+      "max_llm_attempts": 1
+    },
+    "liveCancelPropagation": {
+      "llmEnabled": true,
+      "correlationId": "pr30-cancel-my0a36ue",
+      "clientAbortedInMs": 11,
+      "totalWaitBeforeCancelMs": 904,
+      "nestLoggedUpstreamAbort": true,
+      "agentCoreLoggedDisconnect": true,
+      "agentCoreClosedProviderSocket": true,
+      "cancellationScopeNote": "Browser AbortController -> NestJS req/res close aborts upstream fetch -> Agent Core request.is_disconnected() sets cancel_event -> per-request httpx.Client.close() drops the HTTP connection to Ollama without tripping CircuitBreaker."
+    },
+    "liveChromeAccountSwitchAtoB": {
+      "passed": true,
+      "sawTenantASnapshotBeforeSwitch": true,
+      "sawTenantBSnapshotAfterSwitch": true,
+      "zeroTenantABleedAfterSwitch": true
+    }
+  }
+}

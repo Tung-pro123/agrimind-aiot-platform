@@ -12,7 +12,10 @@
 """
 from __future__ import annotations
 
+import asyncio
+import inspect
 import json
+import logging
 import os
 import threading
 import time
@@ -20,10 +23,12 @@ import uuid
 from collections import deque
 from typing import Any, Callable
 
-from fastapi import APIRouter, Header, HTTPException, Query
+from fastapi import APIRouter, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from agent_core.rag import HybridRetriever, RagStore
+
+logger = logging.getLogger(__name__)
 
 RAG_V2_ANSWER_SCHEMA = {
     "type": "object",
@@ -44,6 +49,7 @@ class AskV2Request(BaseModel):
     question: str = Field(..., min_length=2, max_length=1500)
     fast_only: bool = False
     correlation_id: str | None = Field(default=None, max_length=96)
+    llm_timeout_sec: float | None = Field(default=None, ge=1.0, le=180.0)
     farm_snapshot: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -200,8 +206,9 @@ def build_rag_v2_router(
         return {"created": True, "tenant_id": body.tenant_id, "document": created}
 
     @router.post("/ask")
-    def ask_scoped(
+    async def ask_scoped(
         body: AskV2Request,
+        request: Request,
         x_internal_service_token: str | None = Header(default=None),
         x_correlation_id: str | None = Header(default=None),
     ) -> dict[str, Any]:
@@ -211,6 +218,7 @@ def build_rag_v2_router(
             raise HTTPException(status_code=403, detail="Quyền truy cập đã bị thu hồi trước khi xử lý AI.")
 
         limiter.acquire(body.tenant_id)
+        release_delegated = False
         try:
             started = time.monotonic()
 
@@ -275,9 +283,16 @@ def build_rag_v2_router(
                 else "(Chế độ ghép dữ liệu & tài liệu — LLM đang tắt: câu trả lời được tổng hợp trực tiếp từ số đo cảm biến, cảnh báo quy tắc và trích dẫn đã xác thực của riêng bạn, không qua sinh văn bản LLM.)"
             )
             final_answer = "\n\n".join(deterministic_parts + [suffix_note])
+            configured_timeout = (
+                llm_timeout_sec if llm_timeout_sec is not None else float(os.getenv("RAG_LLM_TIMEOUT_SEC", "55"))
+            )
+            effective_timeout = (
+                min(configured_timeout, float(body.llm_timeout_sec))
+                if body.llm_timeout_sec is not None
+                else configured_timeout
+            )
 
             if not llm_disabled and not body.fast_only:
-                timeout = llm_timeout_sec if llm_timeout_sec is not None else float(os.getenv("RAG_LLM_TIMEOUT_SEC", "65"))
                 system_prompt = (
                     "Bạn là trợ lý nông nghiệp AgriMind v2. CHỈ trả lời bằng tiếng Việt dựa trên dữ liệu cảm biến, "
                     "cảnh báo và trích dẫn tài liệu được cung cấp bên dưới cho đúng chủ trang trại này. "
@@ -288,14 +303,42 @@ def build_rag_v2_router(
                     f"Ngữ cảnh đã xác thực cho tenant {body.tenant_id}:\n"
                     + "\n\n".join(deterministic_parts)
                 )
-                res = llm_client.chat(
-                    system_prompt=system_prompt,
-                    user_prompt=user_prompt,
-                    schema=RAG_V2_ANSWER_SCHEMA,
-                    schema_name="rag_v2_grounded_answer",
-                    temperature=0.1,
-                    timeout_sec=timeout,
-                )
+
+                cancel_event = threading.Event()
+                chat_sig = inspect.signature(llm_client.chat)
+                supports_cancel = "cancel_event" in chat_sig.parameters
+
+                def _run_llm_and_release():
+                    try:
+                        kwargs: dict[str, Any] = {
+                            "system_prompt": system_prompt,
+                            "user_prompt": user_prompt,
+                            "schema": RAG_V2_ANSWER_SCHEMA,
+                            "schema_name": "rag_v2_grounded_answer",
+                            "temperature": 0.1,
+                            "timeout_sec": effective_timeout,
+                        }
+                        if supports_cancel:
+                            kwargs["cancel_event"] = cancel_event
+                        return llm_client.chat(**kwargs)
+                    finally:
+                        # Release concurrency slot once the provider HTTP connection closes/completes
+                        limiter.release(body.tenant_id)
+
+                release_delegated = True
+                llm_task = asyncio.create_task(asyncio.to_thread(_run_llm_and_release))
+                while not llm_task.done():
+                    if await request.is_disconnected():
+                        cancel_event.set()
+                        logger.info(
+                            "[RAG_V2_CLIENT_DISCONNECTED] correlation_id=%s tenant=%s (aborted upstream LLM socket=%s)",
+                            correlation_id,
+                            body.tenant_id,
+                            supports_cancel,
+                        )
+                        raise HTTPException(status_code=499, detail="Client closed AI request before completion.")
+                    await asyncio.sleep(0.12)
+                res = await llm_task
 
                 # Re-check permissions AFTER LLM finishes (mid-flight revocation cancellation!)
                 if permission_checker is not None and not permission_checker(body.tenant_id, body.user_id, body.perm_version):
@@ -348,6 +391,7 @@ def build_rag_v2_router(
                 "mode": mode,
                 "generation_source": generation_source,
                 "llm_enabled": not llm_disabled,
+                "effective_llm_timeout_sec": effective_timeout,
                 "llm_status": llm_status,
                 "llm": llm_meta or None,
                 "confidence": confidence,
@@ -360,6 +404,7 @@ def build_rag_v2_router(
                 "latency_ms": latency_ms,
             }
         finally:
-            limiter.release(body.tenant_id)
+            if not release_delegated:
+                limiter.release(body.tenant_id)
 
     return router
