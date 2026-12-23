@@ -1,0 +1,47 @@
+{
+  "pr": "PR28",
+  "verifiedAt": "2026-12-23T14:45:05Z",
+  "beforeFix": "4/10 FAIL on review_after_pr27.py: boots=65 (66/49.39 vs 65/49.69) and sparse=2049 (2050/49.98 vs 2049/49.99) in both continuous & restart modes",
+  "fixSummary": [
+    "Replaced arbitrary count-based eviction (64 boots / 2048 intervals) in DeviceBootSeqDedup with event-time bucketed exact intervals (bucket_sec=3600s) retained across the full active window horizon.",
+    "Separated accepted ingest events from window-eligible events in ScopedWindowManagerV2.observe(): events outside all open 1m/10m/1h windows drop immutably without re-creating pruned dedup buckets.",
+    "Added lossless horizon pruning in flush_stream() once a bucket's HOURLY_1H window is closed AND older than SLIDING_10M retention cutoff (and older than all remaining open windows).",
+    "Added fail-closed defensive memory ceiling (max_active_entries_per_device=250000) that refuses silent eviction/double-counting if an adversarial flood ever occurs inside an active horizon.",
+    "Bumped checkpoint format to version 4 with seamless v1/v2/v3 backward-compatible in-place migration; corrupt/unsupported checkpoint versions raise ValueError instead of silently starting empty."
+  ],
+  "afterFixResults": {
+    "review_after_pr27_py": "10/10 PASS (0.840s)",
+    "review_stream_cases_pr18_pr23": "12/12 PASS (0.831s)",
+    "unittest_discover": "35/35 PASS (1.980s)",
+    "review_pr23_alert_pg_ps1": "PASS [('RAIN', 'CLOSED'), ('STORM', 'CLOSED')]",
+    "review_late_pg_ps1": "PASS [(60, 30.0)]",
+    "live_2part_2worker_rebalance_v4": {
+      "passed": true,
+      "finalOffsets": { "0": 66, "1": 66 },
+      "windowsCount": [60, 60],
+      "duplicateAlerts": 0
+    },
+    "live_backup_restore_v3_to_v4_upgrade_parity": {
+      "passed": true,
+      "dumpMB": 40.64,
+      "tablesMatched": 10,
+      "upgradedV3CheckpointInPlace": true,
+      "alertsAndWindowsExactParity": true
+    }
+  },
+  "memoryAndCheckpointBenchmarks": {
+    "normal_100dev_300s": {
+      "checkpointKB": 2605.4,
+      "dumpMs": 516.36,
+      "loadMs": 410.58,
+      "ramCurrentMB": 21.85,
+      "ramPeakMB": 30.32
+    },
+    "sparse_2500_before_vs_after_horizon_prune": {
+      "beforePruneBytes": 116188,
+      "afterPruneBytes": 31440,
+      "reductionPct": 72.9
+    }
+  },
+  "rollbackProcedure": "Rollback requires matching stream-engine-v2 code and checkpoint version: restore a verified v3 PG snapshot or re-enable v3 code only after checking stream_checkpoints.state_json->>'version' on a restored copy before cutover."
+}

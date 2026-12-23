@@ -63,29 +63,48 @@ def _num(v: Any) -> bool:
 
 
 class DeviceBootSeqDedup:
-    """PR24 (R13): Per-(tenant, source, device, boot_id) contiguous integer interval deduplication.
+    """PR24 / PR28: Window-horizon event-time bucketed deduplication per `(tenant, source, device, boot_id, seq)`.
 
-    Stores sorted disjoint inclusive ranges `[[lo, hi], ...]` per `(tenant_id, source, device_id, boot_id)`:
-    - Normal monotonic 1 Hz traffic across 100 devices x 100k seconds compresses to 100 single intervals
-      (`[[0, 99999]]`), NEVER evicting `(device-0, seq=0)` when other devices emit 20k+ events!
-    - Out-of-order samples with `seq < max_seq` are NEVER dropped: missing gaps remain unadmitted until
-      their exact seq arrives, then merge seamlessly with adjacent intervals.
-    - Isolated per device (`max_boots_per_device` only caps old boot sessions of the same device).
-    - Keeps a compact per-device fallback set ONLY for legacy/synthetic events lacking `boot_id`/`seq`
-      or pre-v3 checkpoints migrating `seen_events` IDs.
+    Fixes both PR28 findings without relying on arbitrary count-based eviction inside open windows:
+    - Organizes merged inclusive seq intervals `[[lo, hi], ...]` into event-time buckets (`bucket_sec=3600`s)
+      per `(tenant_id, source, device_id)` -> `{bucket_idx: {boot_id: [[lo, hi], ...]}}`.
+    - Inside any active/open time bucket, NEVER evicts boots (fixes `boots=65+`) and NEVER evicts
+      sparse intervals (fixes `sparse=2049+` even-seq streams); out-of-order backfill into gaps is
+      admitted exactly once and merged seamlessly, while subsequent replays are rejected.
+    - Memory stays strictly bounded over infinite runtime via `prune_before(stream_key, safe_before_ts)`,
+      called by ScopedWindowManagerV2 once a bucket's HOURLY_1H window is closed AND older than the
+      SLIDING_10M retention cutoff (mathematically lossless: a replay from a pruned bucket cannot alter
+      any window).
+    - Defensive cap (`max_active_entries_per_device=250_000`, >69x worst-case 1 Hz/hour): if an
+      adversarial flood ever exceeds the cap inside an active horizon, fails closed (increments
+      `memory_cap_rejections` and refuses silent double-counting rather than silently evicting active keys).
+    - Seamlessly loads legacy v1/v2 (`seen_ids`/`seen_events`) and v3 (`devices` unbucketed) checkpoints.
     """
 
-    def __init__(self, max_boots_per_device: int = 64, max_intervals_per_boot: int = 2048, fallback_per_device: int = 2048):
-        self.max_boots_per_device = max_boots_per_device
-        self.max_intervals_per_boot = max_intervals_per_boot
-        self.fallback_per_device = fallback_per_device
-        # {(tenant_id, source, device_id): OrderedDict[boot_id -> list[list[int]]]}
-        self._devices: dict[tuple[str, str, str], OrderedDict[str, list[list[int]]]] = {}
-        # {(tenant_id, source, device_id): OrderedDict[event_id -> None]} (only used when boot/seq absent or legacy v1/v2 ckpt)
-        self._fallback_ids: dict[tuple[str, str, str], OrderedDict[str, None]] = {}
+    def __init__(self, bucket_sec: int = 3600, max_active_entries_per_device: int = 250_000):
+        self.bucket_sec = max(60, int(bucket_sec))
+        self.max_active_entries_per_device = max_active_entries_per_device
+        # {(tenant_id, source, device_id): {bucket_idx: {boot_id: [[lo, hi], ...]}}}
+        self._buckets: dict[tuple[str, str, str], dict[int, dict[str, list[list[int]]]]] = {}
+        # {(tenant_id, source, device_id): {bucket_idx: set[event_id]}} (only when boot_id/seq absent or legacy v1/v2)
+        self._fallback_ids: dict[tuple[str, str, str], dict[int, set[str]]] = {}
+        # Pre-v4 unbucketed intervals loaded from a v3 checkpoint (pruned once stream watermark advances safely)
+        self._legacy_unbucketed: dict[tuple[str, str, str], dict[str, list[list[int]]]] = {}
+        self.memory_cap_rejections = 0
 
     @staticmethod
-    def _insert_interval(intervals: list[list[int]], seq: int, max_intervals: int) -> bool:
+    def _contains_seq(intervals: list[list[int]], seq: int) -> bool:
+        lo_i, hi_i = 0, len(intervals)
+        while lo_i < hi_i:
+            mid = (lo_i + hi_i) // 2
+            if intervals[mid][0] <= seq:
+                lo_i = mid + 1
+            else:
+                hi_i = mid
+        return lo_i > 0 and intervals[lo_i - 1][1] >= seq
+
+    @staticmethod
+    def _insert_interval(intervals: list[list[int]], seq: int) -> bool:
         lo_i, hi_i = 0, len(intervals)
         while lo_i < hi_i:
             mid = (lo_i + hi_i) // 2
@@ -108,27 +127,77 @@ class DeviceBootSeqDedup:
             intervals[pos][0] = seq
         else:
             intervals.insert(pos, [seq, seq])
-            if len(intervals) > max_intervals:
-                intervals.pop(0)
         return True
 
-    def add_seq(self, tenant_id: str, source: str, device_id: str, boot_id: str, seq: int) -> bool:
+    def _active_entry_count(self, dev_key: tuple[str, str, str]) -> int:
+        total = 0
+        for boots in self._buckets.get(dev_key, {}).values():
+            for ivs in boots.values():
+                total += len(ivs)
+        for s in self._fallback_ids.get(dev_key, {}).values():
+            total += len(s)
+        return total
+
+    def _bucket_for(self, ev_ts: float | None) -> int:
+        if ev_ts is None:
+            return 0
+        return int(math.floor(ev_ts / self.bucket_sec))
+
+    def add_seq(
+        self,
+        tenant_id: str,
+        source: str,
+        device_id: str,
+        boot_id: str,
+        seq: int,
+        *,
+        ev_ts: float | None = None,
+    ) -> bool:
         dev_key = (tenant_id, source, device_id)
-        boots = self._devices.get(dev_key)
-        if boots is None:
-            boots = OrderedDict()
-            self._devices[dev_key] = boots
-        intervals = boots.get(boot_id)
+        # 1. Check pre-v4 legacy unbucketed intervals (migrated from v1/v2/v3 checkpoint)
+        leg_boots = self._legacy_unbucketed.get(dev_key)
+        if leg_boots:
+            leg_ivs = leg_boots.get(boot_id)
+            if leg_ivs and self._contains_seq(leg_ivs, seq):
+                return False
+
+        # 2. Check ALL currently retained event-time buckets for this device (typically 1-2 buckets!)
+        dev_buckets = self._buckets.get(dev_key)
+        b_idx = self._bucket_for(ev_ts)
+        if dev_buckets:
+            for existing_b, boots in dev_buckets.items():
+                if existing_b != b_idx:
+                    other_ivs = boots.get(boot_id)
+                    if other_ivs and self._contains_seq(other_ivs, seq):
+                        return False
+
+        if dev_buckets is None:
+            dev_buckets = {}
+            self._buckets[dev_key] = dev_buckets
+        boots_map = dev_buckets.get(b_idx)
+        if boots_map is None:
+            boots_map = {}
+            dev_buckets[b_idx] = boots_map
+        intervals = boots_map.get(boot_id)
+        if intervals is not None and self._contains_seq(intervals, seq):
+            return False
+
+        # Defensive memory cap (fail-closed, never silently evict active open-window keys!)
+        if self._active_entry_count(dev_key) >= self.max_active_entries_per_device:
+            self.memory_cap_rejections += 1
+            logger.warning(
+                "DeviceBootSeqDedup active entry cap (%d) reached for %s — refusing unverified admission to prevent silent double-counting",
+                self.max_active_entries_per_device,
+                dev_key,
+            )
+            return False
+
         if intervals is None:
             intervals = []
-            boots[boot_id] = intervals
-            while len(boots) > self.max_boots_per_device:
-                boots.popitem(last=False)
-        else:
-            boots.move_to_end(boot_id)
-        return self._insert_interval(intervals, seq, self.max_intervals_per_boot)
+            boots_map[boot_id] = intervals
+        return self._insert_interval(intervals, seq)
 
-    def add_event(self, event: dict[str, Any]) -> bool:
+    def add_event(self, event: dict[str, Any], *, ev_ts: float | None = None) -> bool:
         tenant_id = str(event.get("tenant_id") or "")
         source = str(event.get("source") or "live")
         device_id = str(event.get("device_id") or "")
@@ -136,58 +205,138 @@ class DeviceBootSeqDedup:
         boot_id = event.get("boot_id")
         seq_val = event.get("seq")
         ev_id = event.get("event_id")
+        resolved_ts = ev_ts if ev_ts is not None else _iso_to_epoch(event.get("event_time"))
+        b_idx = self._bucket_for(resolved_ts)
 
-        # Check legacy fallback IDs (populated ONLY if loaded from v1/v2 checkpoint or missing boot/seq)
-        fb = self._fallback_ids.get(dev_key)
-        if fb and isinstance(ev_id, str) and ev_id in fb:
-            if isinstance(boot_id, str) and boot_id.strip() and type(seq_val) is int and seq_val >= 0:
-                self.add_seq(tenant_id, source, device_id, boot_id.strip(), seq_val)
-            return False
+        # Check fallback IDs across retained buckets (including sentinel -1 from v1/v2 checkpoint migration)
+        fb_buckets = self._fallback_ids.get(dev_key)
+        if fb_buckets and isinstance(ev_id, str) and ev_id:
+            for id_set in fb_buckets.values():
+                if ev_id in id_set:
+                    if isinstance(boot_id, str) and boot_id.strip() and type(seq_val) is int and seq_val >= 0:
+                        self.add_seq(tenant_id, source, device_id, boot_id.strip(), seq_val, ev_ts=resolved_ts)
+                    return False
 
         if isinstance(boot_id, str) and boot_id.strip() and type(seq_val) is int and seq_val >= 0:
-            return self.add_seq(tenant_id, source, device_id, boot_id.strip(), seq_val)
+            return self.add_seq(tenant_id, source, device_id, boot_id.strip(), seq_val, ev_ts=resolved_ts)
 
         if isinstance(ev_id, str) and ev_id:
-            if fb is None:
-                fb = OrderedDict()
-                self._fallback_ids[dev_key] = fb
-            if ev_id in fb:
+            if self._active_entry_count(dev_key) >= self.max_active_entries_per_device:
+                self.memory_cap_rejections += 1
+                logger.warning("DeviceBootSeqDedup fallback cap reached for %s", dev_key)
                 return False
-            fb[ev_id] = None
-            while len(fb) > self.fallback_per_device:
-                fb.popitem(last=False)
+            if fb_buckets is None:
+                fb_buckets = {}
+                self._fallback_ids[dev_key] = fb_buckets
+            id_set = fb_buckets.setdefault(b_idx, set())
+            if ev_id in id_set:
+                return False
+            id_set.add(ev_id)
         return True
+
+    def prune_before(self, stream_key: tuple[str, str, str], safe_before_ts: float) -> int:
+        """Drops event-time buckets whose upper bound `(bucket_idx + 1) * bucket_sec <= safe_before_ts`.
+        Returns total pruned buckets."""
+        pruned = 0
+        dev_buckets = self._buckets.get(stream_key)
+        if dev_buckets:
+            for b_idx in list(dev_buckets.keys()):
+                if (b_idx + 1) * self.bucket_sec <= safe_before_ts:
+                    del dev_buckets[b_idx]
+                    pruned += 1
+            if not dev_buckets:
+                del self._buckets[stream_key]
+
+        fb_buckets = self._fallback_ids.get(stream_key)
+        if fb_buckets:
+            for b_idx in list(fb_buckets.keys()):
+                # Do not prune sentinel -1 unless stream has pruned at least one full post-upgrade bucket
+                if b_idx >= 0 and (b_idx + 1) * self.bucket_sec <= safe_before_ts:
+                    del fb_buckets[b_idx]
+                    pruned += 1
+            if not fb_buckets:
+                del self._fallback_ids[stream_key]
+
+        if pruned > 0 and stream_key in self._legacy_unbucketed:
+            # Once a full post-upgrade hour bucket has closed & aged past sliding cutoff, pre-v4 unbucketed keys are retired
+            del self._legacy_unbucketed[stream_key]
+            if stream_key in self._fallback_ids:
+                self._fallback_ids[stream_key].pop(-1, None)
+                if not self._fallback_ids[stream_key]:
+                    del self._fallback_ids[stream_key]
+        return pruned
 
     def dump_state(self) -> dict[str, Any]:
         def enc(k: tuple[str, str, str]) -> str:
             return json.dumps(list(k), separators=(",", ":"))
 
         out: dict[str, Any] = {
-            "devices": {
-                enc(dk): {boot: [[int(a), int(b)] for a, b in ivs] for boot, ivs in boots.items()}
-                for dk, boots in self._devices.items()
+            "fmt": "bucketed_v1",
+            "bucket_sec": self.bucket_sec,
+            "buckets": {
+                enc(dk): {
+                    str(b_idx): {boot: [[int(a), int(b)] for a, b in ivs] for boot, ivs in boots.items()}
+                    for b_idx, boots in b_map.items()
+                }
+                for dk, b_map in self._buckets.items()
+                if b_map
             },
+            "memory_cap_rejections": self.memory_cap_rejections,
         }
         if self._fallback_ids:
-            out["fallback_ids"] = {enc(dk): list(fb.keys()) for dk, fb in self._fallback_ids.items() if fb}
+            out["fallback_buckets"] = {
+                enc(dk): {str(b_idx): sorted(ids) for b_idx, ids in b_map.items() if ids}
+                for dk, b_map in self._fallback_ids.items()
+                if b_map
+            }
+        if self._legacy_unbucketed:
+            out["legacy_unbucketed"] = {
+                enc(dk): {boot: [[int(a), int(b)] for a, b in ivs] for boot, ivs in boots.items()}
+                for dk, boots in self._legacy_unbucketed.items()
+                if boots
+            }
         return out
 
     def load_state(self, data: dict[str, Any]) -> None:
-        self._devices.clear()
+        self._buckets.clear()
         self._fallback_ids.clear()
+        self._legacy_unbucketed.clear()
+        self.memory_cap_rejections = int(data.get("memory_cap_rejections", 0))
+
+        if data.get("fmt") == "bucketed_v1" or "buckets" in data:
+            if data.get("bucket_sec"):
+                self.bucket_sec = max(60, int(data["bucket_sec"]))
+            for dk_raw, b_map_raw in (data.get("buckets") or {}).items():
+                dk = tuple(json.loads(dk_raw))
+                b_map: dict[int, dict[str, list[list[int]]]] = {}
+                for b_str, boots_raw in (b_map_raw or {}).items():
+                    b_map[int(b_str)] = {
+                        str(boot): [[int(a), int(b)] for a, b in ivs] for boot, ivs in (boots_raw or {}).items()
+                    }
+                if b_map:
+                    self._buckets[dk] = b_map
+            for dk_raw, fb_map_raw in (data.get("fallback_buckets") or {}).items():
+                dk = tuple(json.loads(dk_raw))
+                fb_map = {int(b_str): set(str(eid) for eid in ids) for b_str, ids in (fb_map_raw or {}).items() if ids}
+                if fb_map:
+                    self._fallback_ids[dk] = fb_map
+            for dk_raw, leg_raw in (data.get("legacy_unbucketed") or {}).items():
+                dk = tuple(json.loads(dk_raw))
+                self._legacy_unbucketed[dk] = {
+                    str(boot): [[int(a), int(b)] for a, b in ivs] for boot, ivs in (leg_raw or {}).items()
+                }
+            return
+
+        # Backward compatibility with PR24 v3 checkpoints (`devices` + `fallback_ids` unbucketed)
         for dk_raw, boots_raw in (data.get("devices") or {}).items():
             dk = tuple(json.loads(dk_raw))
-            boots: OrderedDict[str, list[list[int]]] = OrderedDict()
-            for boot, ivs in (boots_raw or {}).items():
-                boots[str(boot)] = [[int(a), int(b)] for a, b in ivs]
-            self._devices[dk] = boots
+            self._legacy_unbucketed[dk] = {
+                str(boot): [[int(a), int(b)] for a, b in ivs] for boot, ivs in (boots_raw or {}).items()
+            }
         for dk_raw, id_list in (data.get("fallback_ids") or {}).items():
             dk = tuple(json.loads(dk_raw))
-            fb: OrderedDict[str, None] = OrderedDict()
-            for eid in (id_list or [])[-self.fallback_per_device :]:
-                fb[str(eid)] = None
-            if fb:
-                self._fallback_ids[dk] = fb
+            if id_list:
+                self._fallback_ids[dk] = {-1: set(str(eid) for eid in id_list)}
 
     def load_legacy_seen_ids(self, legacy_items: list[str], *, is_signal_format: bool) -> None:
         """Migrates v1/v2 `seen_ids` or `seen_events` lists into per-device dedup seamlessly."""
@@ -197,17 +346,18 @@ class DeviceBootSeqDedup:
                 tenant_id, source, device_id, boot_id, seq_str = parts
                 if boot_id:
                     try:
-                        self.add_seq(tenant_id, source, device_id, boot_id, int(seq_str))
+                        dk = (tenant_id, source, device_id)
+                        boots = self._legacy_unbucketed.setdefault(dk, {})
+                        ivs = boots.setdefault(boot_id, [])
+                        self._insert_interval(ivs, int(seq_str))
                         continue
                     except ValueError:
                         pass
             if len(parts) >= 4:
                 dev_key = (parts[0], parts[1], parts[2])
                 ev_id = parts[3]
-                fb = self._fallback_ids.setdefault(dev_key, OrderedDict())
-                fb[ev_id] = None
-                while len(fb) > self.fallback_per_device:
-                    fb.popitem(last=False)
+                fb = self._fallback_ids.setdefault(dev_key, {}).setdefault(-1, set())
+                fb.add(ev_id)
 
 
 class OrderedDedupSet:
@@ -281,7 +431,8 @@ class CapabilitySignalDetectorV2:
         self.confirm_samples = confirm_samples
         self.max_gap_sec = max_gap_sec
         self.recover_samples = recover_samples
-        self._seq_dedup = DeviceBootSeqDedup()
+        self._seq_dedup = DeviceBootSeqDedup(bucket_sec=3600)
+        self._stream_max_ts: dict[tuple[str, str, str], float] = {}
         # Active binding per device stream: {(tenant, source, device): (farm, zone, binding_version)}
         self._device_binding: dict[tuple[str, str, str], tuple[str, str | None, int]] = {}
         # Rule state keyed by (tenant, source, farm, zone, binding_version, device, family)
@@ -411,11 +562,18 @@ class CapabilitySignalDetectorV2:
         if event_ts is None:
             return []
 
-        if not self._seq_dedup.add_event(event):
-            return []  # Exact replay NEVER increments confirmation count (PR24 R13 per-device/boot!)
+        stream_key = (tenant_id, source, device_id)
+        if not self._seq_dedup.add_event(event, ev_ts=event_ts):
+            return []  # Exact replay NEVER increments confirmation count (PR28 horizon-scoped dedup!)
+
+        prev_max_ts = self._stream_max_ts.get(stream_key, 0.0)
+        if event_ts > prev_max_ts:
+            self._stream_max_ts[stream_key] = event_ts
+            # Prune signal dedup buckets strictly older than 2 hours behind latest live signal sample
+            if event_ts > 7200.0:
+                self._seq_dedup.prune_before(stream_key, event_ts - 7200.0)
 
         emitted: list[dict[str, Any]] = []
-        stream_key = (tenant_id, source, device_id)
         cur_binding = (farm_id, zone_id, binding_ver)
         prev_binding = self._device_binding.get(stream_key)
 
@@ -571,6 +729,7 @@ class CapabilitySignalDetectorV2:
     def dump_state(self) -> dict[str, Any]:
         return {
             "seq_dedup": self._seq_dedup.dump_state(),
+            "stream_max_ts": {json.dumps(list(k), separators=(",", ":")): v for k, v in self._stream_max_ts.items()},
             "device_binding": {json.dumps(list(k)): list(v) for k, v in self._device_binding.items()},
             "state": {json.dumps(list(k)): v for k, v in self._state.items()},
         }
@@ -581,6 +740,7 @@ class CapabilitySignalDetectorV2:
         else:
             self._seq_dedup.load_state({})
             self._seq_dedup.load_legacy_seen_ids(data.get("seen_ids") or [], is_signal_format=True)
+        self._stream_max_ts = {tuple(json.loads(k)): float(v) for k, v in (data.get("stream_max_ts") or {}).items()}
         self._device_binding = {tuple(json.loads(k)): tuple(v) for k, v in (data.get("device_binding") or {}).items()}
         self._state = {tuple(json.loads(k)): dict(v) for k, v in (data.get("state") or {}).items()}
 
@@ -696,22 +856,36 @@ class ScopedWindowManagerV2:
         zone_id = event.get("zone_id")
         device_id = event["device_id"]
         binding_ver = int(event.get("binding_version", 1))
+        stream_key = (tenant_id, source, device_id)
 
-        # PR24 (R13): Per-(tenant, source, device, boot_id) sequence interval dedup — never evicts
-        # device-0 seq=0 when 100+ devices emit 20k+ events, and never drops valid out-of-order seq < max!
-        if not self._seq_dedup.add_event(event):
+        # PR28: Distinguish accepted events from events eligible to contribute to ANY open window!
+        t_idx = int(math.floor(ev_ts / self.tumbling_sec))
+        t_end = (t_idx + 1) * self.tumbling_sec
+        closed_t = self._closed_watermark.get((*stream_key, "TUMBLING_1M"), 0.0)
+        t_eligible = t_end > watermark and t_end > closed_t
+
+        h_idx = int(math.floor(ev_ts / self.hourly_sec))
+        h_end = (h_idx + 1) * self.hourly_sec
+        closed_h = self._closed_watermark.get((*stream_key, "HOURLY_1H"), 0.0)
+        h_eligible = h_end > watermark and h_end > closed_h
+
+        s_eligible = ev_ts >= watermark - self.sliding_sec
+
+        if not (t_eligible or h_eligible or s_eligible):
+            # Outside every open window horizon (including pruned closed hours): immutable drop, no dedup bloat!
+            self.late_dropped_from_closed += 1
+            return []
+
+        # PR28: Exact horizon-scoped event-time bucketed dedup — never evicts active boots or sparse intervals!
+        if not self._seq_dedup.add_event(event, ev_ts=ev_ts):
             return []
 
         compact_m = _compact_metrics(event.get("metrics"))
-        stream_key = (tenant_id, source, device_id)
         scope = (tenant_id, source, farm_id, zone_id, binding_ver, device_id, crop_profile_version)
         self._stream_scopes.setdefault(stream_key, set()).add(scope)
 
         # 1. Tumbling 1m [start, end) — R01 immutable after close; PR20 O(1) incremental accumulator!
-        t_idx = int(math.floor(ev_ts / self.tumbling_sec))
-        t_end = (t_idx + 1) * self.tumbling_sec
-        closed_t = self._closed_watermark.get((*stream_key, "TUMBLING_1M"), 0.0)
-        if t_end > watermark and t_end > closed_t:
+        if t_eligible:
             t_map = self._tumbling.setdefault(scope, {})
             acc = t_map.get(t_idx)
             if acc is None:
@@ -722,10 +896,7 @@ class ScopedWindowManagerV2:
             self.late_dropped_from_closed += 1
 
         # 2. Hourly 1h [start, end) — late sample for closed 1m CAN still contribute to still-open 1h!
-        h_idx = int(math.floor(ev_ts / self.hourly_sec))
-        h_end = (h_idx + 1) * self.hourly_sec
-        closed_h = self._closed_watermark.get((*stream_key, "HOURLY_1H"), 0.0)
-        if h_end > watermark and h_end > closed_h:
+        if h_eligible:
             h_map = self._hourly.setdefault(scope, {})
             h_acc = h_map.get(h_idx)
             if h_acc is None:
@@ -734,7 +905,7 @@ class ScopedWindowManagerV2:
             _acc_add_sample(h_acc, ev_ts, compact_m)
 
         # 3. Sliding 10m compact buffer — admit if not older than retention cutoff
-        if ev_ts >= watermark - self.sliding_sec:
+        if s_eligible:
             buf = self._sliding_buf.setdefault(scope, [])
             buf.append((ev_ts, compact_m))
 
@@ -792,6 +963,20 @@ class ScopedWindowManagerV2:
             self._stream_scopes[stream_key] = remaining
         else:
             self._stream_scopes.pop(stream_key, None)
+
+        # PR28: Lossless horizon pruning of closed dedup buckets — only prunes buckets strictly
+        # older than closed HOURLY_1H, older than SLIDING_10M cutoff, AND older than every open window!
+        closed_h = self._closed_watermark.get((*stream_key, "HOURLY_1H"), 0.0)
+        sliding_floor = watermark - self.sliding_sec - 30.0
+        safe_prune_before = min(closed_h, sliding_floor)
+        if safe_prune_before > 0.0:
+            for sc in remaining:
+                for idx in self._tumbling.get(sc, ()):
+                    safe_prune_before = min(safe_prune_before, float(idx * self.tumbling_sec))
+                for idx in self._hourly.get(sc, ()):
+                    safe_prune_before = min(safe_prune_before, float(idx * self.hourly_sec))
+            if safe_prune_before > 0.0:
+                self._seq_dedup.prune_before(stream_key, safe_prune_before)
 
         return emitted
 
@@ -1114,7 +1299,7 @@ class StreamEngineV2:
 
     def dump_checkpoint(self, *, topic: str | None = None, partition: int | None = None) -> dict[str, Any]:
         ckpt: dict[str, Any] = {
-            "version": 3,
+            "version": 4,
             "watermarks": self.watermarks.dump_state(),
             "signals": self.signals.dump_state(),
             "windows": self.windows.dump_state(),
@@ -1132,12 +1317,14 @@ class StreamEngineV2:
         expected_topic: str | None = None,
         expected_partition: int | None = None,
     ) -> None:
-        if not checkpoint or checkpoint.get("version") not in (1, 2, 3):
+        if not checkpoint:
             return
+        if not isinstance(checkpoint, dict) or checkpoint.get("version") not in (1, 2, 3, 4):
+            raise ValueError(f"Unsupported or corrupted checkpoint format: version={checkpoint.get('version') if isinstance(checkpoint, dict) else type(checkpoint).__name__}")
         ver = int(checkpoint["version"])
-        if ver in (1, 2):
+        if ver in (1, 2, 3):
             logger.warning(
-                "Loaded legacy v%d checkpoint for %s:%s — upgrading in place to v3 seq-interval format on next save",
+                "Loaded legacy v%d checkpoint for %s:%s — upgrading in place to v4 bucketed seq-interval format on next save",
                 ver,
                 expected_topic,
                 expected_partition,

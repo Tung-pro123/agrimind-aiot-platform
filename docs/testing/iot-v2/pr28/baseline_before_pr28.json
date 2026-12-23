@@ -1,0 +1,20 @@
+{
+  "pr": "PR28_BASELINE_BEFORE_FIX",
+  "commit": "41f6d2d",
+  "recordedAt": "2026-12-23T14:40:00Z",
+  "priorReviews": {
+    "review_stream_cases_pr18_pr23_12_tests": "12/12 PASS (0.698s)",
+    "review_mqtt_ack_py": "PASS (Samples: 120 publish calls: 121 attempts for first sample: 2)"
+  },
+  "review_after_pr27_py": {
+    "totalSubtests": 10,
+    "passed": 6,
+    "failed": 4,
+    "failures": [
+      { "case": "boots=65, restart=False", "expected": [[65, 49.69]], "actual": [[66, 49.39]] },
+      { "case": "boots=65, restart=True", "expected": [[65, 49.69]], "actual": [[66, 49.39]] },
+      { "case": "sparse=2049, restart=False", "expected": [[2049, 49.99]], "actual": [[2050, 49.98]] },
+      { "case": "sparse=2049, restart=True", "expected": [[2049, 49.99]], "actual": [[2050, 49.98]] }
+    ]
+  }
+}
