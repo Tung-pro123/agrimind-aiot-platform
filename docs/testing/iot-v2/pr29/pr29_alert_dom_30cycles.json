@@ -1,0 +1,115 @@
+{
+  "passed": true,
+  "verifiedAt": "2026-12-23T14:58:05.600Z",
+  "mode": "labeled_simulated_weather_interleaved_A_and_B",
+  "cyclesPerTenant": 30,
+  "totalTransitionsMeasured": 240,
+  "totalWallSec": 131.67,
+  "targetP95Ms": 2000,
+  "crossTenantDomLeaksTotal": 0,
+  "tenantA": {
+    "tenantId": "tenant-78",
+    "deviceId": "2bee90a1-2695-4c70-8da6-5787e7d0cced",
+    "cyclesCompleted": 30,
+    "uniqueRainAlertsObserved": 30,
+    "uniqueStormAlertsObserved": 30,
+    "crossTenantDomLeaks": 0,
+    "clockSkewMs": {
+      "samples": 394,
+      "min": -1,
+      "median": 0,
+      "max": 18
+    },
+    "latencyServerReceivedToDomMs": {
+      "openRain": {
+        "count": 30,
+        "min": 53,
+        "p50": 165,
+        "p95": 310,
+        "p99": 353,
+        "max": 353,
+        "mean": 183
+      },
+      "ack": {
+        "count": 30,
+        "min": 15,
+        "p50": 26,
+        "p95": 39,
+        "p99": 39,
+        "max": 39,
+        "mean": 26.6
+      },
+      "levelChanged": {
+        "count": 30,
+        "min": 51,
+        "p50": 205,
+        "p95": 340,
+        "p99": 354,
+        "max": 354,
+        "mean": 215.67
+      },
+      "recovered": {
+        "count": 30,
+        "min": 46,
+        "p50": 170,
+        "p95": 295,
+        "p99": 304,
+        "max": 304,
+        "mean": 171.43
+      }
+    }
+  },
+  "tenantB": {
+    "tenantId": "tenant-79",
+    "deviceId": "ba650bfe-a761-43f1-86ee-49e6e6b50097",
+    "cyclesCompleted": 30,
+    "uniqueRainAlertsObserved": 30,
+    "uniqueStormAlertsObserved": 30,
+    "crossTenantDomLeaks": 0,
+    "clockSkewMs": {
+      "samples": 396,
+      "min": -1,
+      "median": 0,
+      "max": 14
+    },
+    "latencyServerReceivedToDomMs": {
+      "openRain": {
+        "count": 30,
+        "min": 58,
+        "p50": 180,
+        "p95": 295,
+        "p99": 311,
+        "max": 311,
+        "mean": 190.73
+      },
+      "ack": {
+        "count": 30,
+        "min": 18,
+        "p50": 25,
+        "p95": 40,
+        "p99": 42,
+        "max": 42,
+        "mean": 27.13
+      },
+      "levelChanged": {
+        "count": 30,
+        "min": 63,
+        "p50": 230,
+        "p95": 340,
+        "p99": 342,
+        "max": 342,
+        "mean": 234.77
+      },
+      "recovered": {
+        "count": 30,
+        "min": 46,
+        "p50": 170,
+        "p95": 275,
+        "p99": 282,
+        "max": 282,
+        "mean": 160.37
+      }
+    }
+  },
+  "failures": []
+}

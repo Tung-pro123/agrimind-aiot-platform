@@ -1,0 +1,40 @@
+{
+  "passed": true,
+  "verifiedAt": "2026-12-23T15:03:50.088Z",
+  "syntheticDatasetEvents": 250000,
+  "chunksReconciled": 50,
+  "pagesScanned": 302,
+  "elapsedMs": 1139,
+  "heapUsedMbSamples": [
+    16.41,
+    20.15,
+    39.63,
+    54.84,
+    66.8
+  ],
+  "legitimateHttpRetriesIgnoredAsNonDuplicates": 100,
+  "injectedFaultsDetectedExactly": {
+    "missingInRaw": 60,
+    "extraInOutbox": 3,
+    "duplicateInReceipts": 2,
+    "missingInWs": 5,
+    "extraInWs": 4,
+    "wsDuplicateFrames": 7
+  },
+  "boundedMismatchLog": {
+    "totalRecorded": 74,
+    "sampleCap": 50,
+    "samplesStored": 50,
+    "truncated": true
+  },
+  "checkpointResumeVerified": true,
+  "histogram250kSummary": {
+    "count": 250000,
+    "min": 0,
+    "p50": 225,
+    "p95": 430,
+    "p99": 445,
+    "max": 449,
+    "mean": 224.67
+  }
+}

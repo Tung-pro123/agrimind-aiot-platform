@@ -322,3 +322,494 @@ export function loadCheckpointMarker(filePath) {
   if (!filePath || !fs.existsSync(filePath)) return null;
   return JSON.parse(fs.readFileSync(filePath, "utf8"));
 }
+
+/**
+ * PR29 Chunked WebSocket Telemetry Tracker with strict post-takeChunk late-frame accounting
+ * (zero memory leak after chunk close, zero silently dropped late frames).
+ */
+export class ChunkedWsTracker {
+  constructor({ expectedTenant, bootId, chunkSize, mismatchLog = null, onTelemetryEvent = null }) {
+    this.expectedTenant = expectedTenant;
+    this.bootId = bootId;
+    this.chunkSize = chunkSize;
+    this.mismatchLog = mismatchLog;
+    this.onTelemetryEvent = onTelemetryEvent;
+
+    this.chunkSeen = new Map(); // chunkIdx -> Set<event_id>
+    this.chunkDups = new Map(); // chunkIdx -> count
+    this.closedChunks = new Set(); // evicted chunk indices
+    this.latencyHist = new LatencyHistogram();
+    this.alertArrivals = [];
+    this.crossTenantLeaks = 0;
+    this.lateAfterTakeChunkCount = 0;
+    this.lateAfterTakeChunkSamples = [];
+  }
+
+  handleMessage(msg, nowMs = Date.now()) {
+    if (!msg || typeof msg !== "object") return;
+    if (msg.type === "TELEMETRY_V2") {
+      if (msg.tenant_id !== this.expectedTenant) {
+        this.crossTenantLeaks += 1;
+        return;
+      }
+      const d = msg.data;
+      if (d?.boot_id === this.bootId && d?.event_id && Number.isInteger(d?.seq)) {
+        const cIdx = Math.floor(d.seq / this.chunkSize);
+        if (d.received_at) {
+          this.latencyHist.record(Math.max(0, nowMs - Date.parse(d.received_at)));
+        }
+        if (this.onTelemetryEvent) {
+          this.onTelemetryEvent({
+            eventId: String(d.event_id),
+            deviceId: String(d.device_id || ""),
+            bootId: String(d.boot_id),
+            seq: Number(d.seq),
+            receivedAtMs: d.received_at ? Date.parse(d.received_at) : null,
+            arrivedAtMs: nowMs,
+          });
+        }
+        if (this.closedChunks.has(cIdx)) {
+          this.lateAfterTakeChunkCount += 1;
+          const sample = {
+            eventId: String(d.event_id),
+            deviceId: String(d.device_id || ""),
+            seq: Number(d.seq),
+            chunkIdx: cIdx,
+            arrivedAtMs: nowMs,
+          };
+          if (this.lateAfterTakeChunkSamples.length < 50) {
+            this.lateAfterTakeChunkSamples.push(sample);
+          }
+          if (this.mismatchLog) {
+            this.mismatchLog.add({
+              kind: "WS_LATE_AFTER_TAKE_CHUNK",
+              tenantId: this.expectedTenant,
+              ...sample,
+            });
+          }
+          return;
+        }
+        let set = this.chunkSeen.get(cIdx);
+        if (!set) {
+          set = new Set();
+          this.chunkSeen.set(cIdx, set);
+        }
+        if (set.has(d.event_id)) {
+          this.chunkDups.set(cIdx, (this.chunkDups.get(cIdx) || 0) + 1);
+        } else {
+          set.add(d.event_id);
+        }
+      }
+    } else if (msg.type === "ALERT_V2") {
+      if (msg.tenant_id !== this.expectedTenant) {
+        this.crossTenantLeaks += 1;
+        return;
+      }
+      this.alertArrivals.push({
+        now: nowMs,
+        alert_id: msg.data?.alert_id || null,
+        signal_type: msg.data?.signal_type,
+        action: msg.data?.action,
+        device_id: msg.data?.device_id,
+        close_reason: msg.data?.close_reason || null,
+      });
+    }
+  }
+
+  getChunkCount(idx) {
+    return this.chunkSeen.get(idx) ? this.chunkSeen.get(idx).size : 0;
+  }
+
+  takeChunk(idx) {
+    const seen = this.chunkSeen.get(idx) || new Set();
+    const dups = this.chunkDups.get(idx) || 0;
+    this.chunkSeen.delete(idx);
+    this.chunkDups.delete(idx);
+    this.closedChunks.add(idx);
+    return { seen, dups };
+  }
+
+  getLateStats() {
+    return {
+      lateAfterTakeChunkCount: this.lateAfterTakeChunkCount,
+      lateAfterTakeChunkSamples: this.lateAfterTakeChunkSamples,
+      activeChunkMapSize: this.chunkSeen.size,
+    };
+  }
+}
+
+/**
+ * PR29 Exact Sample-ID DOM Observation Accountant.
+ *
+ * Replaces fragile decimal string matching ("70,10%" vs "70,1%" and 99s value wraparound)
+ * with exact `(event_id, boot_id, seq)` tracking from server ingest -> PostgreSQL -> WS -> Chrome DOM.
+ *
+ * Disjoint accounting invariant for every accepted probe sample:
+ *   `domObserved + timedOut + provenCoalesced + unexplainedMissing === accepted`
+ *
+ * A sample may ONLY be classified as `provenCoalesced` when `data-coalesced-ids` provides a verified
+ * superseding chain `event_id -> ... -> targetEventId` whose `targetEventId` ACTUALLY appeared in DOM
+ * and belongs to a newer sample (`target.seq > sample.seq` or `target.eventTimeMs >= sample.eventTimeMs`).
+ */
+export class DomObservationAccountant {
+  constructor({ deviceId, bootId, domDeadlineMs = 5000 } = {}) {
+    this.deviceId = deviceId || "";
+    this.bootId = bootId || "";
+    this.domDeadlineMs = domDeadlineMs;
+
+    this.samplesBySeq = new Map(); // seq -> record
+    this.seqByEventId = new Map(); // eventId -> seq
+    this.domObservedByEventId = new Map(); // eventId -> { observedAtNodeMs, receivedAtMs, eventTimeMs, bootId, seq }
+    this.coalescedEdges = new Map(); // oldEventId -> newEventId
+    this.unmatchedDomEvents = [];
+
+    this.clockSkewSamples = [];
+    this.newestValueAgeHist = new LatencyHistogram();
+    this.newestValueAgeSamples = []; // bounded per-second snapshots (max 300)
+    this.sentCount = 0;
+    this.persistedEventIds = new Set();
+    this.wsArrivedByEventId = new Map(); // eventId -> { arrivedAtMs, serverReceivedAtMs }
+  }
+
+  recordSent({ seq, bootId, sentAtMs, eventTimeIso, metrics = null }) {
+    this.sentCount += 1;
+    const rec = this.samplesBySeq.get(seq) || {
+      seq,
+      bootId: bootId || this.bootId,
+      sentAtMs,
+      eventTimeMs: eventTimeIso ? Date.parse(eventTimeIso) : null,
+      eventId: null,
+      serverReceivedAtMs: null,
+      persisted: false,
+      wsArrivedAtMs: null,
+      metrics,
+    };
+    rec.sentAtMs = sentAtMs;
+    if (eventTimeIso) rec.eventTimeMs = Date.parse(eventTimeIso);
+    if (bootId) rec.bootId = bootId;
+    if (metrics) rec.metrics = metrics;
+    this.samplesBySeq.set(seq, rec);
+  }
+
+  recordAccepted({ seq, bootId, eventId, serverReceivedAtMs, eventTimeIso }) {
+    if (!eventId) return;
+    const id = String(eventId);
+    const rec = this.samplesBySeq.get(seq) || {
+      seq,
+      bootId: bootId || this.bootId,
+      sentAtMs: serverReceivedAtMs || Date.now(),
+      eventTimeMs: eventTimeIso ? Date.parse(eventTimeIso) : null,
+      eventId: id,
+      serverReceivedAtMs: serverReceivedAtMs ?? null,
+      persisted: false,
+      wsArrivedAtMs: null,
+      metrics: null,
+    };
+    rec.eventId = id;
+    if (bootId) rec.bootId = bootId;
+    if (serverReceivedAtMs != null && Number.isFinite(serverReceivedAtMs)) {
+      rec.serverReceivedAtMs = serverReceivedAtMs;
+    }
+    if (eventTimeIso) rec.eventTimeMs = Date.parse(eventTimeIso);
+    if (this.persistedEventIds.has(id)) rec.persisted = true;
+    const earlyWs = this.wsArrivedByEventId.get(id);
+    if (earlyWs) {
+      if (rec.wsArrivedAtMs == null) rec.wsArrivedAtMs = earlyWs.arrivedAtMs;
+      if (rec.serverReceivedAtMs == null && earlyWs.serverReceivedAtMs != null) {
+        rec.serverReceivedAtMs = earlyWs.serverReceivedAtMs;
+      }
+    }
+    this.samplesBySeq.set(seq, rec);
+    this.seqByEventId.set(id, seq);
+  }
+
+  recordPersisted(eventId) {
+    if (!eventId) return;
+    const id = String(eventId);
+    this.persistedEventIds.add(id);
+    const seq = this.seqByEventId.get(id);
+    if (seq !== undefined) {
+      const rec = this.samplesBySeq.get(seq);
+      if (rec) rec.persisted = true;
+    }
+  }
+
+  recordWsArrival({ eventId, arrivedAtMs, serverReceivedAtMs = null }) {
+    if (!eventId) return;
+    const id = String(eventId);
+    if (!this.wsArrivedByEventId.has(id)) {
+      this.wsArrivedByEventId.set(id, { arrivedAtMs, serverReceivedAtMs });
+    }
+    const seq = this.seqByEventId.get(id);
+    if (seq !== undefined) {
+      const rec = this.samplesBySeq.get(seq);
+      if (rec) {
+        if (rec.wsArrivedAtMs == null) rec.wsArrivedAtMs = arrivedAtMs;
+        if (rec.serverReceivedAtMs == null && serverReceivedAtMs != null) {
+          rec.serverReceivedAtMs = serverReceivedAtMs;
+        }
+      }
+    }
+  }
+
+  getMedianClockSkewMs() {
+    if (!this.clockSkewSamples.length) return 0;
+    const sorted = [...this.clockSkewSamples].sort((a, b) => a - b);
+    return sorted[Math.floor(sorted.length / 2)];
+  }
+
+  recordClockSkew(browserNowMs, nodeNowMs) {
+    if (!Number.isFinite(browserNowMs) || !Number.isFinite(nodeNowMs)) return;
+    const skew = Math.round(browserNowMs - nodeNowMs);
+    this.clockSkewSamples.push(skew);
+    if (this.clockSkewSamples.length > 500) this.clockSkewSamples.shift();
+  }
+
+  recordDomMutation({
+    eventId,
+    bootId = "",
+    seq = null,
+    receivedAtIso = "",
+    eventTimeIso = "",
+    coalescedIdsStr = "",
+    observedAtBrowserMs,
+    clockSkewMs = 0,
+  }) {
+    if (coalescedIdsStr) {
+      for (const pair of String(coalescedIdsStr).split(",")) {
+        const idx = pair.indexOf("->");
+        if (idx > 0) {
+          const oldId = pair.slice(0, idx).trim();
+          const newId = pair.slice(idx + 2).trim();
+          if (oldId && newId && oldId !== newId) {
+            this.coalescedEdges.set(oldId, newId);
+          }
+        }
+      }
+    }
+    if (!eventId) return;
+    const id = String(eventId).trim();
+    if (!id) return;
+    if (this.bootId && bootId && bootId !== this.bootId) return;
+
+    const observedAtNodeMs = Math.round(observedAtBrowserMs - (Number(clockSkewMs) || 0));
+    if (!this.domObservedByEventId.has(id)) {
+      this.domObservedByEventId.set(id, {
+        eventId: id,
+        bootId: bootId || "",
+        seq: seq !== null && seq !== "" && Number.isFinite(Number(seq)) ? Number(seq) : null,
+        receivedAtMs: receivedAtIso ? Date.parse(receivedAtIso) : null,
+        eventTimeMs: eventTimeIso ? Date.parse(eventTimeIso) : null,
+        observedAtNodeMs,
+      });
+    }
+  }
+
+  recordNewestValueAgeTick({ sec, nowNodeMs, cardEventId, cardEventTimeIso, cardReceivedAtIso }) {
+    const evMs = cardEventTimeIso ? Date.parse(cardEventTimeIso) : NaN;
+    const rxMs = cardReceivedAtIso ? Date.parse(cardReceivedAtIso) : NaN;
+    const ageMs = Number.isFinite(evMs) ? Math.max(0, Math.round(nowNodeMs - evMs)) : null;
+    const rxAgeMs = Number.isFinite(rxMs) ? Math.max(0, Math.round(nowNodeMs - rxMs)) : null;
+    if (ageMs !== null) this.newestValueAgeHist.record(ageMs);
+    if (this.newestValueAgeSamples.length < 300) {
+      this.newestValueAgeSamples.push({
+        sec,
+        cardEventId: cardEventId || null,
+        newestValueAgeMs: ageMs,
+        newestReceivedAgeMs: rxAgeMs,
+      });
+    }
+  }
+
+  _resolveProvenSuperseder(sample) {
+    if (!sample.eventId) return null;
+    let cur = sample.eventId;
+    const visited = new Set([cur]);
+    for (let hop = 0; hop < 25; hop++) {
+      const next = this.coalescedEdges.get(cur);
+      if (!next || visited.has(next)) return null;
+      visited.add(next);
+      const obs = this.domObservedByEventId.get(next);
+      if (obs) {
+        // Must prove the superseding rendered sample is genuinely newer!
+        const targetSeq = obs.seq ?? this.seqByEventId.get(next);
+        const newerBySeq = targetSeq != null && targetSeq > sample.seq;
+        const newerByTime =
+          obs.eventTimeMs != null && sample.eventTimeMs != null && obs.eventTimeMs >= sample.eventTimeMs;
+        if (newerBySeq || newerByTime) {
+          return {
+            supersededEventId: sample.eventId,
+            supersededSeq: sample.seq,
+            byEventId: next,
+            bySeq: targetSeq ?? null,
+            hops: hop + 1,
+          };
+        }
+        return null;
+      }
+      cur = next;
+    }
+    return null;
+  }
+
+  summarize() {
+    const serverReceivedToDomHist = new LatencyHistogram();
+    const clientSentToDomHist = new LatencyHistogram();
+    const wsToDomHist = new LatencyHistogram();
+
+    let accepted = 0;
+    let persisted = 0;
+    let wsArrived = 0;
+    let domObserved = 0;
+    let timedOut = 0;
+    let provenCoalesced = 0;
+    let unexplainedMissing = 0;
+
+    const provenCoalescedSamples = [];
+    const timedOutSamples = [];
+    const unexplainedMissingSamples = [];
+
+    const ordered = Array.from(this.samplesBySeq.values()).sort((a, b) => a.seq - b.seq);
+    for (const s of ordered) {
+      if (!s.eventId) continue;
+      accepted += 1;
+      if (s.persisted || this.persistedEventIds.has(s.eventId)) persisted += 1;
+      if (s.wsArrivedAtMs != null) wsArrived += 1;
+
+      const obs = this.domObservedByEventId.get(s.eventId);
+      if (obs) {
+        const baseServerMs = s.serverReceivedAtMs ?? obs.receivedAtMs ?? s.sentAtMs;
+        const srvToDom = Math.max(0, obs.observedAtNodeMs - baseServerMs);
+        const sentToDom = Math.max(0, obs.observedAtNodeMs - s.sentAtMs);
+        serverReceivedToDomHist.record(srvToDom);
+        clientSentToDomHist.record(sentToDom);
+        if (s.wsArrivedAtMs != null) {
+          wsToDomHist.record(Math.max(0, obs.observedAtNodeMs - s.wsArrivedAtMs));
+        }
+        if (srvToDom > this.domDeadlineMs) {
+          timedOut += 1;
+          if (timedOutSamples.length < 30) {
+            timedOutSamples.push({ seq: s.seq, eventId: s.eventId, serverReceivedToDomMs: srvToDom });
+          }
+        } else {
+          domObserved += 1;
+        }
+        continue;
+      }
+
+      const proof = this._resolveProvenSuperseder(s);
+      if (proof) {
+        provenCoalesced += 1;
+        if (provenCoalescedSamples.length < 30) provenCoalescedSamples.push(proof);
+      } else {
+        unexplainedMissing += 1;
+        if (unexplainedMissingSamples.length < 30) {
+          unexplainedMissingSamples.push({
+            seq: s.seq,
+            eventId: s.eventId,
+            wsArrived: s.wsArrivedAtMs != null,
+            persisted: Boolean(s.persisted || this.persistedEventIds.has(s.eventId)),
+          });
+        }
+      }
+    }
+
+    const sortedSkew = [...this.clockSkewSamples].sort((a, b) => a - b);
+    const clockSkewMs = sortedSkew.length
+      ? {
+          samples: sortedSkew.length,
+          min: sortedSkew[0],
+          median: sortedSkew[Math.floor(sortedSkew.length / 2)],
+          max: sortedSkew[sortedSkew.length - 1],
+        }
+      : { samples: 0, min: 0, median: 0, max: 0 };
+
+    const directDomObservedPct = accepted > 0 ? Number(((domObserved / accepted) * 100).toFixed(2)) : 0;
+    const accountedCoveragePct =
+      accepted > 0 ? Number((((domObserved + provenCoalesced) / accepted) * 100).toFixed(2)) : 0;
+
+    return {
+      deviceId: this.deviceId,
+      bootId: this.bootId,
+      domDeadlineMs: this.domDeadlineMs,
+      counts: {
+        sent: this.sentCount,
+        accepted,
+        persisted,
+        wsArrived,
+        domObserved,
+        provenCoalesced,
+        timedOut,
+        unexplainedMissing,
+      },
+      accountingInvariantHolds: domObserved + provenCoalesced + timedOut + unexplainedMissing === accepted,
+      directDomObservedPct,
+      accountedCoveragePct,
+      serverReceivedToDomMs: serverReceivedToDomHist.summary(),
+      clientSentToDomMs: clientSentToDomHist.summary(),
+      wsToDomMs: wsToDomHist.summary(),
+      newestValueAgePerSecMs: this.newestValueAgeHist.summary(),
+      newestValueAgeSampleCount: this.newestValueAgeSamples.length,
+      clockSkewMs,
+      provenCoalescedSamples,
+      timedOutSamples,
+      unexplainedMissingSamples,
+    };
+  }
+}
+
+/**
+ * PR29 Strict DOM Acceptance Gate.
+ * - When `measureDom === false`: NEVER claims PASS and NEVER conflates skipped measurement with packet loss;
+ *   explicitly returns `status: "NOT_MEASURED"`. If `requireDomMeasurement === true`, rejects acceptance!
+ * - When `measureDom === true`: rejects PASS if ANY sample is `unexplainedMissing > 0` or `timedOut > 0`,
+ *   if direct DOM observation ratio is below floor, or if p95/p99 exceed thresholds.
+ */
+export function evaluateDomAcceptance({
+  measureDom,
+  summary,
+  requireDomMeasurement = false,
+  minDirectObservedRatio = 0.5,
+  targetP95Ms = 2000,
+  targetP99Ms = 5000,
+}) {
+  if (!measureDom) {
+    return {
+      status: "NOT_MEASURED",
+      measured: false,
+      passed: requireDomMeasurement ? false : null,
+      reason: "Chưa đo giao diện DOM (MEASURE_DOM=0). Không suy diễn là mất bản tin.",
+      targetP95Ms,
+      targetP99Ms,
+      actual: null,
+    };
+  }
+  const failures = [];
+  if (!summary || !summary.counts || summary.counts.accepted === 0) {
+    failures.push("NO_ACCEPTED_PROBE_SAMPLES");
+  } else {
+    const c = summary.counts;
+    if (c.domObserved === 0) failures.push("ZERO_DOM_OBSERVATIONS");
+    if (c.unexplainedMissing > 0) failures.push(`UNEXPLAINED_MISSING_DOM:${c.unexplainedMissing}`);
+    if (c.timedOut > 0) failures.push(`TIMED_OUT_DOM:${c.timedOut}`);
+    if (summary.directDomObservedPct < minDirectObservedRatio * 100) {
+      failures.push(`LOW_DIRECT_DOM_COVERAGE:${summary.directDomObservedPct}%<${minDirectObservedRatio * 100}%`);
+    }
+    if (summary.serverReceivedToDomMs.p95 > targetP95Ms) {
+      failures.push(`DOM_P95_EXCEEDED:${summary.serverReceivedToDomMs.p95}ms>${targetP95Ms}ms`);
+    }
+    if (summary.serverReceivedToDomMs.p99 > targetP99Ms) {
+      failures.push(`DOM_P99_EXCEEDED:${summary.serverReceivedToDomMs.p99}ms>${targetP99Ms}ms`);
+    }
+  }
+  const passed = failures.length === 0;
+  return {
+    status: passed ? "PASS" : "FAIL",
+    measured: true,
+    passed,
+    failures,
+    targetP95Ms,
+    targetP99Ms,
+    actual: summary,
+  };
+}
