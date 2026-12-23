@@ -133,7 +133,7 @@ class CapabilitySignalDetectorV2:
         self.confirm_samples = confirm_samples
         self.max_gap_sec = max_gap_sec
         self.recover_samples = recover_samples
-        self._seen_ids = OrderedDedupSet(max_size=100_000)
+        self._seen_ids = OrderedDedupSet(max_size=20_000)
         # Active binding per device stream: {(tenant, source, device): (farm, zone, binding_version)}
         self._device_binding: dict[tuple[str, str, str], tuple[str, str | None, int]] = {}
         # Rule state keyed by (tenant, source, farm, zone, binding_version, device, family)
@@ -393,6 +393,68 @@ class CapabilitySignalDetectorV2:
         self._state = {tuple(json.loads(k)): dict(v) for k, v in (data.get("state") or {}).items()}
 
 
+def _new_win_acc() -> dict[str, Any]:
+    return {"c": 0, "m": {}}
+
+
+def _acc_add_sample(acc: dict[str, Any], ev_ts: float, metrics: dict[str, Any]) -> None:
+    acc["c"] += 1
+    m_map = acc["m"]
+    for k, v in (metrics or {}).items():
+        if _num(v):
+            fv = float(v)
+            slot = m_map.get(k)
+            if slot is None:
+                # [count, sum, min, max, first_ts, first_val, last_ts, last_val]
+                m_map[k] = [1, fv, fv, fv, ev_ts, fv, ev_ts, fv]
+            else:
+                slot[0] += 1
+                slot[1] += fv
+                if fv < slot[2]:
+                    slot[2] = fv
+                if fv > slot[3]:
+                    slot[3] = fv
+                if ev_ts < slot[4]:
+                    slot[4] = ev_ts
+                    slot[5] = fv
+                if ev_ts >= slot[6]:
+                    slot[6] = ev_ts
+                    slot[7] = fv
+
+
+def _acc_finalize_metrics(acc: dict[str, Any]) -> dict[str, float]:
+    computed: dict[str, float] = {}
+    for k, slot in (acc.get("m") or {}).items():
+        n, total, mn, mx, _fts, fval, _lts, lval = slot
+        if n > 0:
+            computed[f"{k}_avg"] = round(total / n, 2)
+            computed[f"{k}_min"] = round(mn, 2)
+            computed[f"{k}_max"] = round(mx, 2)
+            computed[f"{k}_trend"] = round(lval - fval, 2)
+    return computed
+
+
+def _clone_acc(raw_bucket: Any) -> dict[str, Any]:
+    """Deep-copies an incremental accumulator, seamlessly converting legacy event-list checkpoints."""
+    if isinstance(raw_bucket, dict) and "c" in raw_bucket and "m" in raw_bucket:
+        return {
+            "c": int(raw_bucket["c"]),
+            "m": {k: list(slot) for k, slot in (raw_bucket["m"] or {}).items()},
+        }
+    # Backward compatibility for pre-PR20 checkpoints storing raw event lists
+    acc = _new_win_acc()
+    if isinstance(raw_bucket, list):
+        for ev in raw_bucket:
+            if isinstance(ev, dict):
+                ts = _iso_to_epoch(ev.get("event_time")) or 0.0
+                _acc_add_sample(acc, ts, ev.get("metrics") or {})
+    return acc
+
+
+def _compact_metrics(metrics: dict[str, Any] | None) -> dict[str, float]:
+    return {k: float(v) for k, v in (metrics or {}).items() if _num(v)}
+
+
 class ScopedWindowManagerV2:
     """Computes TUMBLING_1M, SLIDING_10M (step 60s), and HOURLY_1H windows strictly scoped by
     (tenant_id, source, farm_id, zone_id, binding_version, device_id, crop_profile_version).
@@ -403,6 +465,9 @@ class ScopedWindowManagerV2:
       do NOT re-open or re-emit a closed window (R01).
     - Advancing a device's stream watermark flushes ALL prior open scopes for that device (R05),
       preventing old zone/profile windows from hanging indefinitely.
+    - PR20: Uses O(1) incremental accumulators for TUMBLING_1M and HOURLY_1H and compact
+      numeric-only tuples for SLIDING_10M, dramatically cutting checkpoint size & serialization cost
+      while preserving exact out-of-order accuracy.
     """
 
     def __init__(self, tumbling_sec: int = 60, sliding_sec: int = 600, sliding_step_sec: int = 60, hourly_sec: int = 3600):
@@ -411,31 +476,22 @@ class ScopedWindowManagerV2:
         self.sliding_step_sec = sliding_step_sec
         self.hourly_sec = hourly_sec
 
-        self._tumbling: dict[tuple, dict[int, list[dict[str, Any]]]] = {}
-        self._hourly: dict[tuple, dict[int, list[dict[str, Any]]]] = {}
-        self._sliding_buf: dict[tuple, list[tuple[float, dict[str, Any]]]] = {}
+        self._tumbling: dict[tuple, dict[int, dict[str, Any]]] = {}
+        self._hourly: dict[tuple, dict[int, dict[str, Any]]] = {}
+        self._sliding_buf: dict[tuple, list[tuple[float, dict[str, float]]]] = {}
         self._last_slide: dict[tuple, float] = {}
         # Tracks all active scopes belonging to a device stream (tenant, source, device) for R05 flushing
         self._stream_scopes: dict[tuple[str, str, str], set[tuple]] = {}
         # Tracks highest closed window_end per (stream_key, window_type) to enforce R01 immutability
         self._closed_watermark: dict[tuple[str, str, str, str], float] = {}
-        self._seen_events = OrderedDedupSet(max_size=100_000)
+        self._seen_events = OrderedDedupSet(max_size=20_000)
         self.late_dropped_from_closed = 0
 
-    def _aggregate_metrics(self, events: list[dict[str, Any]]) -> dict[str, float]:
-        series: dict[str, list[float]] = {}
-        ordered = sorted(events, key=lambda e: _iso_to_epoch(e.get("event_time")) or 0.0)
-        for ev in ordered:
-            for k, v in (ev.get("metrics") or {}).items():
-                if _num(v):
-                    series.setdefault(k, []).append(float(v))
-        computed: dict[str, float] = {}
-        for k, vals in series.items():
-            computed[f"{k}_avg"] = round(sum(vals) / len(vals), 2)
-            computed[f"{k}_min"] = round(min(vals), 2)
-            computed[f"{k}_max"] = round(max(vals), 2)
-            computed[f"{k}_trend"] = round(vals[-1] - vals[0], 2)
-        return computed
+    def _aggregate_sliding(self, pairs: list[tuple[float, dict[str, float]]]) -> dict[str, float]:
+        acc = _new_win_acc()
+        for ts, metrics in pairs:
+            _acc_add_sample(acc, ts, metrics)
+        return _acc_finalize_metrics(acc)
 
     def observe(self, event: dict[str, Any], watermark: float, crop_profile_version: int | None = None) -> list[dict[str, Any]]:
         ev_ts = _iso_to_epoch(event.get("event_time"))
@@ -453,16 +509,22 @@ class ScopedWindowManagerV2:
         if ev_id and not self._seen_events.add(f"{tenant_id}|{source}|{device_id}|{ev_id}"):
             return []
 
+        compact_m = _compact_metrics(event.get("metrics"))
         stream_key = (tenant_id, source, device_id)
         scope = (tenant_id, source, farm_id, zone_id, binding_ver, device_id, crop_profile_version)
         self._stream_scopes.setdefault(stream_key, set()).add(scope)
 
-        # 1. Tumbling 1m [start, end) — R01: skip if window already closed!
+        # 1. Tumbling 1m [start, end) — R01 immutable after close; PR20 O(1) incremental accumulator!
         t_idx = int(math.floor(ev_ts / self.tumbling_sec))
         t_end = (t_idx + 1) * self.tumbling_sec
         closed_t = self._closed_watermark.get((*stream_key, "TUMBLING_1M"), 0.0)
         if t_end > watermark and t_end > closed_t:
-            self._tumbling.setdefault(scope, {}).setdefault(t_idx, []).append(event)
+            t_map = self._tumbling.setdefault(scope, {})
+            acc = t_map.get(t_idx)
+            if acc is None:
+                acc = _new_win_acc()
+                t_map[t_idx] = acc
+            _acc_add_sample(acc, ev_ts, compact_m)
         else:
             self.late_dropped_from_closed += 1
 
@@ -471,12 +533,17 @@ class ScopedWindowManagerV2:
         h_end = (h_idx + 1) * self.hourly_sec
         closed_h = self._closed_watermark.get((*stream_key, "HOURLY_1H"), 0.0)
         if h_end > watermark and h_end > closed_h:
-            self._hourly.setdefault(scope, {}).setdefault(h_idx, []).append(event)
+            h_map = self._hourly.setdefault(scope, {})
+            h_acc = h_map.get(h_idx)
+            if h_acc is None:
+                h_acc = _new_win_acc()
+                h_map[h_idx] = h_acc
+            _acc_add_sample(h_acc, ev_ts, compact_m)
 
-        # 3. Sliding 10m buffer — admit if not older than retention cutoff
+        # 3. Sliding 10m compact buffer — admit if not older than retention cutoff
         if ev_ts >= watermark - self.sliding_sec:
             buf = self._sliding_buf.setdefault(scope, [])
-            buf.append((ev_ts, event))
+            buf.append((ev_ts, compact_m))
 
         # R05: Flush ALL open scopes belonging to this device stream (not just current scope!)
         return self.flush_stream(stream_key, watermark)
@@ -552,12 +619,22 @@ class ScopedWindowManagerV2:
             w_start = win_idx * self.tumbling_sec
             w_end = w_start + self.tumbling_sec
             if watermark >= w_end:
-                recs = t_map.pop(win_idx)
+                acc = t_map.pop(win_idx)
                 prev_closed = self._closed_watermark.get((*stream_key, "TUMBLING_1M"), 0.0)
                 if w_end > prev_closed:
                     self._closed_watermark[(*stream_key, "TUMBLING_1M")] = float(w_end)
                 partial = force_partial or (tumbling_scope_counts.get(win_idx, 1) > 1)
-                emitted.append(self._build_window(scope, "TUMBLING_1M", w_start, w_end, recs, is_partial=partial))
+                emitted.append(
+                    self._build_window(
+                        scope,
+                        "TUMBLING_1M",
+                        w_start,
+                        w_end,
+                        int(acc["c"]),
+                        _acc_finalize_metrics(acc),
+                        is_partial=partial,
+                    )
+                )
 
         # 2. Sliding 10m (step 60s) — strict half-open [w_start, w_end) (R06!)
         last_s = self._last_slide.get(scope)
@@ -567,7 +644,7 @@ class ScopedWindowManagerV2:
             w_end = watermark
             w_start = w_end - self.sliding_sec
             buf = self._sliding_buf.get(scope, [])
-            recs = [ev for ts, ev in buf if w_start <= ts < w_end]
+            recs = [(ts, m) for ts, m in buf if w_start <= ts < w_end]
             if recs:
                 overlapping_scopes = sum(
                     1
@@ -576,11 +653,19 @@ class ScopedWindowManagerV2:
                 )
                 partial = force_partial or (overlapping_scopes > 1)
                 emitted.append(
-                    self._build_window(scope, f"SLIDING_{self.sliding_sec // 60}M", w_start, w_end, recs, is_partial=partial)
+                    self._build_window(
+                        scope,
+                        f"SLIDING_{self.sliding_sec // 60}M",
+                        w_start,
+                        w_end,
+                        len(recs),
+                        self._aggregate_sliding(recs),
+                        is_partial=partial,
+                    )
                 )
             self._last_slide[scope] = watermark
             cutoff = watermark - self.sliding_sec - 30.0
-            self._sliding_buf[scope] = [(ts, ev) for ts, ev in buf if ts >= cutoff]
+            self._sliding_buf[scope] = [(ts, m) for ts, m in buf if ts >= cutoff]
 
         # 3. Hourly 1h: close when watermark >= w_end
         h_map = self._hourly.get(scope, {})
@@ -588,12 +673,22 @@ class ScopedWindowManagerV2:
             w_start = win_idx * self.hourly_sec
             w_end = w_start + self.hourly_sec
             if watermark >= w_end:
-                recs = h_map.pop(win_idx)
+                acc = h_map.pop(win_idx)
                 prev_closed = self._closed_watermark.get((*stream_key, "HOURLY_1H"), 0.0)
                 if w_end > prev_closed:
                     self._closed_watermark[(*stream_key, "HOURLY_1H")] = float(w_end)
                 partial = force_partial or (hourly_scope_counts.get(win_idx, 1) > 1)
-                emitted.append(self._build_window(scope, "HOURLY_1H", w_start, w_end, recs, is_partial=partial))
+                emitted.append(
+                    self._build_window(
+                        scope,
+                        "HOURLY_1H",
+                        w_start,
+                        w_end,
+                        int(acc["c"]),
+                        _acc_finalize_metrics(acc),
+                        is_partial=partial,
+                    )
+                )
 
         return emitted
 
@@ -615,7 +710,8 @@ class ScopedWindowManagerV2:
         win_type: str,
         w_start: float,
         w_end: float,
-        recs: list[dict[str, Any]],
+        record_count: int,
+        metrics: dict[str, float],
         *,
         is_partial: bool = False,
     ) -> dict[str, Any]:
@@ -640,19 +736,20 @@ class ScopedWindowManagerV2:
             "window_start": w_start_iso,
             "window_end": w_end_iso,
             "crop_profile_version": profile_ver,
-            "record_count": len(recs),
-            "metrics": self._aggregate_metrics(recs),
+            "record_count": record_count,
+            "metrics": metrics,
             "anomalies": [],
         }
 
     def dump_state(self) -> dict[str, Any]:
         def enc(sc: tuple) -> str:
-            return json.dumps(list(sc))
+            return json.dumps(list(sc), separators=(",", ":"))
 
         return {
-            "tumbling": {enc(sc): {str(idx): recs for idx, recs in m.items()} for sc, m in self._tumbling.items()},
-            "hourly": {enc(sc): {str(idx): recs for idx, recs in m.items()} for sc, m in self._hourly.items()},
-            "sliding_buf": {enc(sc): [[ts, ev] for ts, ev in buf] for sc, buf in self._sliding_buf.items()},
+            "fmt": "inc_v1",
+            "tumbling": {enc(sc): {str(idx): acc for idx, acc in m.items()} for sc, m in self._tumbling.items()},
+            "hourly": {enc(sc): {str(idx): acc for idx, acc in m.items()} for sc, m in self._hourly.items()},
+            "sliding_buf": {enc(sc): [[ts, m] for ts, m in buf] for sc, buf in self._sliding_buf.items()},
             "last_slide": {enc(sc): v for sc, v in self._last_slide.items()},
             "stream_scopes": {enc(sk): [list(sc) for sc in scs] for sk, scs in self._stream_scopes.items()},
             "closed_watermark": {enc(k): v for k, v in self._closed_watermark.items()},
@@ -665,14 +762,26 @@ class ScopedWindowManagerV2:
             return tuple(json.loads(s))
 
         self._tumbling = {
-            dec(sc): {int(idx): list(recs) for idx, recs in m.items()} for sc, m in (data.get("tumbling") or {}).items()
+            dec(sc): {int(idx): _clone_acc(bucket) for idx, bucket in m.items()}
+            for sc, m in (data.get("tumbling") or {}).items()
         }
         self._hourly = {
-            dec(sc): {int(idx): list(recs) for idx, recs in m.items()} for sc, m in (data.get("hourly") or {}).items()
+            dec(sc): {int(idx): _clone_acc(bucket) for idx, bucket in m.items()}
+            for sc, m in (data.get("hourly") or {}).items()
         }
-        self._sliding_buf = {
-            dec(sc): [(float(ts), ev) for ts, ev in buf] for sc, buf in (data.get("sliding_buf") or {}).items()
-        }
+        loaded_sliding: dict[tuple, list[tuple[float, dict[str, float]]]] = {}
+        for sc_raw, buf in (data.get("sliding_buf") or {}).items():
+            items: list[tuple[float, dict[str, float]]] = []
+            for pair in buf:
+                ts = float(pair[0])
+                second = pair[1]
+                # Backward compatible with both legacy full event dict and compact numeric metrics dict
+                if isinstance(second, dict) and "schema_version" in second and isinstance(second.get("metrics"), dict):
+                    items.append((ts, _compact_metrics(second.get("metrics"))))
+                elif isinstance(second, dict):
+                    items.append((ts, _compact_metrics(second)))
+            loaded_sliding[dec(sc_raw)] = items
+        self._sliding_buf = loaded_sliding
         self._last_slide = {dec(sc): float(v) for sc, v in (data.get("last_slide") or {}).items()}
         self._stream_scopes = {
             dec(sk): {tuple(sc) for sc in scs} for sk, scs in (data.get("stream_scopes") or {}).items()
@@ -915,9 +1024,15 @@ def _load_pg_checkpoint(conn, group_id: str, topic: str, partition: int) -> tupl
         raise
 
 
-def _save_pg_checkpoint(conn, group_id: str, topic: str, partition: int, offset: int, state: dict[str, Any]) -> None:
+def _save_pg_checkpoint(conn, group_id: str, topic: str, partition: int, offset: int, state: dict[str, Any]) -> tuple[int, float, float]:
     """Atomically persists partition checkpoint with monotonic offset guard (R08/R09).
+    Returns (payload_bytes, serialize_ms, db_write_ms) for PR20 telemetry.
     Any DB error rolls back and propagates so Kafka offset is NEVER committed before durable save."""
+    t_ser0 = time.perf_counter()
+    serialized = json.dumps(state, separators=(",", ":"))
+    serialize_ms = (time.perf_counter() - t_ser0) * 1000.0
+    payload_bytes = len(serialized.encode("utf-8"))
+    t_db0 = time.perf_counter()
     try:
         with conn.cursor() as cur:
             cur.execute(
@@ -930,13 +1045,14 @@ def _save_pg_checkpoint(conn, group_id: str, topic: str, partition: int, offset:
                     updated_at = now()
                 WHERE stream_checkpoints.last_offset <= EXCLUDED.last_offset
                 """,
-                (group_id, topic, partition, offset, json.dumps(state)),
+                (group_id, topic, partition, offset, serialized),
             )
             if isinstance(cur.rowcount, int) and cur.rowcount == 0:
                 raise StalePartitionCheckpointError(
                     f"Refused stale checkpoint overwrite for {group_id}:{topic}:{partition} at offset {offset}"
                 )
         conn.commit()
+        return payload_bytes, round(serialize_ms, 2), round((time.perf_counter() - t_db0) * 1000.0, 2)
     except Exception:
         try:
             conn.rollback()

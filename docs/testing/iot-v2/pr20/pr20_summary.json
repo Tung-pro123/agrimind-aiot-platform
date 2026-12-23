@@ -1,0 +1,72 @@
+{
+  "pr": "PR20",
+  "checkpointOptimization": {
+    "method": "O(1) incremental accumulators for TUMBLING_1M/HOURLY_1H + compact numeric-only tuples for SLIDING_10M + bounded OrderedDedupSet (20k)",
+    "beforeBytesAndMs": {
+      "15s": { "bytes": 203746, "serializeMs": 3.17 },
+      "60s": { "bytes": 788296, "serializeMs": 11.07 },
+      "300s": { "bytes": 2940762, "serializeMs": 37.13 },
+      "600s": { "bytes": 5631763, "serializeMs": 75.97 }
+    },
+    "afterBytesAndMs": {
+      "15s": { "bytes": 37242, "serializeMs": 2.77 },
+      "60s": { "bytes": 105253, "serializeMs": 1.49 },
+      "300s": { "bytes": 472340, "serializeMs": 6.69 },
+      "600s": { "bytes": 931358, "serializeMs": 12.53 }
+    },
+    "reductionAt600sPct": 83.46
+  },
+  "ingestOptimization": {
+    "rootCausesFound": [
+      "PG workerPool max=12 queued 88/100 concurrent 1 Hz requests (Tenant B queued behind 80 Tenant A requests)",
+      "Per-packet SELECT COUNT(*) FROM outbox, redundant device_bindings query for active live samples, and per-packet UPDATE device_credentials row lock"
+    ],
+    "changes": [
+      "Raised PG_WORKER_POOL_MAX default 12 -> 32 and PG_APP_POOL_MAX 20 -> 30 with poolWaitMs instrumentation",
+      "1s TTL cache for outbox backlog check, active-binding fast-path (still falls back to historical lookup for backfill < effective_from), and 30s throttle for credential last_used_at write"
+    ]
+  },
+  "benchmarksStrictAcceptance": {
+    "load10DevAFirst": {
+      "completenessPct": 100,
+      "serverPersistP95Ms": { "A": 45, "B": 45 },
+      "clientHttpRttP95Ms": { "A": 133, "B": 139 },
+      "wsE2eP95Ms": { "A": 224, "B": 227 },
+      "alertConfirmToWsMs": 114,
+      "pgPoolWaitP95Ms": 1,
+      "scheduleLagMaxMs": 14,
+      "allSloPassed": true
+    },
+    "load100DevAFirst": {
+      "completenessPct": 100,
+      "nominalVsPersistedVsWs": { "A": "1200/1200/1200", "B": "300/300/300" },
+      "serverPersistP95Ms": { "A": 91, "B": 180 },
+      "clientHttpRttP95Ms": { "A": 240, "B": 313 },
+      "wsE2eP95Ms": { "A": 279, "B": 274 },
+      "wsE2eP99Ms": { "A": 305, "B": 276 },
+      "alertConfirmToWsMs": 233,
+      "pgPoolWaitP95Ms": 76,
+      "scheduleLagMaxMs": 16,
+      "actualPacketsPerSec": 105.58,
+      "allSloPassed": true
+    },
+    "load100DevReverseBFirst": {
+      "completenessPct": 100,
+      "nominalVsPersistedVsWs": { "A": "1200/1200/1200", "B": "300/300/300" },
+      "serverPersistP95Ms": { "A": 114, "B": 89 },
+      "clientHttpRttP95Ms": { "A": 231, "B": 202 },
+      "wsE2eP95Ms": { "A": 271, "B": 194 },
+      "wsE2eP99Ms": { "A": 317, "B": 251 },
+      "alertConfirmToWsMs": 137,
+      "pgPoolWaitP95Ms": 70,
+      "scheduleLagMaxMs": 15,
+      "actualPacketsPerSec": 104.93,
+      "allSloPassed": true
+    }
+  },
+  "notYetRun": [
+    "100 devices + 50 real concurrent browsers for 30 minutes (180,000 nominal packets) and 8-hour soak",
+    "1,000-device scale survey"
+  ],
+  "recordedAt": "2026-12-23T11:18:00Z"
+}

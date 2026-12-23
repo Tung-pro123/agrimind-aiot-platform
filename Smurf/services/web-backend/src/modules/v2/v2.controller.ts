@@ -93,7 +93,8 @@ export class V2Controller {
     this.requireTenant(req);
     const outbox = await this.outboxRelay.getOutboxStats();
     const sorted = [...this.ingest.stats.ingestLatenciesMs].sort((a, b) => a - b);
-    const pct = (p: number) => (sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))] : 0);
+    const sortedTx = [...this.ingest.stats.txLatenciesMs].sort((a, b) => a - b);
+    const pct = (arr: number[], p: number) => (arr.length ? arr[Math.min(arr.length - 1, Math.floor(arr.length * p))] : 0);
     return {
       ingest: {
         accepted: this.ingest.stats.accepted,
@@ -101,8 +102,11 @@ export class V2Controller {
         conflicts: this.ingest.stats.conflicts,
         rejected: this.ingest.stats.rejected,
         rateLimited: this.ingest.stats.rateLimited,
-        latencyMs: { p50: pct(0.5), p95: pct(0.95), p99: pct(0.99), samples: sorted.length },
+        outboxIntegrityErrors: this.ingest.stats.outboxIntegrityErrors,
+        latencyMs: { p50: pct(sorted, 0.5), p95: pct(sorted, 0.95), p99: pct(sorted, 0.99), samples: sorted.length },
+        txLatencyMs: { p50: pct(sortedTx, 0.5), p95: pct(sortedTx, 0.95), p99: pct(sortedTx, 0.99), samples: sortedTx.length },
       },
+      pgPool: this.pg.getPoolMetrics(),
       outbox,
       wsClients: this.eventsGateway.getClientCount(),
       kafka: this.kafkaService.getConnectionStatus(),
