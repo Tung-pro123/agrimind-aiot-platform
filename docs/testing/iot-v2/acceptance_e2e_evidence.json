@@ -1,9 +1,9 @@
 {
-  "runAt": "2026-12-23T10:35:20.018Z",
+  "runAt": "2026-12-23T11:11:58.659Z",
   "results": {
     "T01": {
       "status": "Đạt",
-      "detail": "Guest=401, ADMIN/EXPERT=403 on private v2 routes, legacy v1=410 Gone, tenants=(tenant-20, tenant-21)"
+      "detail": "Guest=401, ADMIN/EXPERT=403 on private v2 routes, legacy v1=410 Gone, tenants=(tenant-32, tenant-33)"
     },
     "T03": {
       "status": "Đạt",
@@ -43,7 +43,7 @@
     },
     "T20": {
       "status": "Đạt",
-      "detail": "Privacy export scoped strictly to tenant-21 (2 devices, 65 raw rows)"
+      "detail": "Privacy export scoped strictly to tenant-33 (2 devices, 65 raw rows)"
     },
     "T10": {
       "status": "Đạt",

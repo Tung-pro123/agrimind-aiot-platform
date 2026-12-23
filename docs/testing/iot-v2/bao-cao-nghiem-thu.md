@@ -116,3 +116,28 @@ Tệp bằng chứng JSON lưu tại `docs/testing/iot-v2/`:
 - [load_100dev_15s.json](load_100dev_15s.json)
 - [migration_t19_evidence.json](migration_t19_evidence.json)
 - [t20_backup_restore.json](t20_backup_restore.json)
+
+---
+
+## 7. Đợt cập nhật sau PR17 (PR18–PR22 · Sửa R07–R10, Tối ưu hiệu năng, T15 Đa Gateway, T17 Ollama Thật & T20 Tiếp tục sau khôi phục)
+
+Mốc gốc trước đợt này: `71d96eb`. Giữ nguyên toàn bộ báo cáo PR11–PR17 phía trên để so sánh trước/sau.
+
+### 7.1 Đối chứng Trước / Sau R07–R10 và Tối ưu PR20
+
+| Hạng mục | Trước PR18 (`71d96eb`) | Sau PR18–PR22 | Bằng chứng |
+| --- | --- | --- | --- |
+| `review_pr18_recovery.py` (`R07, R08, R09`) | **Lỗi 0/3** (ghi đè checkpoint lỗi SELECT, commit offset lỗi INSERT, phân vùng 0 mất còn `20/60`) | **Đạt 3/3** + **18/18** `unittest discover` + diễn tập **2 phân vùng / 2 worker** sống đạt `60/60` cả 2 thiết bị, 0 cảnh báo lặp | [pr18/pr18_evidence.json](pr18/pr18_evidence.json) |
+| `test_pr19_r10_collision.mjs` (`R10`) | **Lỗi Case 1a** (`evt-3db4256b-boot01-1` trùng giữa `test` & `live`, 3.663 biên nhận / 3.662 outbox) | **Đạt 4/4 case** (`event_id` UUID v4 duy nhất, giao dịch 1:1 `outbox`, hỗ trợ trùng 8 ký tự đầu UUID, 2 request đồng thời, phát lại HTTPS→MQTT & `409`) | [pr19/pr19_evidence.json](pr19/pr19_evidence.json) |
+| Checkpoint `--measure` (10 thiết bị @ 1 Hz, 600s) | `5.631.763 bytes` (`75,97 ms`) | **`931.358 bytes` (`12,53 ms`)** (**-83,5% dung lượng, 6,1x nhanh hơn**) | [pr20/pr20_summary.json](pr20/pr20_summary.json) |
+| Đo tải 100 thiết bị 15s (80% A / 20% B, `STRICT_ACCEPTANCE=1`) | B RTT p95 = `589 ms` (> 500 ms), chưa tách server persist & lịch đơn điệu | **A-trước:** server persist p95 A=`91 ms`/B=`180 ms`, HTTP RTT p95 A=`240 ms`/B=`313 ms`, WS p95 A=`279 ms`/B=`274 ms`, cảnh báo=`233 ms`; **B-trước:** server persist p95 A=`114 ms`/B=`89 ms`, cảnh báo=`137 ms`; **100% đủ ID (0 thiếu/thừa/trùng/rò rỉ)** | [pr20/pr20_summary.json](pr20/pr20_summary.json), [pr20/load_10dev_15s_pr20.json](pr20/load_10dev_15s_pr20.json) |
+| `T15` Đa gateway sống (`18000` + `18001`) | Chưa chạy 2 gateway | **Đạt:** cả 2 gateway nhận đồng thời 5/5 mẫu (0 rò rỉ), `FOR UPDATE SKIP LOCKED` outbox, thu hồi A trên GW1 cắt tức thì WS A trên GW2 (`1008` + REST `403`) qua PG `LISTEN/NOTIFY` | [pr21/pr21_evidence.json](pr21/pr21_evidence.json) |
+| `T17` LLM thật (Ollama `qwen2.5:7b`) & dự phòng mất AI | Mới có mock LLM + LLM tắt | **Đạt:** Ollama `qwen2.5:7b` thật trả lời có căn cứ riêng biệt A (30%/ZA + tài liệu riêng) vs B (70%/ZB, 0 trích dẫn rò rỉ từ A), timeout `0.001s` fallback giữ đủ số đo; tạm dừng `agent-core-v2` vẫn ingest `202` và fallback trả `74%`; `fuzzy-agent`/`ai-agent` giữ tắt | [pr21/pr21_live_ollama_evidence.json](pr21/pr21_live_ollama_evidence.json), [pr21/pr21_evidence.json](pr21/pr21_evidence.json) |
+| `T20` Khôi phục DB sạch + **tiếp tục tính cửa sổ & phát sự kiện** + đếm thử lưu giữ | Chưa kiểm tra tiếp tục tính toán sau khôi phục & chưa đếm thử lưu giữ | **Đạt:** `pg_dump` 13,7 MB (`791 ms`) → khôi phục (`1.885 ms`) khớp 10/10 bảng → RLS sạch → nạp `stream_checkpoints` v2 (`offset=7128`) tính tiếp cửa sổ `60/60` & chèn biên nhận/outbox mới thành công; đếm thử lưu giữ chỉ đọc (`autoPurgeEnabled=false`, 0 hàng bị xóa) | [pr22/t20_post_pr18_19_restore.json](pr22/t20_post_pr18_19_restore.json), [pr22/retention_dry_run.json](pr22/retention_dry_run.json) |
+| HTTPS/WSS TLS môi trường thử | Mới chạy HTTP/WS loopback | **Đạt trên CA thử cục bộ (`127.0.0.1:18443`):** client không tin cậy CA bị chặn (`UNABLE_TO_VERIFY_LEAF_SIGNATURE`), HTTPS ingest `202` và WSS nhận frame qua **TLSv1.3 (`TLS_AES_256_GCM_SHA384`)** | [pr22/tls_https_wss_test_env.json](pr22/tls_https_wss_test_env.json) |
+
+### 7.2 Hạng mục còn lại CHƯA KIỂM CHỨNG sau PR22 (giữ nguyên trạng thái mở)
+
+1. **T16 — Phần cứng ESP32 vật lý thật:** Chưa nạp firmware và thử mất Wi-Fi/mất điện trên bo mạch thật (chưa có thiết bị vật lý gắn kèm).
+2. **T18 dài hạn & quy mô lớn:** Chưa chạy giữ tải **100 thiết bị + 50 trình duyệt thật trong 30 phút (180.000 mẫu)**, **8 giờ**, và mốc khảo sát **1.000 thiết bị**.
+3. **TLS tên miền công khai Internet & Chính sách xóa tự động:** TLS mới xác minh với CA thử cục bộ; tính năng tự xóa dữ liệu cũ cố tình chưa bật khi chưa có chính sách lưu giữ được phê duyệt.
