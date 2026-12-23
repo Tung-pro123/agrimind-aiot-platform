@@ -1,0 +1,338 @@
+"""Tenant-scoped RAG & Grounded AI v2 router (/api/v2/rag/*) for PR08 & PR16 (T17).
+
+- Protected by X-Internal-Service-Token (called exclusively by NestJS with verified tenant_id)
+- Pre-filters private documents strictly by `owner_tenant_id == tenant_id` (plus public guides)
+- Uses server-verified `farm_snapshot` from PostgreSQL RLS (NEVER shared FarmStateStore)
+- Explicitly distinguishes:
+  - `grounded_deterministic_llm_off`: LLM_PROFILE is disabled or fast_only=True — deterministic assembly of sensor data + alerts + docs
+  - `llm_generated_grounded`: Active LLM generated a grounded Vietnamese answer constrained to the tenant's verified context
+  - `llm_fallback_deterministic`: Active LLM timed out / returned an error — cleanly fell back to deterministic assembly
+- Enforces per-tenant concurrency semaphore + sliding-window rate limit so one tenant cannot starve others
+- Supports optional `permission_checker(tenant_id, user_id, perm_version)` to cancel mid-flight if permissions are revoked
+"""
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+import uuid
+from collections import deque
+from typing import Any, Callable
+
+from fastapi import APIRouter, Header, HTTPException, Query
+from pydantic import BaseModel, Field
+
+from agent_core.rag import HybridRetriever, RagStore
+
+RAG_V2_ANSWER_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "answer_vi": {"type": "string"},
+        "cited_sources": {"type": "array", "items": {"type": "string"}},
+        "confidence": {"type": "string", "enum": ["HIGH", "MEDIUM", "LOW"]},
+    },
+    "required": ["answer_vi", "cited_sources", "confidence"],
+    "additionalProperties": False,
+}
+
+
+class AskV2Request(BaseModel):
+    tenant_id: str = Field(..., min_length=1, max_length=64)
+    user_id: str = Field(..., min_length=1, max_length=64)
+    perm_version: int = Field(default=1, ge=1)
+    question: str = Field(..., min_length=2, max_length=1500)
+    fast_only: bool = False
+    farm_snapshot: dict[str, Any] = Field(default_factory=dict)
+
+
+class PrivateDocUploadRequest(BaseModel):
+    tenant_id: str = Field(..., min_length=1, max_length=64)
+    title: str = Field(..., min_length=2, max_length=180)
+    content: str = Field(..., min_length=2)
+    crop_tags: list[str] = Field(default_factory=list)
+    uploaded_by: str = "Chủ trang trại"
+
+
+class _TenantRateLimiter:
+    """Per-tenant concurrency cap + per-minute rate limit so one tenant cannot starve others (PR16)."""
+
+    def __init__(self, max_per_minute: int = 20, max_concurrent: int = 2):
+        self.max_per_minute = max_per_minute
+        self.max_concurrent = max_concurrent
+        self._lock = threading.Lock()
+        self._hits: dict[str, deque[float]] = {}
+        self._inflight: dict[str, int] = {}
+
+    def acquire(self, tenant_id: str) -> None:
+        now = time.monotonic()
+        with self._lock:
+            q = self._hits.setdefault(tenant_id, deque())
+            while q and (now - q[0]) > 60.0:
+                q.popleft()
+            if len(q) >= self.max_per_minute:
+                raise HTTPException(
+                    status_code=429,
+                    detail="Vượt giới hạn tần suất hỏi AI cho tài khoản của bạn. Vui lòng thử lại sau ít giây.",
+                    headers={"Retry-After": "10"},
+                )
+            cur = self._inflight.get(tenant_id, 0)
+            if cur >= self.max_concurrent:
+                raise HTTPException(
+                    status_code=429,
+                    detail="Tài khoản đang có yêu cầu AI song song vượt giới hạn. Vui lòng chờ lượt trước hoàn tất.",
+                    headers={"Retry-After": "3"},
+                )
+            q.append(now)
+            self._inflight[tenant_id] = cur + 1
+
+    def release(self, tenant_id: str) -> None:
+        with self._lock:
+            cur = self._inflight.get(tenant_id, 0)
+            if cur <= 1:
+                self._inflight.pop(tenant_id, None)
+            else:
+                self._inflight[tenant_id] = cur - 1
+
+
+def _require_internal_token(token: str | None) -> None:
+    expected = os.getenv("INTERNAL_SERVICE_TOKEN", "agrimind_v2_internal_test_token")
+    if not token or token.strip() != expected:
+        raise HTTPException(status_code=401, detail="Invalid internal service token")
+
+
+def _build_device_evidence(farm_snapshot: dict[str, Any]) -> tuple[list[str], list[dict[str, Any]]]:
+    lines: list[str] = []
+    evidence_devices: list[dict[str, Any]] = []
+    devices = farm_snapshot.get("devices") or []
+    for d in devices:
+        metrics = d.get("metrics_json") or {}
+        display = d.get("display_code") or d.get("name") or d.get("device_id")
+        zone_name = d.get("zone_name") or "Chưa gán khu"
+        farm_name = d.get("farm_name") or ""
+        ev_time = d.get("event_time") or "chưa có mẫu"
+        soil = metrics.get("soil_moisture_pct")
+        verdict = ""
+        if soil is not None and d.get("crop_name") and d.get("soil_min") is not None and d.get("soil_max") is not None:
+            lo, hi = float(d["soil_min"]), float(d["soil_max"])
+            if float(soil) < lo:
+                verdict = f" → THẤP hơn ngưỡng {d['crop_name']} ({lo}–{hi}%)"
+            elif float(soil) > hi:
+                verdict = f" → CAO hơn ngưỡng {d['crop_name']} ({lo}–{hi}%)"
+            else:
+                verdict = f" → TRONG KHOẢNG ngưỡng {d['crop_name']} ({lo}–{hi}%)"
+        metric_str = ", ".join(f"{k}={v}" for k, v in metrics.items()) if metrics else "Chưa có số đo"
+        lines.append(
+            f"• Thiết bị \"{display}\" ({zone_name}{(' · ' + farm_name) if farm_name else ''}): "
+            f"{metric_str} | Đo lúc: {ev_time}{verdict}"
+        )
+        evidence_devices.append({
+            "device_id": d.get("device_id"),
+            "display_code": display,
+            "zone_name": zone_name,
+            "farm_name": farm_name,
+            "event_time": ev_time,
+            "metrics": metrics,
+            "crop_name": d.get("crop_name"),
+            "soil_range": [d.get("soil_min"), d.get("soil_max")] if d.get("soil_min") is not None else None,
+        })
+    return lines, evidence_devices
+
+
+def build_rag_v2_router(
+    rag_store: RagStore,
+    retriever: HybridRetriever,
+    *,
+    llm_client: Any = None,
+    llm_timeout_sec: float | None = None,
+    max_per_minute: int = 20,
+    max_concurrent: int = 2,
+    permission_checker: Callable[[str, str, int], bool] | None = None,
+) -> APIRouter:
+    router = APIRouter(prefix="/api/v2/rag", tags=["rag-v2"])
+    limiter = _TenantRateLimiter(max_per_minute=max_per_minute, max_concurrent=max_concurrent)
+
+    @router.get("/documents")
+    def list_docs(
+        tenant_id: str = Query(..., min_length=1),
+        x_internal_service_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _require_internal_token(x_internal_service_token)
+        docs = rag_store.list_documents(tenant_id=tenant_id)
+        return {"tenant_id": tenant_id, "total": len(docs), "data": docs}
+
+    @router.post("/documents")
+    def upload_private_doc(
+        body: PrivateDocUploadRequest,
+        x_internal_service_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _require_internal_token(x_internal_service_token)
+        doc_id = f"private:{body.tenant_id}:{uuid.uuid4().hex[:10]}"
+        rag_store.upsert_document(
+            doc_id=doc_id,
+            title=body.title,
+            content=body.content,
+            source_type="PRIVATE_DOC",
+            crop_tags=body.crop_tags,
+            uploaded_by=body.uploaded_by,
+            owner_tenant_id=body.tenant_id,
+        )
+        created = next((d for d in rag_store.list_documents(tenant_id=body.tenant_id) if d["doc_id"] == doc_id), None)
+        return {"created": True, "tenant_id": body.tenant_id, "document": created}
+
+    @router.post("/ask")
+    def ask_scoped(
+        body: AskV2Request,
+        x_internal_service_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _require_internal_token(x_internal_service_token)
+        if permission_checker is not None and not permission_checker(body.tenant_id, body.user_id, body.perm_version):
+            raise HTTPException(status_code=403, detail="Quyền truy cập đã bị thu hồi trước khi xử lý AI.")
+
+        limiter.acquire(body.tenant_id)
+        try:
+            started = time.monotonic()
+
+            # Pre-filtered Hybrid Search strictly limited to (public + body.tenant_id)
+            retrieved = retriever.search(body.question, top_k=5, tenant_id=body.tenant_id)
+            # Double-check defense-in-depth: NEVER allow any chunk from another tenant
+            verified_chunks = []
+            all_docs = {d["doc_id"]: d for d in rag_store.list_documents(tenant_id=body.tenant_id)}
+            for ch in retrieved:
+                doc_meta = all_docs.get(ch.doc_id)
+                if doc_meta is None:
+                    continue
+                if doc_meta.get("owner_tenant_id") not in (None, body.tenant_id):
+                    continue
+                verified_chunks.append(ch)
+
+            dev_lines, evidence_devices = _build_device_evidence(body.farm_snapshot)
+            open_alerts = body.farm_snapshot.get("openAlerts") or []
+            llm_profile = os.getenv("LLM_PROFILE", "disabled").strip().lower()
+            llm_disabled = llm_profile in ("disabled", "none", "off") or llm_client is None
+
+            # Always prepare deterministic grounded assembly as baseline & safe fallback
+            deterministic_parts: list[str] = []
+            if dev_lines:
+                deterministic_parts.append("Dữ liệu cảm biến trực tiếp trong không gian của bạn:\n" + "\n".join(dev_lines))
+            else:
+                deterministic_parts.append("Không gian của bạn chưa có thiết bị cảm biến nào có dữ liệu trực tiếp.")
+
+            if open_alerts:
+                alert_lines = [f"• [{a.get('severity')}] {a.get('title')}: {a.get('message_vi')}" for a in open_alerts[:5]]
+                deterministic_parts.append("Cảnh báo đang mở:\n" + "\n".join(alert_lines))
+
+            if verified_chunks:
+                doc_lines = [f"• [{c.src_id} · {c.title}]: {c.content[:320]}" for c in verified_chunks[:3]]
+                deterministic_parts.append("Tài liệu tham chiếu thuộc phạm vi của bạn:\n" + "\n".join(doc_lines))
+
+            citations = [
+                {
+                    "src_id": c.src_id,
+                    "doc_id": c.doc_id,
+                    "title": c.title,
+                    "section": c.section,
+                    "snippet": c.content[:400],
+                    "source_type": c.source_type,
+                    "score": c.score,
+                }
+                for c in verified_chunks[:3]
+            ]
+
+            mode = "grounded_deterministic_llm_off"
+            llm_status = "DISABLED"
+            generation_source = "deterministic_sensor_and_docs_assembly"
+            llm_meta: dict[str, Any] = {}
+            confidence = "HIGH" if (evidence_devices or verified_chunks) else "LOW"
+            final_answer = "\n\n".join(
+                deterministic_parts
+                + [
+                    "(Chế độ ghép dữ liệu & tài liệu — LLM đang tắt: câu trả lời được tổng hợp trực tiếp từ số đo cảm biến, cảnh báo quy tắc và trích dẫn đã xác thực của riêng bạn, không qua sinh văn bản LLM.)"
+                ]
+            )
+
+            if not llm_disabled and not body.fast_only:
+                timeout = llm_timeout_sec if llm_timeout_sec is not None else float(os.getenv("RAG_LLM_TIMEOUT_SEC", "15"))
+                system_prompt = (
+                    "Bạn là trợ lý nông nghiệp AgriMind v2. CHỈ trả lời bằng tiếng Việt dựa trên dữ liệu cảm biến, "
+                    "cảnh báo và trích dẫn tài liệu được cung cấp bên dưới cho đúng chủ trang trại này. "
+                    "KHÔNG bịa số đo, KHÔNG suy đoán dữ liệu ngoài ngữ cảnh, luôn ghi rõ giá trị, thời điểm đo và khu trồng."
+                )
+                user_prompt = (
+                    f"Câu hỏi: {body.question}\n\n"
+                    f"Ngữ cảnh đã xác thực cho tenant {body.tenant_id}:\n"
+                    + "\n\n".join(deterministic_parts)
+                )
+                res = llm_client.chat(
+                    system_prompt=system_prompt,
+                    user_prompt=user_prompt,
+                    schema=RAG_V2_ANSWER_SCHEMA,
+                    schema_name="rag_v2_grounded_answer",
+                    temperature=0.1,
+                    timeout_sec=timeout,
+                )
+
+                # Re-check permissions AFTER LLM finishes (mid-flight revocation cancellation!)
+                if permission_checker is not None and not permission_checker(body.tenant_id, body.user_id, body.perm_version):
+                    raise HTTPException(status_code=403, detail="Quyền truy cập đã thay đổi trong lúc AI đang xử lý.")
+
+                if getattr(res, "ok", False) and getattr(res, "content", ""):
+                    try:
+                        parsed = json.loads(res.content)
+                        ans_text = str(parsed.get("answer_vi") or "").strip()
+                        if ans_text:
+                            final_answer = ans_text
+                            confidence = str(parsed.get("confidence") or confidence)
+                            mode = "llm_generated_grounded"
+                            llm_status = "ACTIVE"
+                            generation_source = "llm_with_verified_context"
+                            llm_meta = {
+                                "provider": getattr(res, "provider", llm_profile),
+                                "model": getattr(res, "model", "unknown"),
+                                "duration_ms": int(getattr(res, "duration_ms", 0)),
+                            }
+                    except (ValueError, TypeError) as parse_err:
+                        mode = "llm_fallback_deterministic"
+                        llm_status = "PARSE_ERROR_FALLBACK"
+                        generation_source = "deterministic_fallback_after_llm_error"
+                        llm_meta = {"error": str(parse_err)}
+                        final_answer = "\n\n".join(
+                            deterministic_parts
+                            + ["(LLM trả về định dạng không hợp lệ — đã tự động chuyển sang chế độ tổng hợp trực tiếp dữ liệu cảm biến & tài liệu.)"]
+                        )
+                else:
+                    mode = "llm_fallback_deterministic"
+                    llm_status = "TIMEOUT_OR_ERROR_FALLBACK"
+                    generation_source = "deterministic_fallback_after_llm_error"
+                    llm_meta = {
+                        "provider": getattr(res, "provider", llm_profile),
+                        "model": getattr(res, "model", "unknown"),
+                        "duration_ms": int(getattr(res, "duration_ms", 0)),
+                        "error": getattr(res, "error_message", "LLM request failed"),
+                    }
+                    final_answer = "\n\n".join(
+                        deterministic_parts
+                        + ["(LLM quá hạn hoặc tạm gián đoạn — dữ liệu đo và cảnh báo vẫn hoạt động bình thường; kết quả được tổng hợp trực tiếp từ dữ liệu xác thực của bạn.)"]
+                    )
+
+            latency_ms = int((time.monotonic() - started) * 1000)
+            return {
+                "tenant_id": body.tenant_id,
+                "question": body.question,
+                "mode": mode,
+                "generation_source": generation_source,
+                "llm_status": llm_status,
+                "llm": llm_meta or None,
+                "confidence": confidence,
+                "answer_vi": final_answer,
+                "citations": citations,
+                "evidence": {
+                    "devices": evidence_devices,
+                    "open_alerts_count": len(open_alerts),
+                },
+                "latency_ms": latency_ms,
+            }
+        finally:
+            limiter.release(body.tenant_id)
+
+    return router
