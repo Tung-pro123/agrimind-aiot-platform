@@ -1,21 +1,27 @@
 {
   "seed": 20261223,
-  "bootId": "load-20261223-mxzzzjlx",
+  "bootId": "load-20261223-my0197lm",
   "transportMode": "http_ws_loopback_NOT_TLS",
   "devicesTotal": 10,
   "devicesA": 8,
   "devicesB": 2,
   "durationSec": 15,
-  "totalWallMs": 15128,
+  "totalWallMs": 15131,
+  "serverEventIdCollisions": 0,
   "reconciliation": {
     "tenantA": {
       "nominal": 120,
       "accepted": 120,
+      "receiptsInPg": 120,
       "persistedInPg": 120,
+      "outboxInPg": 120,
       "wsDeliveredUnique": 120,
       "wsDuplicateFrames": 0,
       "missingInPgCount": 0,
+      "extraInPgCount": 0,
+      "missingInOutboxCount": 0,
       "missingInWsCount": 0,
+      "extraInWsCount": 0,
       "unacceptedNominalCount": 0,
       "rateLimited": 0,
       "failed": 0
@@ -23,11 +29,16 @@
     "tenantB": {
       "nominal": 30,
       "accepted": 30,
+      "receiptsInPg": 30,
       "persistedInPg": 30,
+      "outboxInPg": 30,
       "wsDeliveredUnique": 30,
       "wsDuplicateFrames": 0,
       "missingInPgCount": 0,
+      "extraInPgCount": 0,
+      "missingInOutboxCount": 0,
       "missingInWsCount": 0,
+      "extraInWsCount": 0,
       "unacceptedNominalCount": 0,
       "rateLimited": 0,
       "failed": 0
@@ -39,39 +50,51 @@
   "crossTenantLeaks": 0,
   "ingestLatencyMs": {
     "tenantA": {
-      "p50": 33,
-      "p95": 46,
-      "p99": 78
+      "p50": 36,
+      "p95": 151,
+      "p99": 153
     },
     "tenantB": {
-      "p50": 32,
-      "p95": 79,
-      "p99": 80
+      "p50": 39,
+      "p95": 150,
+      "p99": 153
+    }
+  },
+  "serverProcessingMs": {
+    "tenantA": {
+      "p50": 19,
+      "p95": 32,
+      "p99": 51
+    },
+    "tenantB": {
+      "p50": 18,
+      "p95": 31,
+      "p99": 34
     }
   },
   "wsEndToEndLatencyMs": {
     "tenantA": {
-      "p50": 105,
-      "p95": 173,
-      "p99": 179
+      "p50": 108,
+      "p95": 175,
+      "p99": 177
     },
     "tenantB": {
-      "p50": 106,
-      "p95": 174,
-      "p99": 178
+      "p50": 107,
+      "p95": 170,
+      "p99": 171
     }
   },
   "serverOutboxAfterDrain": {
     "pending": 0,
-    "published": 2161,
+    "published": 3953,
     "dead_letter": 0,
     "oldest_pending_sec": 0,
     "relay": {
-      "publishedTotal": 295,
+      "publishedTotal": 291,
       "failedBatches": 0,
       "lastBatchSize": 10,
-      "lastRunAt": 1798022203410
+      "lastRunAt": 1798024333831
     }
   },
-  "recordedAt": "2026-12-23T10:36:44.821Z"
+  "recordedAt": "2026-12-23T11:12:15.334Z"
 }
