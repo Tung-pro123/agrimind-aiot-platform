@@ -67,25 +67,27 @@ class StreamEngineV2Tests(unittest.TestCase):
         all_windows = []
         # Send 66 seconds (triggers TUMBLING_1M and SLIDING_10M) for both A and B
         for s in range(66):
+            ts_now = (self.base + timedelta(seconds=s)).timestamp()
             a_alerts, a_wins = self.engine.process_event(
                 self._ev("tenant-A", "farm-A", "zone-A", "dev-A", s, s, {"soil_moisture_pct": 30.0, "soil_temperature_c": 39.0}),
-                now_ts=self.now_ts,
+                now_ts=ts_now,
             )
             b_alerts, b_wins = self.engine.process_event(
                 self._ev("tenant-B", "farm-B", "zone-B", "dev-B", s, s, {"soil_moisture_pct": 70.0, "soil_temperature_c": 25.0}),
-                now_ts=self.now_ts,
+                now_ts=ts_now,
             )
             all_alerts.extend(a_alerts + b_alerts)
             all_windows.extend(a_wins + b_wins)
 
         # Advance 1 hour+ to verify HOURLY_1H isolation
+        ts_1h = (self.base + timedelta(seconds=3610)).timestamp()
         _, a_h = self.engine.process_event(
             self._ev("tenant-A", "farm-A", "zone-A", "dev-A", 100, 3610, {"soil_moisture_pct": 30.0}),
-            now_ts=self.now_ts,
+            now_ts=ts_1h,
         )
         _, b_h = self.engine.process_event(
             self._ev("tenant-B", "farm-B", "zone-B", "dev-B", 100, 3610, {"soil_moisture_pct": 70.0}),
-            now_ts=self.now_ts,
+            now_ts=ts_1h,
         )
         all_windows.extend(a_h + b_h)
 
@@ -109,13 +111,14 @@ class StreamEngineV2Tests(unittest.TestCase):
     def test_t11_same_30_pct_low_for_tomato_in_range_for_aloe(self):
         alerts = []
         for s in range(4):
+            ts_now = (self.base + timedelta(seconds=s)).timestamp()
             a_al, _ = self.engine.process_event(
                 self._ev("tenant-A", "farm-A", "zone-A", "dev-A", s, s, {"soil_moisture_pct": 30.0}),
-                now_ts=self.now_ts,
+                now_ts=ts_now,
             )
             b_al, _ = self.engine.process_event(
                 self._ev("tenant-B", "farm-B", "zone-B", "dev-B", s, s, {"soil_moisture_pct": 30.0}),
-                now_ts=self.now_ts,
+                now_ts=ts_now,
             )
             alerts.extend(a_al + b_al)
         self.assertEqual([a["signal_type"] for a in alerts if a["tenant_id"] == "tenant-A"], ["DRY_SOIL"])
@@ -128,7 +131,7 @@ class StreamEngineV2Tests(unittest.TestCase):
         for _ in range(3):
             al, _ = self.engine.process_event(
                 self._ev("tenant-B", "farm-B", "zone-B", "dev-wx-b", 0, 0, {"rainfall_mm_h": 35.0, "wind_speed_m_s": 18.0}, display="WX-B"),
-                now_ts=self.now_ts,
+                now_ts=self.base.timestamp(),
             )
             replay_alerts.extend(al)
         self.assertEqual(replay_alerts, [])
@@ -136,14 +139,14 @@ class StreamEngineV2Tests(unittest.TestCase):
         # Sample #2 (seq=1) still must NOT trigger STORM
         al2, _ = self.engine.process_event(
             self._ev("tenant-B", "farm-B", "zone-B", "dev-wx-b", 1, 1, {"rainfall_mm_h": 35.0, "wind_speed_m_s": 18.0}, display="WX-B"),
-            now_ts=self.now_ts,
+            now_ts=(self.base + timedelta(seconds=1)).timestamp(),
         )
         self.assertEqual(al2, [])
 
         # Sample #3 (seq=2) triggers ONE STORM alert
         al3, _ = self.engine.process_event(
             self._ev("tenant-B", "farm-B", "zone-B", "dev-wx-b", 2, 2, {"rainfall_mm_h": 35.0, "wind_speed_m_s": 18.0}, display="WX-B"),
-            now_ts=self.now_ts,
+            now_ts=(self.base + timedelta(seconds=2)).timestamp(),
         )
         self.assertEqual(len(al3), 1)
         self.assertEqual(al3[0]["action"], "OPEN")
@@ -154,7 +157,7 @@ class StreamEngineV2Tests(unittest.TestCase):
         for s in range(3, 6):
             al, _ = self.engine.process_event(
                 self._ev("tenant-B", "farm-B", "zone-B", "dev-wx-b", s, s, {"rainfall_mm_h": 36.0, "wind_speed_m_s": 19.0}, display="WX-B"),
-                now_ts=self.now_ts,
+                now_ts=(self.base + timedelta(seconds=s)).timestamp(),
             )
             sustained.extend(al)
         self.assertEqual(sustained, [])
@@ -164,7 +167,7 @@ class StreamEngineV2Tests(unittest.TestCase):
         for s in range(6, 8):
             al, _ = self.engine.process_event(
                 self._ev("tenant-B", "farm-B", "zone-B", "dev-wx-b", s, s, {"rainfall_mm_h": 2.0, "wind_speed_m_s": 3.0}, display="WX-B"),
-                now_ts=self.now_ts,
+                now_ts=(self.base + timedelta(seconds=s)).timestamp(),
             )
             rec.extend(al)
         self.assertEqual(len(rec), 1)

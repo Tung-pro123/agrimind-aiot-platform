@@ -546,6 +546,8 @@ export class V2Controller {
         const evMs = r.event_time ? Date.parse(r.event_time) : 0;
         const ageSec = evMs ? Math.max(0, (Date.now() - evMs) / 1000) : null;
         const interval = Number(r.sample_interval_sec || 1);
+        const staleThresholdSec = Math.max(300, interval * 10);
+        const isStale = ageSec !== null && ageSec > staleThresholdSec;
         let connectivity = 'WAITING_FIRST_SAMPLE';
         if (r.status === 'PAUSED') connectivity = 'PAUSED';
         else if (ageSec !== null) {
@@ -567,6 +569,8 @@ export class V2Controller {
           zoneName: r.zone_name,
           protocol: r.protocol,
           sampleIntervalSec: interval,
+          staleThresholdSec,
+          isStale,
           status: r.status,
           connectivity,
           source,
@@ -728,16 +732,22 @@ export class V2Controller {
   async ackAlert(@Req() req: Request, @Param('id') id: string) {
     const { tenantId, user } = this.requireTenant(req);
     const cleanId = assertUuid(id, 'Mã cảnh báo');
-    return this.pg.withTenant(tenantId, async client => {
+    // PR23 (R11): Separate user acknowledgement (ack_by/ack_at) from active condition status ('OPEN' vs 'CLOSED')!
+    const updated = await this.pg.withTenant(tenantId, async client => {
       const res = await client.query(
-        `UPDATE alerts SET status = 'ACKED', ack_by = $2, ack_at = now()
-         WHERE alert_id = $1 AND status = 'OPEN'
-         RETURNING alert_id, status, ack_by, ack_at`,
+        `UPDATE alerts SET ack_by = $2, ack_at = now()
+         WHERE alert_id = $1 AND status IN ('OPEN', 'ACKED')
+         RETURNING alert_id, dedup_key, source, device_id, zone_id, signal_type, status, ack_by, ack_at`,
         [cleanId, user.id],
       );
       if (!res.rows.length) throw new NotFoundException('Không tìm thấy cảnh báo đang mở.');
-      return res.rows[0];
+      return { ...res.rows[0], acknowledged: true };
     });
+    const ackEvt = { action: 'ACK', ...updated };
+    const scope = { source: updated.source || 'live', zoneId: updated.zone_id, deviceId: updated.device_id };
+    this.eventsGateway.emitToTenant(tenantId, 'ALERT_V2', ackEvt, scope);
+    await this.pg.notifyGatewayControl({ action: 'EMIT_TENANT', tenantId, type: 'ALERT_V2', data: ackEvt, scope });
+    return updated;
   }
 
   @Get('plans')
@@ -817,7 +827,8 @@ export class V2Controller {
     // Build strictly tenant-scoped live snapshot from PostgreSQL RLS (NEVER shared FarmStateStore!)
     const context = await this.pg.withTenant(tenantId, async client => {
       const latest = await client.query(
-        `SELECT d.device_id, d.display_code, d.name, d.device_type, f.name AS farm_name, z.name AS zone_name,
+        `SELECT d.device_id, d.display_code, d.name, d.device_type, d.sample_interval_sec,
+                f.name AS farm_name, z.name AS zone_name,
                 lt.event_time, lt.received_at, lt.metrics_json,
                 cp.crop_name, cp.stage, cp.soil_min, cp.soil_max, cp.air_temp_min, cp.air_temp_max,
                 cp.air_hum_min, cp.air_hum_max, cp.version AS profile_version
@@ -833,10 +844,24 @@ export class V2Controller {
          WHERE d.status = 'ACTIVE'`,
       );
       const openAlerts = await client.query(
-        `SELECT signal_type, severity, title, message_vi, last_seen_at
-         FROM alerts WHERE source = 'live' AND status = 'OPEN' ORDER BY last_seen_at DESC LIMIT 10`,
+        `SELECT alert_id, signal_type, severity, status, title, message_vi, started_at, last_seen_at, ack_at
+         FROM alerts WHERE source = 'live' AND status IN ('OPEN', 'ACKED') ORDER BY last_seen_at DESC LIMIT 10`,
       );
-      return { devices: latest.rows, openAlerts: openAlerts.rows };
+      const nowMs = Date.now();
+      const enrichedDevices = latest.rows.map(r => {
+        const interval = Number(r.sample_interval_sec || 1);
+        const staleThresholdSec = Math.max(300, interval * 10);
+        const evMs = r.event_time ? Date.parse(r.event_time) : NaN;
+        const ageSec = Number.isFinite(evMs) ? Math.max(0, Math.round((nowMs - evMs) / 1000)) : null;
+        return {
+          ...r,
+          sample_interval_sec: interval,
+          age_sec: ageSec,
+          stale_threshold_sec: staleThresholdSec,
+          is_stale: ageSec !== null && ageSec > staleThresholdSec,
+        };
+      });
+      return { devices: enrichedDevices, openAlerts: openAlerts.rows };
     });
 
     // Forward to agent-core v2 scoped RAG endpoint with explicit tenant_id + server-verified snapshot
@@ -968,15 +993,23 @@ export class V2Controller {
         const cropNote = d.crop_name
           ? ` | Hồ sơ ${d.crop_name} (${d.stage}, đất ${d.soil_min}–${d.soil_max}%)`
           : ' | Chưa gán hồ sơ cây';
+        const staleNote = d.is_stale
+          ? ` | [DỮ LIỆU CŨ · cách đây ${Math.round((d.age_sec || 0) / 60)} phút, không dùng kích hoạt cảnh báo tức thời]`
+          : '';
         lines.push(
           `• Thiết bị "${d.display_code}" (${d.zone_name || 'Chưa gán khu'} · ${d.farm_name}): ${
             pairs || 'Chưa có mẫu đo'
-          } · Đo lúc: ${d.event_time || 'chưa rõ'}${cropNote}`,
+          } · Đo lúc: ${d.event_time || 'chưa rõ'}${cropNote}${staleNote}`,
         );
       }
     }
     if (context.openAlerts.length) {
-      lines.push(`Cảnh báo đang mở (${context.openAlerts.length}): ` + context.openAlerts.map(a => a.message_vi).join(' ; '));
+      lines.push(
+        `Cảnh báo đang mở (${context.openAlerts.length}): ` +
+          context.openAlerts
+            .map(a => `${a.message_vi}${a.ack_at ? ' (đã xác nhận đọc)' : ' (chưa xác nhận)'}`)
+            .join(' ; '),
+      );
     }
     return {
       tenant_id: tenantId,
@@ -992,6 +1025,8 @@ export class V2Controller {
           display_code: d.display_code,
           zone_name: d.zone_name,
           event_time: d.event_time,
+          age_sec: d.age_sec ?? null,
+          is_stale: Boolean(d.is_stale),
           metrics: d.metrics_json || {},
         })),
       },

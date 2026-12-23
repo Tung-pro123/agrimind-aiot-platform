@@ -372,7 +372,7 @@ export class IngestV2Service {
     const lookup = await this.pg.workerQuery(
       `SELECT c.credential_id, c.status AS cred_status, c.expires_at,
               d.device_id, d.tenant_id, d.farm_id, d.zone_id, d.display_code, d.name, d.device_type,
-              d.status AS device_status, d.binding_version, d.mapping_version,
+              d.status AS device_status, d.binding_version, d.mapping_version, d.sample_interval_sec,
               t.status AS tenant_status,
               mm.mapping_json,
               db.effective_from AS binding_effective_from
@@ -415,7 +415,7 @@ export class IngestV2Service {
     const cleanId = assertUuid(deviceUuid, 'Device UUID');
     const lookup = await this.pg.workerQuery(
       `SELECT d.device_id, d.tenant_id, d.farm_id, d.zone_id, d.display_code, d.name, d.device_type,
-              d.status AS device_status, d.binding_version, d.mapping_version,
+              d.status AS device_status, d.binding_version, d.mapping_version, d.sample_interval_sec,
               t.status AS tenant_status,
               mm.mapping_json
        FROM devices d
@@ -463,7 +463,7 @@ export class IngestV2Service {
     const row = await this.pg.withTenant(tenantId, async client => {
       const res = await client.query(
         `SELECT d.device_id, d.tenant_id, d.farm_id, d.zone_id, d.display_code, d.name, d.device_type,
-                d.status AS device_status, d.binding_version, d.mapping_version,
+                d.status AS device_status, d.binding_version, d.mapping_version, d.sample_interval_sec,
                 mm.mapping_json
          FROM devices d
          LEFT JOIN metric_mappings mm ON mm.device_id = d.device_id AND mm.version = d.mapping_version
@@ -643,6 +643,7 @@ export class IngestV2Service {
           device_type: deviceRow.device_type,
           binding_version: resolvedBindingVer,
           mapping_version: Number(deviceRow.mapping_version || 1),
+          sample_interval_sec: Number(deviceRow.sample_interval_sec || 1),
           source: opts.source,
           transport: opts.transport,
           boot_id: normalized.bootId,

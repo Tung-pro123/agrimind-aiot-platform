@@ -94,7 +94,9 @@ def main():
     topic_al = f"alerts.v2.pr18_{tag}"
     topic_dlq = f"telemetry.dlq.v2.pr18_{tag}"
     group_id = f"agrimind-pr18-{tag}"
-    base = datetime(2026, 1, 1, 8, 0, 0, tzinfo=timezone.utc)
+    # PR23 (R12): Align simulated live samples to a fresh recent minute boundary (< 2 min ago)
+    # so live freshness gating remains strictly active during the 2-partition rebalance drill!
+    base = datetime.now(timezone.utc).replace(second=0, microsecond=0) - timedelta(seconds=60)
 
     admin = KafkaAdminClient(bootstrap_servers=brokers)
     admin.create_topics([
@@ -135,7 +137,8 @@ def main():
             ref = StreamEngineV2(delay_sec=5.0)
             rw, ra = [], []
             for s in range(67):
-                a, w = ref.process_event(_make_event(p, s, base))
+                ev = _make_event(p, s, base)
+                a, w = ref.process_event(ev, now_ts=(base + timedelta(seconds=s)).timestamp())
                 ra.extend(a)
                 rw.extend(w)
             ref_wins[p] = [w for w in rw if w["window_type"] == "TUMBLING_1M"]
