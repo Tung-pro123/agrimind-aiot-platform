@@ -104,7 +104,11 @@ export interface WSMessage {
     | 'AGENT_EVENT' | 'AGENT_LOG' | 'AGENT_NOTIFICATION' | 'AGENT_VERIFICATION'
     | 'IRRIGATION_PLAN' | 'PLAN_STATUS_CHANGED' | 'INSPECTION_TASK' | 'TASK_STATUS_CHANGED'
     | 'CROP_PROFILE_UPDATED' | 'FORUM_POST_CREATED' | 'FORUM_COMMENT_CREATED'
-    | 'FORUM_POST_UPDATED' | 'FORUM_POST_DELETED' | 'IOT_DEVICE_INGESTED';
+    | 'FORUM_POST_UPDATED' | 'FORUM_POST_DELETED' | 'IOT_DEVICE_INGESTED'
+    | 'TELEMETRY_V2' | 'ZONE_TELEMETRY_V2' | 'WINDOW_V2' | 'ALERT_V2' | 'AI_RESULT_V2'
+    | 'CROP_PROFILE_V2_UPDATED' | 'CONNECTED' | 'SUBSCRIBED' | 'RESYNC_REQUIRED' | 'ACCESS_REVOKED';
+  tenant_id?: string | null;
+  seq?: number;
   data: any;
   timestamp: number;
 }
@@ -113,11 +117,14 @@ export type RoleCode = 'ADMIN' | 'EXPERT' | 'USER' | 'MANAGER' | 'TECHNICIAN' | 
 
 export interface AuthSession {
   needsSetup: boolean;
+  multiTenantMode?: boolean;
   id?: number | null;
   email: string | null;
   name?: string | null;
   role?: RoleCode | null;
   roleLabel?: string | null;
+  tenantId?: string | null;
+  permVersion?: number | null;
 }
 
 export interface AdminUserRecord {

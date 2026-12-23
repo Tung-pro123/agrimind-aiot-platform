@@ -4,11 +4,26 @@ import { useEffect, useRef, useState } from "react";
 import { notifyUnauthorized, webSocketUrl } from "../lib/api";
 import type { WSMessage } from "../lib/types";
 
-export function useWebSocket(onMessage: (event: WSMessage) => void, enabled = true) {
-  const callback = useRef(onMessage);
-  const [connected, setConnected] = useState(false);
+export interface WsSubscriptionScope {
+  zoneIds?: string[];
+  deviceIds?: string[];
+  sources?: ("live" | "test" | "sim")[];
+}
 
-  useEffect(() => { callback.current = onMessage; }, [onMessage]);
+export function useWebSocket(
+  onMessage: (event: WSMessage) => void,
+  enabled = true,
+  scope?: WsSubscriptionScope,
+) {
+  const callback = useRef(onMessage);
+  const socketRef = useRef<WebSocket | null>(null);
+  const [connected, setConnected] = useState(false);
+  const scopeKey = JSON.stringify(scope ?? null);
+
+  useEffect(() => {
+    callback.current = onMessage;
+  }, [onMessage]);
+
   useEffect(() => {
     if (!enabled) {
       setConnected(false);
@@ -18,6 +33,14 @@ export function useWebSocket(onMessage: (event: WSMessage) => void, enabled = tr
     let timer: ReturnType<typeof setTimeout> | undefined;
     let disposed = false;
     let delay = 1000;
+
+    function sendSubscribe(ws: WebSocket) {
+      if (ws.readyState !== WebSocket.OPEN) return;
+      const parsed: WsSubscriptionScope | null = JSON.parse(scopeKey);
+      if (parsed) {
+        ws.send(JSON.stringify({ action: "subscribe", ...parsed }));
+      }
+    }
 
     function reconnect() {
       if (disposed) return;
@@ -30,6 +53,7 @@ export function useWebSocket(onMessage: (event: WSMessage) => void, enabled = tr
       if (disposed) return;
       try {
         socket = new WebSocket(webSocketUrl());
+        socketRef.current = socket;
       } catch {
         reconnect();
         return;
@@ -37,15 +61,21 @@ export function useWebSocket(onMessage: (event: WSMessage) => void, enabled = tr
       socket.onopen = () => {
         delay = 1000;
         setConnected(true);
+        if (socket) sendSubscribe(socket);
       };
       socket.onmessage = ({ data }) => {
         try {
-          const message = JSON.parse(data);
-          if (typeof message?.type === "string" && message.data && typeof message.data === "object") {
+          const message = JSON.parse(data) as WSMessage;
+          if (message?.type === "ACCESS_REVOKED") {
+            setConnected(false);
+            notifyUnauthorized();
+            return;
+          }
+          if (typeof message?.type === "string") {
             callback.current(message);
           }
         } catch {
-          // Ignore invalid frames. The stream remains available for later messages.
+          // Ignore invalid frames
         }
       };
       socket.onclose = event => {
@@ -62,6 +92,7 @@ export function useWebSocket(onMessage: (event: WSMessage) => void, enabled = tr
     return () => {
       disposed = true;
       clearTimeout(timer);
+      socketRef.current = null;
       if (socket) {
         socket.onclose = null;
         socket.onopen = null;
@@ -69,7 +100,7 @@ export function useWebSocket(onMessage: (event: WSMessage) => void, enabled = tr
         socket.close();
       }
     };
-  }, [enabled]);
+  }, [enabled, scopeKey]);
 
   return connected;
 }

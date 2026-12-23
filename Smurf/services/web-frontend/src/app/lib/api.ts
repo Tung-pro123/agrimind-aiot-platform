@@ -29,6 +29,14 @@ export function apiUrl(path: string) {
   return `${apiOrigin()}/api/v1${path}`;
 }
 
+export function apiV2Url(path: string) {
+  return `${apiOrigin()}/api/v2${path}`;
+}
+
+export function isMultiTenantBuild(): boolean {
+  return process.env.NEXT_PUBLIC_MULTI_TENANT_MODE === "true";
+}
+
 export function webSocketUrl() {
   const url = new URL(apiOrigin());
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
@@ -46,6 +54,26 @@ export async function readApi<T>(path: string, options?: RequestInit): Promise<T
     const body = await response.json().catch(() => null);
     const detail = Array.isArray(body?.message) ? body.message.join("; ") : body?.message;
     if (response.status === 401 && !path.startsWith("/auth/")) {
+      notifyUnauthorized();
+    }
+    throw new ApiError(
+      typeof detail === "string" ? detail : `Yêu cầu thất bại (HTTP ${response.status}).`,
+      response.status,
+    );
+  }
+  return response.json() as Promise<T>;
+}
+
+export async function readApiV2<T>(path: string, options?: RequestInit): Promise<T> {
+  const response = await fetch(apiV2Url(path), {
+    cache: "no-store",
+    credentials: "include",
+    ...options,
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    const detail = Array.isArray(body?.message) ? body.message.join("; ") : body?.message;
+    if (response.status === 401) {
       notifyUnauthorized();
     }
     throw new ApiError(

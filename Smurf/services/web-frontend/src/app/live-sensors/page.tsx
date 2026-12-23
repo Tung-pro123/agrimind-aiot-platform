@@ -7,11 +7,21 @@ import Sidebar from "../components/Sidebar";
 import Header from "../components/Header";
 import DevicePanel from "../components/DevicePanel";
 import SensorTrendPanel from "../components/SensorTrendPanel";
+import { useAuth } from "../components/AuthProvider";
+import MultiTenantDashboard from "../components/MultiTenantDashboard";
 import { useCropProfile } from "../hooks/useCropProfile";
 import { extractMetric, useTelemetry, useTelemetryHistory } from "../hooks/useTelemetry";
 import { evaluateCropProfile, extractLiveCropInputs, verdictBadgeClass } from "../lib/crops";
 
 export default function LiveSensorsPage() {
+  const { multiTenantMode } = useAuth();
+  if (multiTenantMode) {
+    return <MultiTenantDashboard activePage="Live Sensors" title="Dữ liệu cảm biến thời gian thực" />;
+  }
+  return <LegacyLiveSensorsPage />;
+}
+
+function LegacyLiveSensorsPage() {
   const [deviceId, setDeviceId] = useState("SOIL_01");
   const [requestedId, setRequestedId] = useState<string | null>(null);
   useEffect(() => {

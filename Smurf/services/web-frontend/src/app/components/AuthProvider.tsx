@@ -3,7 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { AlertTriangle, Loader2, RefreshCw, Sprout } from "lucide-react";
-import { onUnauthorized, readApi } from "../lib/api";
+import { isMultiTenantBuild, onUnauthorized, readApi } from "../lib/api";
 import type { AuthSession, RoleCode } from "../lib/types";
 import LoginView from "./LoginView";
 
@@ -15,6 +15,8 @@ export interface AuthUser {
   name: string;
   role: RoleCode;
   roleLabel: string;
+  tenantId?: string | null;
+  permVersion?: number | null;
 }
 
 interface RegisterPayload {
@@ -29,6 +31,8 @@ interface AuthContextValue {
   email: string | null;
   isAdmin: boolean;
   isExpert: boolean;
+  multiTenantMode: boolean;
+  sessionKey: string;
   error: string;
   refreshSession: () => Promise<void>;
   login: (email: string, password: string) => Promise<void>;
@@ -71,15 +75,21 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
 
   const [status, setStatus] = useState<AuthStatus>("loading");
   const [user, setUser] = useState<AuthUser | null>(null);
+  const [multiTenantMode, setMultiTenantMode] = useState<boolean>(isMultiTenantBuild());
+  const [sessionEpoch, setSessionEpoch] = useState<number>(1);
   const [error, setError] = useState("");
 
   const isAdmin = user?.role === "ADMIN";
   const isExpert = user?.role === "EXPERT";
+  const sessionKey = `${user?.id ?? "anon"}:${user?.tenantId ?? ""}:${sessionEpoch}`;
 
   const refreshSession = useCallback(async () => {
     setError("");
     try {
       const session = await readApi<AuthSession>("/auth/session");
+      if (typeof session.multiTenantMode === "boolean") {
+        setMultiTenantMode(session.multiTenantMode);
+      }
       if (session.email && session.role) {
         setUser({
           id: Number(session.id ?? 0),
@@ -87,6 +97,8 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
           name: session.name || session.email.split("@")[0] || "Người dùng",
           role: session.role,
           roleLabel: session.roleLabel || "Người dùng",
+          tenantId: session.tenantId ?? null,
+          permVersion: session.permVersion ?? null,
         });
         setStatus("authenticated");
       } else {
@@ -131,7 +143,11 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
   }, [status, user, pathname, router]);
 
   const applyAuthenticatedUser = useCallback(
-    (result: AuthUser) => {
+    (result: AuthUser & { multiTenantMode?: boolean }) => {
+      if (typeof result.multiTenantMode === "boolean") {
+        setMultiTenantMode(result.multiTenantMode);
+      }
+      setSessionEpoch(n => n + 1);
       setUser(result);
       setStatus("authenticated");
       const candidate = returnTo.current;
@@ -176,6 +192,7 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
       // Clear local auth view even if backend connection was already interrupted.
     } finally {
       returnTo.current = "/";
+      setSessionEpoch(n => n + 1);
       setUser(null);
       setStatus("unauthenticated");
       router.replace("/login");
@@ -188,6 +205,8 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
     email: user?.email ?? null,
     isAdmin,
     isExpert,
+    multiTenantMode,
+    sessionKey,
     error,
     refreshSession,
     login,
@@ -195,7 +214,7 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
     logout,
   };
 
-  let content: ReactNode = children;
+  let content: ReactNode = <div key={sessionKey}>{children}</div>;
 
   const redirectingRoute =
     status === "authenticated" && user && (pathname === "/login" || !isAllowedRoute(user.role, pathname));
