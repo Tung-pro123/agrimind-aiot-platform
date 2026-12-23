@@ -1,0 +1,250 @@
+{
+  "description": "Shared deterministic contract fixtures for TS/Node and Python (T00)",
+  "valid": [
+    {
+      "case": "tenant_a_soil_30_pct",
+      "event": {
+        "schema_version": 2,
+        "event_id": "evt-A-00001",
+        "tenant_id": "tenant-A",
+        "farm_id": "farm-A",
+        "zone_id": "zone-A",
+        "device_id": "11111111-1111-4111-8111-111111111111",
+        "display_code": "Độ ẩm 01",
+        "device_type": "SOIL",
+        "binding_version": 1,
+        "mapping_version": 1,
+        "source": "live",
+        "transport": "https",
+        "boot_id": "boot-01",
+        "seq": 0,
+        "event_time": "2026-12-23T08:00:00.000Z",
+        "received_at": "2026-12-23T08:00:00.120Z",
+        "metrics": { "soil_moisture_pct": 30.0, "soil_temperature_c": 24.5 },
+        "quality": "valid"
+      }
+    },
+    {
+      "case": "tenant_b_same_display_boot_seq_70_pct",
+      "event": {
+        "schema_version": 2,
+        "event_id": "evt-B-00001",
+        "tenant_id": "tenant-B",
+        "farm_id": "farm-B",
+        "zone_id": "zone-B",
+        "device_id": "22222222-2222-4222-8222-222222222222",
+        "display_code": "Độ ẩm 01",
+        "device_type": "SOIL",
+        "binding_version": 1,
+        "mapping_version": 1,
+        "source": "live",
+        "transport": "mqtt",
+        "boot_id": "boot-01",
+        "seq": 0,
+        "event_time": "2026-12-23T08:00:00.000Z",
+        "received_at": "2026-12-23T08:00:00.180Z",
+        "metrics": { "soil_moisture_pct": 70.0, "soil_temperature_c": 25.0 },
+        "quality": "valid"
+      }
+    },
+    {
+      "case": "weather_wx_b_storm_reading",
+      "event": {
+        "schema_version": 2,
+        "event_id": "evt-WXB-00003",
+        "tenant_id": "tenant-B",
+        "farm_id": "farm-B",
+        "zone_id": "zone-B",
+        "device_id": "33333333-3333-4333-8333-333333333333",
+        "display_code": "WX-B",
+        "device_type": "WEATHER",
+        "binding_version": 1,
+        "mapping_version": 1,
+        "source": "live",
+        "transport": "https",
+        "boot_id": "boot-wx-1",
+        "seq": 2,
+        "event_time": "2026-12-23T08:00:02.000Z",
+        "received_at": "2026-12-23T08:00:02.090Z",
+        "metrics": { "rainfall_mm_h": 35.0, "wind_speed_m_s": 18.0, "air_temperature_c": 26.5, "air_humidity_pct": 88.0 },
+        "quality": "valid"
+      }
+    },
+    {
+      "case": "web_test_source_isolated",
+      "event": {
+        "schema_version": 2,
+        "event_id": "evt-TEST-00001",
+        "tenant_id": "tenant-A",
+        "farm_id": "farm-A",
+        "zone_id": "zone-A",
+        "device_id": "11111111-1111-4111-8111-111111111111",
+        "binding_version": 1,
+        "mapping_version": 1,
+        "source": "test",
+        "transport": "web_tester",
+        "boot_id": "web-test-1",
+        "seq": 0,
+        "event_time": "2026-12-23T08:00:05.000Z",
+        "received_at": "2026-12-23T08:00:05.020Z",
+        "metrics": { "soil_moisture_pct": 42.0 },
+        "quality": "valid"
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "case": "missing_tenant_id",
+      "expected_reason": "tenant_id",
+      "event": {
+        "schema_version": 2,
+        "event_id": "evt-bad-1",
+        "farm_id": "farm-A",
+        "zone_id": "zone-A",
+        "device_id": "11111111-1111-4111-8111-111111111111",
+        "binding_version": 1,
+        "mapping_version": 1,
+        "source": "live",
+        "transport": "https",
+        "boot_id": "boot-01",
+        "seq": 0,
+        "event_time": "2026-12-23T08:00:00.000Z",
+        "received_at": "2026-12-23T08:00:00.120Z",
+        "metrics": { "soil_moisture_pct": 30.0 },
+        "quality": "valid"
+      }
+    },
+    {
+      "case": "soil_moisture_out_of_technical_range",
+      "expected_reason": "metrics.soil_moisture_pct",
+      "event": {
+        "schema_version": 2,
+        "event_id": "evt-bad-2",
+        "tenant_id": "tenant-A",
+        "farm_id": "farm-A",
+        "zone_id": "zone-A",
+        "device_id": "11111111-1111-4111-8111-111111111111",
+        "binding_version": 1,
+        "mapping_version": 1,
+        "source": "live",
+        "transport": "https",
+        "boot_id": "boot-01",
+        "seq": 1,
+        "event_time": "2026-12-23T08:00:01.000Z",
+        "received_at": "2026-12-23T08:00:01.120Z",
+        "metrics": { "soil_moisture_pct": 145.0 },
+        "quality": "valid"
+      }
+    },
+    {
+      "case": "unknown_metric_name",
+      "expected_reason": "metrics.unknown_channel",
+      "event": {
+        "schema_version": 2,
+        "event_id": "evt-bad-3",
+        "tenant_id": "tenant-A",
+        "farm_id": "farm-A",
+        "zone_id": "zone-A",
+        "device_id": "11111111-1111-4111-8111-111111111111",
+        "binding_version": 1,
+        "mapping_version": 1,
+        "source": "live",
+        "transport": "https",
+        "boot_id": "boot-01",
+        "seq": 2,
+        "event_time": "2026-12-23T08:00:02.000Z",
+        "received_at": "2026-12-23T08:00:02.120Z",
+        "metrics": { "unknown_channel": 12.3 },
+        "quality": "valid"
+      }
+    },
+    {
+      "case": "missing_timezone_on_event_time",
+      "expected_reason": "event_time",
+      "event": {
+        "schema_version": 2,
+        "event_id": "evt-bad-4",
+        "tenant_id": "tenant-A",
+        "farm_id": "farm-A",
+        "zone_id": "zone-A",
+        "device_id": "11111111-1111-4111-8111-111111111111",
+        "binding_version": 1,
+        "mapping_version": 1,
+        "source": "live",
+        "transport": "https",
+        "boot_id": "boot-01",
+        "seq": 3,
+        "event_time": "2026-12-23 08:00:03",
+        "received_at": "2026-12-23T08:00:03.120Z",
+        "metrics": { "soil_moisture_pct": 35.0 },
+        "quality": "valid"
+      }
+    },
+    {
+      "case": "empty_metrics_object",
+      "expected_reason": "metrics",
+      "event": {
+        "schema_version": 2,
+        "event_id": "evt-bad-5",
+        "tenant_id": "tenant-A",
+        "farm_id": "farm-A",
+        "zone_id": "zone-A",
+        "device_id": "11111111-1111-4111-8111-111111111111",
+        "binding_version": 1,
+        "mapping_version": 1,
+        "source": "live",
+        "transport": "https",
+        "boot_id": "boot-01",
+        "seq": 4,
+        "event_time": "2026-12-23T08:00:04.000Z",
+        "received_at": "2026-12-23T08:00:04.120Z",
+        "metrics": {},
+        "quality": "valid"
+      }
+    },
+    {
+      "case": "negative_seq",
+      "expected_reason": "seq",
+      "event": {
+        "schema_version": 2,
+        "event_id": "evt-bad-6",
+        "tenant_id": "tenant-A",
+        "farm_id": "farm-A",
+        "zone_id": "zone-A",
+        "device_id": "11111111-1111-4111-8111-111111111111",
+        "binding_version": 1,
+        "mapping_version": 1,
+        "source": "live",
+        "transport": "https",
+        "boot_id": "boot-01",
+        "seq": -1,
+        "event_time": "2026-12-23T08:00:05.000Z",
+        "received_at": "2026-12-23T08:00:05.120Z",
+        "metrics": { "soil_moisture_pct": 30.0 },
+        "quality": "valid"
+      }
+    },
+    {
+      "case": "boolean_masquerading_as_metric",
+      "expected_reason": "metrics.soil_moisture_pct",
+      "event": {
+        "schema_version": 2,
+        "event_id": "evt-bad-7",
+        "tenant_id": "tenant-A",
+        "farm_id": "farm-A",
+        "zone_id": "zone-A",
+        "device_id": "11111111-1111-4111-8111-111111111111",
+        "binding_version": 1,
+        "mapping_version": 1,
+        "source": "live",
+        "transport": "https",
+        "boot_id": "boot-01",
+        "seq": 5,
+        "event_time": "2026-12-23T08:00:06.000Z",
+        "received_at": "2026-12-23T08:00:06.120Z",
+        "metrics": { "soil_moisture_pct": true },
+        "quality": "valid"
+      }
+    }
+  ]
+}
