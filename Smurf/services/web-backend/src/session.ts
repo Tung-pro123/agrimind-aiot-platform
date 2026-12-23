@@ -1,6 +1,6 @@
 import {
   BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException,
-  Get, HttpException, Injectable, NotFoundException, Param, Patch, Post, Req, Res,
+  Get, HttpException, Injectable, NotFoundException, Optional, Param, Patch, Post, Req, Res,
   UnauthorizedException,
 } from '@nestjs/common';
 import { createHash, randomBytes, scrypt, scryptSync, timingSafeEqual } from 'node:crypto';
@@ -10,6 +10,8 @@ import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Request, Response } from 'express';
+import { isMultiTenantEnabled } from './modules/pg/pg.service';
+import { TenantRepository } from './modules/pg/tenant.repository';
 
 const derive = promisify(scrypt);
 const lifetime = 12 * 60 * 60 * 1000;
@@ -480,29 +482,67 @@ export class Sessions {
 
 @Controller('api/v1/auth')
 export class AuthController {
-  constructor(private readonly sessions: Sessions) {}
+  constructor(
+    private readonly sessions: Sessions,
+    @Optional() private readonly tenantRepo?: TenantRepository,
+  ) {}
 
   @Get('session')
-  session(@Req() req: Request) {
+  async session(@Req() req: Request) {
     const user = this.sessions.currentUser(req.headers.cookie);
+    const multiTenant = isMultiTenantEnabled();
+    let tenantId: string | null = null;
+    let permVersion: number | null = null;
+    if (multiTenant && user && user.role !== 'ADMIN' && user.role !== 'EXPERT' && this.tenantRepo) {
+      try {
+        const state = await this.tenantRepo.ensureTenantForUser(user.id, user.name);
+        if (state.status === 'ACTIVE') {
+          tenantId = state.tenantId;
+          permVersion = state.permVersion;
+        }
+      } catch {
+        // Fail-closed: tenantId remains null if PG unavailable
+      }
+    }
     return {
       needsSetup: false,
+      multiTenantMode: multiTenant,
       id: user?.id ?? null,
       email: user?.email ?? null,
       name: user?.name ?? null,
       role: user?.role ?? null,
       roleLabel: user?.roleLabel ?? null,
+      tenantId,
+      permVersion,
     };
   }
 
   @Post('register')
-  register(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
-    return this.sessions.registerPublicUser(req, res);
+  async register(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    const user = await this.sessions.registerPublicUser(req, res);
+    if (isMultiTenantEnabled() && this.tenantRepo) {
+      try {
+        const state = await this.tenantRepo.ensureTenantForUser(user.id, user.name);
+        return { ...user, tenantId: state.tenantId, permVersion: state.permVersion, multiTenantMode: true };
+      } catch {
+        return { ...user, tenantId: null, permVersion: null, multiTenantMode: true };
+      }
+    }
+    return user;
   }
 
   @Post('login')
-  login(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
-    return this.sessions.login(req, res);
+  async login(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    const user = await this.sessions.login(req, res);
+    if (isMultiTenantEnabled() && user.role !== 'ADMIN' && user.role !== 'EXPERT' && this.tenantRepo) {
+      try {
+        const state = await this.tenantRepo.ensureTenantForUser(user.id, user.name);
+        return { ...user, tenantId: state.tenantId, permVersion: state.permVersion, multiTenantMode: true };
+      } catch {
+        return { ...user, tenantId: null, permVersion: null, multiTenantMode: true };
+      }
+    }
+    return user;
   }
 
   @Post('logout')

@@ -11,6 +11,8 @@ import { AgentSessionsModule } from './modules/agent-sessions/agent-sessions.mod
 import { ForumModule } from './modules/forum/forum.module';
 import { RagModule } from './modules/rag/rag.module';
 import { IotModule } from './modules/iot/iot.module';
+import { PgModule } from './modules/pg/pg.module';
+import { V2Module } from './modules/v2/v2.module';
 
 import { AppController } from './app.controller';
 import { AdminUsersController, AuthController } from './session';
@@ -30,6 +32,8 @@ import { CropController } from './crops';
     ForumModule,
     RagModule,
     IotModule,
+    PgModule,
+    V2Module,
   ],
   controllers: [AppController, AuthController, AdminUsersController, CropController],
 })
