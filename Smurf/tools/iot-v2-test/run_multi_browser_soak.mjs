@@ -1,0 +1,835 @@
+#!/usr/bin/env node
+/**
+ * PR31 Milestone 2 & 3 Real Isolated Multi-Browser Dashboard Soak & Resource Telemetry Runner.
+ *
+ * Unlike lightweight WebSocket subscriber counts, EVERY session in this runner is a REAL
+ * isolated Chromium `BrowserContext` (separate cookie jar, storage, WebSocket, React tree,
+ * and live DOM) loaded on the AgriMind v2 Dashboard (`/`), watching exact `data-event-id` /
+ * `data-coalesced-ids` updates via an in-page `MutationObserver`.
+ *
+ * Features:
+ * - Scales cleanly up to `BROWSER_SESSIONS=50` across pooled headless Chrome instances
+ *   (`CONTEXTS_PER_CHROME`, default 10), or any lower count safe for host RAM.
+ * - Mandatory disk-space guard (`MIN_FREE_DISK_GB`, default 8 GB on C:) BEFORE start and
+ *   at every interval so long runs abort safely before disk exhaustion (auto-purge stays OFF!).
+ * - Real mid-run browser network disconnect/reconnect test (`DISCONNECT_TEST_COUNT`, default 2)
+ *   verifying exact-ID catch-up after `Network.emulateNetworkConditions(offline=true -> false)`.
+ * - Separate telemetry for:
+ *     (a) server containers (`docker stats --no-stream`),
+ *     (b) load-generator + Chrome host RAM/CPU,
+ *     (c) PostgreSQL DB growth (MB/min, projected MB/hr, projected 8-hr GiB) & stream lag,
+ *     (d) per-browser-session exact-ID DOM accounting & zero cross-tenant DOM leaks.
+ * - Full paginated business-key reconciliation (receipts, raw, outbox, WS) for Tenant A & B.
+ */
+import { execFile, spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import { createRequire } from "node:module";
+import {
+  BoundedMismatchLog,
+  ChunkedWsTracker,
+  DomObservationAccountant,
+  LatencyHistogram,
+  createEmptyTenantTotals,
+  mergeChunkIntoTotals,
+  reconcileChunk,
+  saveCheckpointMarker,
+} from "./load_reconciler_lib.mjs";
+
+const execFileAsync = promisify(execFile);
+const require = createRequire(import.meta.url);
+const WebSocket = require("../../services/web-backend/node_modules/ws");
+
+const API_ROOT = process.env.V2_API_ROOT || "http://127.0.0.1:18000";
+const WEB_ROOT = process.env.V2_WEB_URL || "http://localhost:13000";
+const WS_URL = process.env.V2_WS_URL || "ws://127.0.0.1:18000/ws";
+const PG_CONTAINER = process.env.V2_PG_CONTAINER || "agrimind_v2_test-postgres-v2-1";
+
+const DEVICE_COUNT = Number(process.env.LOAD_DEVICES || 100);
+const DURATION_SEC = Number(process.env.SOAK_DURATION_SEC || 120);
+const BROWSER_SESSIONS = Math.max(2, Number(process.env.BROWSER_SESSIONS || 10));
+const CONTEXTS_PER_CHROME = Math.max(1, Number(process.env.CONTEXTS_PER_CHROME || 10));
+const DISCONNECT_TEST_COUNT = Math.min(BROWSER_SESSIONS, Math.max(0, Number(process.env.DISCONNECT_TEST_COUNT || 2)));
+const CHUNK_SEQ_SIZE = Math.max(10, Number(process.env.CHUNK_SEQ_SIZE || 60));
+const PAGE_SIZE = Math.max(500, Number(process.env.RECONCILE_PAGE_SIZE || 5000));
+const MIN_FREE_DISK_GB = Number(process.env.MIN_FREE_DISK_GB || 8);
+const OUT_FILE = process.env.SOAK_OUT_FILE || "docs/testing/iot-v2/pr31/m2_multi_browser_soak.json";
+const CHECKPOINT_FILE = process.env.SOAK_CHECKPOINT_FILE || "";
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const assert = (c, m) => {
+  if (!c) throw new Error(`ASSERTION FAILED: ${m}`);
+};
+
+async function api(urlPath, { method = "GET", cookie, headers = {}, body } = {}) {
+  const h = { ...headers };
+  if (cookie) h.Cookie = cookie;
+  if (body !== undefined) h["Content-Type"] = "application/json";
+  const res = await fetch(`${API_ROOT}${urlPath}`, {
+    method,
+    headers: h,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const json = await res.json().catch(() => null);
+  return { status: res.status, headers: res.headers, json };
+}
+
+async function psqlQuery(sql) {
+  const { stdout } = await execFileAsync(
+    "docker",
+    ["exec", PG_CONTAINER, "psql", "-U", "agrimind_migrator", "-d", "agrimind_v2", "-t", "-A", "-F", "\t", "-c", sql],
+    { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
+  );
+  return stdout.trim();
+}
+
+async function getHostResourceSnapshot() {
+  let freeDiskCGb = null;
+  let freeDiskDGb = null;
+  let chromeWorkingSetMb = 0;
+  try {
+    const { stdout } = await execFileAsync(
+      "powershell",
+      [
+        "-NoProfile",
+        "-Command",
+        "@{ c=[math]::Round((Get-PSDrive C).Free/1GB,2); d=[math]::Round((Get-PSDrive D).Free/1GB,2); chromeMb=[math]::Round(((Get-Process chrome -ErrorAction SilentlyContinue | Measure-Object WorkingSet64 -Sum).Sum)/1MB,1) } | ConvertTo-Json -Compress",
+      ],
+      { encoding: "utf8" },
+    );
+    const parsed = JSON.parse(stdout.trim());
+    freeDiskCGb = parsed.c;
+    freeDiskDGb = parsed.d;
+    chromeWorkingSetMb = parsed.chromeMb || 0;
+  } catch {}
+
+  let containerStats = [];
+  try {
+    const { stdout } = await execFileAsync(
+      "docker",
+      ["stats", "--no-stream", "--format", "{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}"],
+      { encoding: "utf8" },
+    );
+    containerStats = stdout
+      .split(/\r?\n/)
+      .filter(l => l.startsWith("agrimind_v2_test"))
+      .map(l => {
+        const [name, cpu, mem] = l.split("\t");
+        return { name, cpu, mem };
+      });
+  } catch {}
+
+  let dbSnap = null;
+  try {
+    const sql = `SELECT json_build_object(
+      'dbBytes', pg_database_size('agrimind_v2'),
+      'rawBytes', pg_total_relation_size('telemetry_raw'),
+      'outboxPending', (SELECT COUNT(*)::int FROM outbox WHERE status = 'PENDING'),
+      'streamCheckpoints', COALESCE((
+        SELECT json_agg(json_build_object('partition', partition_id, 'lastOffset', last_offset, 'ageSec', ROUND(EXTRACT(EPOCH FROM (now() - updated_at))::numeric, 2)) ORDER BY partition_id)
+        FROM stream_checkpoints WHERE topic = 'telemetry.raw.v2' AND consumer_group = 'agrimind-v2-stream-engine'
+      ), '[]'::json)
+    )::text;`;
+    dbSnap = JSON.parse(await psqlQuery(sql));
+  } catch {}
+
+  return {
+    at: new Date().toISOString(),
+    freeDiskCGb,
+    freeDiskDGb,
+    hostTotalRamGb: Number((os.totalmem() / 1024 ** 3).toFixed(2)),
+    hostFreeRamGb: Number((os.freemem() / 1024 ** 3).toFixed(2)),
+    loadGenNodeHeapMb: Number((process.memoryUsage().heapUsed / 1024 ** 2).toFixed(2)),
+    loadGenNodeRssMb: Number((process.memoryUsage().rss / 1024 ** 2).toFixed(2)),
+    chromeHostWorkingSetMb: chromeWorkingSetMb,
+    dockerContainers: containerStats,
+    db: dbSnap,
+  };
+}
+
+async function* fetchPgTablePages(tableName, tenantId, bootId, seqStart, seqEnd, pageSize = PAGE_SIZE) {
+  const t = tenantId.replace(/'/g, "");
+  const b = bootId.replace(/'/g, "");
+  let lastDev = "";
+  let lastSeq = -1;
+  let lastEvt = "";
+
+  while (true) {
+    const cursorFilter =
+      lastSeq >= 0 ? `AND (device_id::text, seq, event_id) > ('${lastDev}', ${lastSeq}, '${lastEvt}')` : "";
+    let sql;
+    if (tableName === "receipts") {
+      sql = `SELECT device_id::text, seq, event_id FROM ingest_receipts WHERE tenant_id = '${t}' AND boot_id = '${b}' AND seq >= ${seqStart} AND seq < ${seqEnd} ${cursorFilter} ORDER BY device_id::text, seq, event_id LIMIT ${pageSize};`;
+    } else if (tableName === "raw") {
+      sql = `SELECT device_id::text, seq, event_id FROM telemetry_raw WHERE tenant_id = '${t}' AND boot_id = '${b}' AND seq >= ${seqStart} AND seq < ${seqEnd} ${cursorFilter} ORDER BY device_id::text, seq, event_id LIMIT ${pageSize};`;
+    } else {
+      const idCursor = lastSeq >= 0 ? `AND id > ${lastSeq}` : "";
+      sql = `SELECT id, payload_json->>'device_id', (payload_json->>'seq')::int, event_id FROM outbox WHERE tenant_id = '${t}' AND payload_json->>'boot_id' = '${b}' AND (payload_json->>'seq')::int >= ${seqStart} AND (payload_json->>'seq')::int < ${seqEnd} ${idCursor} ORDER BY id LIMIT ${pageSize};`;
+    }
+    const rawOut = await psqlQuery(sql);
+    if (!rawOut) break;
+    const lines = rawOut.split(/\r?\n/).filter(Boolean);
+    if (!lines.length) break;
+    const rows = [];
+    if (tableName === "outbox") {
+      for (const line of lines) {
+        const [idStr, devId, seqStr, evtId] = line.split("\t");
+        lastSeq = Number(idStr);
+        rows.push({ device_id: devId, seq: Number(seqStr), event_id: evtId });
+      }
+    } else {
+      for (const line of lines) {
+        const [devId, seqStr, evtId] = line.split("\t");
+        lastDev = devId;
+        lastSeq = Number(seqStr);
+        lastEvt = evtId;
+        rows.push({ device_id: devId, seq: Number(seqStr), event_id: evtId });
+      }
+    }
+    yield rows;
+    if (rows.length < pageSize) break;
+  }
+}
+
+async function setupUser(name, email, password, count) {
+  let r = await api("/api/v1/auth/register", { method: "POST", body: { name, email, password } });
+  if (r.status === 409) r = await api("/api/v1/auth/login", { method: "POST", body: { email, password } });
+  const cookie = r.headers.get("set-cookie")?.split(";")[0];
+  const tenantId = r.json.tenantId;
+  const farm = (await api("/api/v2/farms", { method: "POST", cookie, body: { name: `SoakFarm-${name}` } })).json;
+  const zone = (await api(`/api/v2/farms/${farm.farmId}/zones`, { method: "POST", cookie, body: { name: "Zone-Soak" } })).json;
+  const devices = [];
+  for (let i = 0; i < count; i++) {
+    const d = (await api("/api/v2/iot/devices", {
+      method: "POST",
+      cookie,
+      body: {
+        farmId: farm.farmId,
+        zoneId: zone.zoneId,
+        displayCode: `SOAK-${name}-${String(i + 1).padStart(3, "0")}`,
+        name: `Sensor ${i + 1}`,
+        deviceType: "SOIL",
+        sampleIntervalSec: 1,
+        protocol: "https",
+        fieldMapping: { moisture: "soil_moisture_pct" },
+      },
+    })).json;
+    devices.push({ deviceId: d.device.deviceId, key: d.credential.secret, tenantId, owner: name, idx: i });
+  }
+  return { name, email, password, cookie, tenantId, devices };
+}
+
+/** Launches ONE headless Chrome instance exposing browser-level CDP for isolated BrowserContexts. */
+async function launchChromeBrowser(port) {
+  const userDataDir = path.join(os.tmpdir(), `agrimind_soak_chrome_${port}_${Date.now()}`);
+  fs.mkdirSync(userDataDir, { recursive: true });
+  const proc = spawn(
+    "C:/Program Files/Google/Chrome/Application/chrome.exe",
+    [
+      "--headless=new",
+      "--disable-gpu",
+      "--no-first-run",
+      "--no-default-browser-check",
+      `--remote-debugging-port=${port}`,
+      `--user-data-dir=${userDataDir}`,
+      "--window-size=1024,720",
+      "about:blank",
+    ],
+    { stdio: "ignore" },
+  );
+
+  let ver;
+  for (let i = 0; i < 40; i++) {
+    try {
+      ver = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
+      if (ver?.webSocketDebuggerUrl) break;
+    } catch {}
+    await sleep(300);
+  }
+  if (!ver?.webSocketDebuggerUrl) {
+    proc.kill();
+    throw new Error(`Chrome browser CDP on port ${port} failed to start`);
+  }
+
+  const ws = new globalThis.WebSocket(ver.webSocketDebuggerUrl);
+  await new Promise(r => ws.addEventListener("open", r, { once: true }));
+  let cid = 1;
+  const pending = new Map();
+  ws.addEventListener("message", ev => {
+    const m = JSON.parse(ev.data);
+    if (m.id && pending.has(m.id)) {
+      const fn = pending.get(m.id);
+      pending.delete(m.id);
+      fn(m.error ? { __cdpError: m.error } : m.result);
+    }
+  });
+  const send = (method, params = {}, sessionId = undefined) =>
+    new Promise(res => {
+      const id = cid++;
+      pending.set(id, res);
+      const msg = sessionId ? { id, method, params, sessionId } : { id, method, params };
+      ws.send(JSON.stringify(msg));
+    });
+
+  return {
+    port,
+    send,
+    async close() {
+      ws.close();
+      proc.kill();
+      await sleep(300);
+      try {
+        fs.rmSync(userDataDir, { recursive: true, force: true });
+      } catch {}
+    },
+  };
+}
+
+/** Creates one completely isolated BrowserContext + Dashboard page bound to ONE user & probe device. */
+async function openIsolatedDashboardSession(browser, sessionIdx, user, probeDevice, foreignPrefix, bootId) {
+  const { browserContextId } = await browser.send("Target.createBrowserContext", { disposeOnDetach: true });
+  const { targetId } = await browser.send("Target.createTarget", {
+    url: `${WEB_ROOT}/login`,
+    browserContextId,
+  });
+  const { sessionId } = await browser.send("Target.attachToTarget", { targetId, flatten: true });
+  const evalJs = async expr =>
+    (await browser.send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true }, sessionId))?.result?.value;
+
+  await browser.send("Page.enable", {}, sessionId);
+  await browser.send("Network.enable", {}, sessionId);
+  await sleep(900);
+
+  await evalJs(`(async () => {
+    await fetch('http://localhost:18000/api/v1/auth/login', {
+      method: 'POST', credentials: 'include', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ email: ${JSON.stringify(user.email)}, password: ${JSON.stringify(user.password)} })
+    });
+  })()`);
+  await browser.send("Page.navigate", { url: `${WEB_ROOT}/` }, sessionId);
+
+  // Wait for probe device card to mount
+  for (let i = 0; i < 30; i++) {
+    const mounted = await evalJs(`Boolean(document.querySelector('[data-testid="device-card-${probeDevice.deviceId}"]'))`);
+    if (mounted) break;
+    await sleep(250);
+  }
+
+  // Install in-page exact-ID MutationObserver
+  await evalJs(`(() => {
+    const targetTestId = ${JSON.stringify(`device-card-${probeDevice.deviceId}`)};
+    window.__soakObs = [];
+    let lastSig = "";
+    const capture = el => {
+      if (!el) return;
+      const eventId = el.getAttribute("data-event-id") || "";
+      const bootId = el.getAttribute("data-boot-id") || "";
+      const seq = el.getAttribute("data-seq") || "";
+      const receivedAt = el.getAttribute("data-received-at") || "";
+      const eventTime = el.getAttribute("data-event-time") || "";
+      const coalescedIds = el.getAttribute("data-coalesced-ids") || "";
+      const sig = eventId + "|" + coalescedIds;
+      if (eventId && sig !== lastSig) {
+        lastSig = sig;
+        window.__soakObs.push({ eventId, bootId, seq, receivedAt, eventTime, coalescedIds, observedAtBrowserMs: Date.now() });
+        if (window.__soakObs.length > 2000) window.__soakObs.shift();
+      }
+    };
+    const el = document.querySelector('[data-testid="' + targetTestId + '"]');
+    if (el) {
+      capture(el);
+      const obs = new MutationObserver(() => capture(el));
+      obs.observe(el, { attributes: true, attributeFilter: ["data-event-id", "data-coalesced-ids", "data-seq"] });
+      window.__soakCardObs = obs;
+    }
+    return Boolean(el);
+  })()`);
+
+  const accountant = new DomObservationAccountant({
+    deviceId: probeDevice.deviceId,
+    bootId,
+    domDeadlineMs: 5000,
+  });
+  let foreignTextLeak = false;
+  let disconnectedMidRun = false;
+  let caughtUpAfterReconnect = null;
+
+  return {
+    sessionIdx,
+    owner: user.name,
+    tenantId: user.tenantId,
+    deviceId: probeDevice.deviceId,
+    accountant,
+    isDisconnectTarget: false,
+    async setOffline(offline) {
+      disconnectedMidRun = true;
+      await browser.send(
+        "Network.emulateNetworkConditions",
+        offline
+          ? { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 }
+          : { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 },
+        sessionId,
+      );
+    },
+    async drain() {
+      const t0 = Date.now();
+      const res = await evalJs(`(() => ({
+        browserNowMs: Date.now(),
+        batch: (window.__soakObs || []).splice(0, 2000),
+        hasForeign: (document.body?.textContent || "").includes(${JSON.stringify(foreignPrefix)}),
+        currentSeq: document.querySelector('[data-testid="device-card-${probeDevice.deviceId}"]')?.getAttribute("data-seq") || ""
+      }))()`);
+      const t1 = Date.now();
+      if (!res) return null;
+      if (res.hasForeign) foreignTextLeak = true;
+      if (t1 - t0 <= 300) accountant.recordClockSkew(res.browserNowMs, Math.round((t0 + t1) / 2));
+      const skew = accountant.getMedianClockSkewMs();
+      for (const item of res.batch || []) {
+        accountant.recordDomMutation({
+          eventId: item.eventId,
+          bootId: item.bootId,
+          seq: item.seq,
+          receivedAtIso: item.receivedAt,
+          eventTimeIso: item.eventTime,
+          coalescedIdsStr: item.coalescedIds,
+          observedAtBrowserMs: item.observedAtBrowserMs,
+          clockSkewMs: skew,
+        });
+      }
+      return { currentSeq: res.currentSeq === "" ? null : Number(res.currentSeq) };
+    },
+    setCaughtUpAfterReconnect(ok) {
+      caughtUpAfterReconnect = ok;
+    },
+    summarize() {
+      return {
+        sessionIdx,
+        owner: user.name,
+        tenantId: user.tenantId,
+        deviceId: probeDevice.deviceId,
+        foreignTextLeak,
+        testedDisconnectReconnect: disconnectedMidRun,
+        caughtUpAfterReconnect,
+        dom: accountant.summarize(),
+      };
+    },
+  };
+}
+
+async function main() {
+  const preflight = await getHostResourceSnapshot();
+  console.log(
+    `[PR31 Multi-Browser Soak] Preflight: C: free=${preflight.freeDiskCGb} GB (min=${MIN_FREE_DISK_GB} GB), RAM free=${preflight.hostFreeRamGb}/${preflight.hostTotalRamGb} GB, browsers=${BROWSER_SESSIONS}, devices=${DEVICE_COUNT}, duration=${DURATION_SEC}s`,
+  );
+  if (preflight.freeDiskCGb !== null && preflight.freeDiskCGb < MIN_FREE_DISK_GB) {
+    throw new Error(`DISK SAFETY ABORT BEFORE START: C: free=${preflight.freeDiskCGb} GB < ${MIN_FREE_DISK_GB} GB`);
+  }
+
+  const tag = Date.now().toString(36);
+  const bootId = `soak-mb-${tag}`;
+  const countA = Math.max(1, Math.round(DEVICE_COUNT * 0.8));
+  const countB = Math.max(1, DEVICE_COUNT - countA);
+  const userA = await setupUser("A", `soak_a_${tag}@test.local`, "LoadPass@123", countA);
+  const userB = await setupUser("B", `soak_b_${tag}@test.local`, "LoadPass@123", countB);
+
+  const mismatchLog = new BoundedMismatchLog(50);
+  const sessionsByDeviceId = new Map();
+  const forwardWsToSessions = ev => {
+    const list = sessionsByDeviceId.get(ev.deviceId);
+    if (list) {
+      for (const s of list) {
+        s.accountant.recordWsArrival({
+          eventId: ev.eventId,
+          arrivedAtMs: ev.arrivedAtMs,
+          serverReceivedAtMs: ev.receivedAtMs,
+        });
+      }
+    }
+  };
+  const wsA = await new Promise((resolve, reject) => {
+    const ws = new WebSocket(WS_URL, { headers: { Cookie: userA.cookie } });
+    const tr = new ChunkedWsTracker({
+      expectedTenant: userA.tenantId,
+      bootId,
+      chunkSize: CHUNK_SEQ_SIZE,
+      mismatchLog,
+      onTelemetryEvent: forwardWsToSessions,
+    });
+    ws.on("open", () => {
+      ws.send(JSON.stringify({ action: "subscribe", sources: ["live"] }));
+      resolve({ ws, tr });
+    });
+    ws.on("message", r => {
+      try {
+        tr.handleMessage(JSON.parse(String(r)), Date.now());
+      } catch {}
+    });
+    ws.on("error", reject);
+  });
+  const wsB = await new Promise((resolve, reject) => {
+    const ws = new WebSocket(WS_URL, { headers: { Cookie: userB.cookie } });
+    const tr = new ChunkedWsTracker({
+      expectedTenant: userB.tenantId,
+      bootId,
+      chunkSize: CHUNK_SEQ_SIZE,
+      mismatchLog,
+      onTelemetryEvent: forwardWsToSessions,
+    });
+    ws.on("open", () => {
+      ws.send(JSON.stringify({ action: "subscribe", sources: ["live"] }));
+      resolve({ ws, tr });
+    });
+    ws.on("message", r => {
+      try {
+        tr.handleMessage(JSON.parse(String(r)), Date.now());
+      } catch {}
+    });
+    ws.on("error", reject);
+  });
+
+  // Launch pooled headless Chrome instances & open BROWSER_SESSIONS isolated BrowserContexts!
+  const browserCount = Math.ceil(BROWSER_SESSIONS / CONTEXTS_PER_CHROME);
+  const browsers = [];
+  const sessions = [];
+  try {
+    for (let b = 0; b < browserCount; b++) {
+      browsers.push(await launchChromeBrowser(9440 + b * 2));
+    }
+    for (let i = 0; i < BROWSER_SESSIONS; i++) {
+      const browser = browsers[Math.floor(i / CONTEXTS_PER_CHROME)];
+      const owner = i % 2 === 0 ? userA : userB;
+      const foreignPrefix = i % 2 === 0 ? "SOAK-B-" : "SOAK-A-";
+      const probeDev = owner.devices[Math.floor(i / 2) % owner.devices.length];
+      const sess = await openIsolatedDashboardSession(browser, i, owner, probeDev, foreignPrefix, bootId);
+      if (i < DISCONNECT_TEST_COUNT) sess.isDisconnectTarget = true;
+      sessions.push(sess);
+      const list = sessionsByDeviceId.get(probeDev.deviceId) || [];
+      list.push(sess);
+      sessionsByDeviceId.set(probeDev.deviceId, list);
+    }
+    console.log(`✓ Opened ${sessions.length} isolated real Chrome BrowserContexts across ${browsers.length} Chrome process(es).`);
+
+    // Background DOM drain loop across all isolated browser sessions
+    let drainStop = false;
+    const drainLoop = (async () => {
+      while (!drainStop) {
+        await Promise.all(sessions.map(s => s.drain().catch(() => null)));
+        await sleep(350);
+      }
+    })();
+
+    const allDevices = [...userA.devices, ...userB.devices];
+    const nominalChunksA = new Map();
+    const nominalChunksB = new Map();
+    const acceptedChunksA = new Map();
+    const acceptedChunksB = new Map();
+    const chunkInflight = new Map();
+    const totalsA = createEmptyTenantTotals();
+    const totalsB = createEmptyTenantTotals();
+    const schedLag = new LatencyHistogram();
+    const srvPersistA = new LatencyHistogram();
+    const srvPersistB = new LatencyHistogram();
+    let failedA = 0, failedB = 0;
+    let lastReconciledChunk = -1;
+    const intervalSnapshots = [];
+    let abortedEarlyForDisk = false;
+
+    const ensureMap = (m, k, Ctor) => {
+      let v = m.get(k);
+      if (!v) {
+        v = new Ctor();
+        m.set(k, v);
+      }
+      return v;
+    };
+
+    const reconcileAndEvict = async cIdx => {
+      const infl = chunkInflight.get(cIdx);
+      if (infl && infl.size > 0) {
+        while (infl.size > 0) await Promise.all(Array.from(infl));
+        chunkInflight.delete(cIdx);
+      }
+      const seqStart = cIdx * CHUNK_SEQ_SIZE;
+      const seqEnd = Math.min(DURATION_SEC, (cIdx + 1) * CHUNK_SEQ_SIZE);
+      const expA = (acceptedChunksA.get(cIdx) || new Map()).size;
+      const expB = (acceptedChunksB.get(cIdx) || new Map()).size;
+      for (let w = 0; w < 40; w++) {
+        if (wsA.tr.getChunkCount(cIdx) >= expA && wsB.tr.getChunkCount(cIdx) >= expB) break;
+        await sleep(250);
+      }
+      const wA = wsA.tr.takeChunk(cIdx);
+      const wB = wsB.tr.takeChunk(cIdx);
+      const rA = await reconcileChunk({
+        tenantId: userA.tenantId,
+        bootId,
+        seqStart,
+        seqEnd,
+        pageSize: PAGE_SIZE,
+        nominalKeys: nominalChunksA.get(cIdx) || new Set(),
+        acceptedByBizKey: acceptedChunksA.get(cIdx) || new Map(),
+        wsSeenEventIds: wA.seen,
+        wsDuplicateFrames: wA.dups,
+        fetchTablePages: fetchPgTablePages,
+        mismatchLog,
+      });
+      const rB = await reconcileChunk({
+        tenantId: userB.tenantId,
+        bootId,
+        seqStart,
+        seqEnd,
+        pageSize: PAGE_SIZE,
+        nominalKeys: nominalChunksB.get(cIdx) || new Set(),
+        acceptedByBizKey: acceptedChunksB.get(cIdx) || new Map(),
+        wsSeenEventIds: wB.seen,
+        wsDuplicateFrames: wB.dups,
+        fetchTablePages: fetchPgTablePages,
+        mismatchLog,
+      });
+      mergeChunkIntoTotals(totalsA, rA);
+      mergeChunkIntoTotals(totalsB, rB);
+      nominalChunksA.delete(cIdx);
+      nominalChunksB.delete(cIdx);
+      acceptedChunksA.delete(cIdx);
+      acceptedChunksB.delete(cIdx);
+      lastReconciledChunk = cIdx;
+
+      const snap = await getHostResourceSnapshot();
+      intervalSnapshots.push({ chunkIdx: cIdx, seqRange: [seqStart, seqEnd], ...snap });
+      if (snap.freeDiskCGb !== null && snap.freeDiskCGb < MIN_FREE_DISK_GB) {
+        abortedEarlyForDisk = true;
+      }
+      saveCheckpointMarker(CHECKPOINT_FILE, { bootId, reconciledThroughChunk: cIdx, totalsA, totalsB, intervalSnapshots });
+    };
+
+    const startedAt = Date.now();
+    const activeInflight = new Set();
+    let pendingReconcile = Promise.resolve();
+    const disconnectStartSec = Math.floor(DURATION_SEC * 0.35);
+    const disconnectEndSec = Math.min(DURATION_SEC - 10, disconnectStartSec + 6);
+    let executedSec = 0;
+
+    for (let sec = 0; sec < DURATION_SEC; sec++) {
+      if (abortedEarlyForDisk) {
+        console.warn(`DISK SAFETY ABORT TRIGGERED at sec=${sec}!`);
+        break;
+      }
+      executedSec = sec + 1;
+      const targetMs = startedAt + sec * 1000;
+      const now = Date.now();
+      if (now < targetMs) await sleep(targetMs - now);
+      schedLag.record(Math.max(0, Date.now() - targetMs));
+
+      // Trigger real mid-run network disconnect / reconnect on designated Chrome sessions
+      if (DISCONNECT_TEST_COUNT > 0 && sec === disconnectStartSec) {
+        for (const s of sessions.filter(x => x.isDisconnectTarget)) void s.setOffline(true);
+      } else if (DISCONNECT_TEST_COUNT > 0 && sec === disconnectEndSec) {
+        for (const s of sessions.filter(x => x.isDisconnectTarget)) void s.setOffline(false);
+      }
+
+      const cIdx = Math.floor(sec / CHUNK_SEQ_SIZE);
+      const nomA = ensureMap(nominalChunksA, cIdx, Set);
+      const nomB = ensureMap(nominalChunksB, cIdx, Set);
+      const accA = ensureMap(acceptedChunksA, cIdx, Map);
+      const accB = ensureMap(acceptedChunksB, cIdx, Map);
+      const cInf = ensureMap(chunkInflight, cIdx, Set);
+      const measuredAt = new Date().toISOString();
+
+      for (const dev of allDevices) {
+        const bizKey = `${dev.deviceId}|${sec}`;
+        if (dev.owner === "A") nomA.add(bizKey);
+        else nomB.add(bizKey);
+        const moisture = Number(((dev.owner === "A" ? 30 : 70) + ((sec % 120) / 100)).toFixed(2));
+        const watched = sessionsByDeviceId.get(dev.deviceId);
+        if (watched) {
+          for (const s of watched) {
+            s.accountant.recordSent({ seq: sec, bootId, sentAtMs: Date.now(), eventTimeIso: measuredAt });
+          }
+        }
+        const p = (async () => {
+          const t0 = Date.now();
+          try {
+            const r = await api("/api/v2/iot/ingest", {
+              method: "POST",
+              headers: { "X-Device-Key": dev.key },
+              body: { boot_id: bootId, seq: sec, measured_at: measuredAt, metrics: { moisture } },
+            });
+            const dt = Date.now() - t0;
+            if ((r.status === 202 || r.status === 200) && r.json?.event_id) {
+              const srvId = r.json.event_id;
+              const srvMs = typeof r.json?.server_processing_ms === "number" ? r.json.server_processing_ms : dt;
+              const srvRxMs = r.json?.received_at ? Date.parse(r.json.received_at) : Date.now();
+              if (watched) {
+                for (const s of watched) {
+                  s.accountant.recordAccepted({ seq: sec, bootId, eventId: srvId, serverReceivedAtMs: srvRxMs, eventTimeIso: measuredAt });
+                  s.accountant.recordPersisted(srvId);
+                }
+              }
+              if (dev.owner === "A") {
+                accA.set(bizKey, srvId);
+                srvPersistA.record(srvMs);
+              } else {
+                accB.set(bizKey, srvId);
+                srvPersistB.record(srvMs);
+              }
+            } else {
+              if (dev.owner === "A") failedA++;
+              else failedB++;
+            }
+          } catch {
+            if (dev.owner === "A") failedA++;
+            else failedB++;
+          }
+        })();
+        activeInflight.add(p);
+        cInf.add(p);
+        p.finally(() => {
+          activeInflight.delete(p);
+          cInf.delete(p);
+        });
+      }
+
+      if (cIdx > lastReconciledChunk + 1 && sec % CHUNK_SEQ_SIZE === 5) {
+        const closeIdx = lastReconciledChunk + 1;
+        pendingReconcile = pendingReconcile.then(() => reconcileAndEvict(closeIdx));
+      }
+    }
+
+    while (activeInflight.size > 0) await Promise.all(Array.from(activeInflight));
+    const totalWallMs = Date.now() - startedAt;
+    await pendingReconcile;
+
+    const totalChunks = Math.ceil(executedSec / CHUNK_SEQ_SIZE);
+    for (let c = lastReconciledChunk + 1; c < totalChunks; c++) {
+      await reconcileAndEvict(c);
+    }
+
+    // Final DOM drain + verify disconnected sessions caught up to latest sequence!
+    await sleep(2500);
+    for (const s of sessions) {
+      const snap = await s.drain().catch(() => null);
+      if (s.isDisconnectTarget) {
+        s.setCaughtUpAfterReconnect(Boolean(snap && snap.currentSeq !== null && snap.currentSeq >= executedSec - 2));
+      }
+    }
+    drainStop = true;
+    await drainLoop;
+
+    const endSnap = await getHostResourceSnapshot();
+    const sessionReports = sessions.map(s => s.summarize());
+    const continuousSessions = sessionReports.filter(s => !s.testedDisconnectReconnect);
+    const disconnectSessions = sessionReports.filter(s => s.testedDisconnectReconnect);
+
+    const anyForeignDomLeak = sessionReports.some(s => s.foreignTextLeak);
+    const continuousAllAccounted = continuousSessions.every(
+      s => s.dom.counts.unexplainedMissing === 0 && s.dom.counts.timedOut === 0 && s.dom.serverReceivedToDomMs.p95 <= 2000,
+    );
+    const disconnectAllCaughtUp = disconnectSessions.every(s => s.caughtUpAfterReconnect === true);
+
+    const dbDeltaBytes =
+      preflight.db?.dbBytes && endSnap.db?.dbBytes
+        ? Math.max(0, Number(endSnap.db.dbBytes) - Number(preflight.db.dbBytes))
+        : null;
+    const dbGrowthMbPerMin =
+      dbDeltaBytes !== null ? Number(((dbDeltaBytes / 1024 ** 2) / Math.max(0.01, totalWallMs / 60000)).toFixed(3)) : null;
+    const projected8HrDbGb = dbGrowthMbPerMin !== null ? Number(((dbGrowthMbPerMin * 480) / 1024).toFixed(2)) : null;
+
+    const completenessPass =
+      wsA.tr.crossTenantLeaks + wsB.tr.crossTenantLeaks === 0 &&
+      !anyForeignDomLeak &&
+      failedA + failedB === 0 &&
+      totalsA.missingInReceiptsCount + totalsB.missingInReceiptsCount === 0 &&
+      totalsA.missingInPgCount + totalsB.missingInPgCount === 0 &&
+      totalsA.missingInOutboxCount + totalsB.missingInOutboxCount === 0 &&
+      totalsA.missingInWsCount + totalsB.missingInWsCount === 0 &&
+      totalsA.dupInPgCount + totalsB.dupInPgCount === 0;
+
+    const report = {
+      passed: completenessPass && continuousAllAccounted && disconnectAllCaughtUp && !abortedEarlyForDisk,
+      verifiedAt: new Date().toISOString(),
+      transportMode: "http_ws_loopback_NOT_TLS",
+      abortedEarlyForDisk,
+      config: {
+        devicesTotal: DEVICE_COUNT,
+        devicesA: countA,
+        devicesB: countB,
+        durationSecRequested: DURATION_SEC,
+        durationSecExecuted: executedSec,
+        realIsolatedChromeSessions: BROWSER_SESSIONS,
+        chromeProcessesUsed: browsers.length,
+        disconnectReconnectTestedSessions: DISCONNECT_TEST_COUNT,
+        minFreeDiskGbGuard: MIN_FREE_DISK_GB,
+      },
+      completeness: {
+        passed: completenessPass,
+        tenantA: { ...totalsA, failed: failedA },
+        tenantB: { ...totalsB, failed: failedB },
+        wsLeaks: wsA.tr.crossTenantLeaks + wsB.tr.crossTenantLeaks,
+        anyForeignDomLeak,
+      },
+      latenciesMs: {
+        scheduleLag: schedLag.summary(),
+        serverPersistA: srvPersistA.summary(),
+        serverPersistB: srvPersistB.summary(),
+        wsEndToEndA: wsA.tr.latencyHist.summary(),
+        wsEndToEndB: wsB.tr.latencyHist.summary(),
+      },
+      browserSessionSummary: {
+        totalIsolatedBrowsers: sessionReports.length,
+        continuousBrowsersCount: continuousSessions.length,
+        continuousAllAccountedAndUnder2sP95: continuousAllAccounted,
+        continuousWorstP95DomMs: Math.max(0, ...continuousSessions.map(s => s.dom.serverReceivedToDomMs.p95)),
+        continuousMinDirectObservedPct: Math.min(100, ...continuousSessions.map(s => s.dom.directDomObservedPct)),
+        disconnectBrowsersCount: disconnectSessions.length,
+        disconnectAllCaughtUpAfterReconnect: disconnectAllCaughtUp,
+      },
+      perBrowserSessions: sessionReports.map(s => ({
+        sessionIdx: s.sessionIdx,
+        owner: s.owner,
+        testedDisconnectReconnect: s.testedDisconnectReconnect,
+        caughtUpAfterReconnect: s.caughtUpAfterReconnect,
+        foreignTextLeak: s.foreignTextLeak,
+        counts: s.dom.counts,
+        directDomObservedPct: s.dom.directDomObservedPct,
+        accountedCoveragePct: s.dom.accountedCoveragePct,
+        serverReceivedToDomMs: s.dom.serverReceivedToDomMs,
+      })),
+      storageAndHostResources: {
+        dbDeltaBytes,
+        dbGrowthMbPerMin,
+        projectedDbGrowthMbPerHour: dbGrowthMbPerMin !== null ? Number((dbGrowthMbPerMin * 60).toFixed(2)) : null,
+        projected8HrDbGb,
+        preflight,
+        end: endSnap,
+        intervalSnapshots,
+      },
+    };
+
+    fs.mkdirSync(path.dirname(OUT_FILE), { recursive: true });
+    fs.writeFileSync(OUT_FILE, JSON.stringify(report, null, 2));
+    console.log(JSON.stringify({
+      passed: report.passed,
+      browsers: report.config.realIsolatedChromeSessions,
+      devices: report.config.devicesTotal,
+      durationSec: report.config.durationSecExecuted,
+      completeness: { aPg: totalsA.persistedInPg, bPg: totalsB.persistedInPg, aWs: totalsA.wsDeliveredUnique, bWs: totalsB.wsDeliveredUnique },
+      browserSessionSummary: report.browserSessionSummary,
+      dbGrowthMbPerMin,
+      projected8HrDbGb,
+      chromeHostWorkingSetMbEnd: endSnap.chromeHostWorkingSetMb,
+      freeDiskCGbEnd: endSnap.freeDiskCGb,
+    }, null, 2));
+    assert(report.passed, `Multi-browser soak failed! Check ${OUT_FILE}`);
+    console.log(`✓ [PR31 Real Multi-Browser Soak (${BROWSER_SESSIONS} isolated Chrome sessions)] PASS -> ${OUT_FILE}`);
+  } finally {
+    wsA.ws.close();
+    wsB.ws.close();
+    for (const b of browsers) await b.close();
+  }
+}
+
+main().catch(err => {
+  console.error("✗ [PR31 Multi-Browser Soak] FAILED:", err);
+  process.exit(1);
+});

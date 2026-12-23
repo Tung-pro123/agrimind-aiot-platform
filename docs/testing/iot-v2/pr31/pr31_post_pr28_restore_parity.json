@@ -1,0 +1,63 @@
+{
+  "pr": "PR27",
+  "passed": true,
+  "verifiedAt": "2026-12-23T15:42:40.350Z",
+  "sourceContainer": "agrimind_v2_test-postgres-v2-1",
+  "dumpBytes": 187166099,
+  "dumpMB": 178.5,
+  "dumpDurationMs": 5686,
+  "restoreDurationMs": 12608,
+  "rowCountsMatched10Tables": {
+    "tenants": 113,
+    "farms": 110,
+    "zones": 115,
+    "devices": 1726,
+    "ingest_receipts": 110062,
+    "telemetry_raw": 110062,
+    "outbox": 110061,
+    "telemetry_windows": 13874,
+    "alerts": 153,
+    "stream_checkpoints": 1
+  },
+  "contradictoryOpenAlertsInRestoredDb": 0,
+  "rlsRestoredChecks": {
+    "unsetTenantDevicesVisible": 0,
+    "crossTenantDevicesVisible": 0
+  },
+  "streamV3RestoreVsContinuousParity": {
+    "restoredCheckpointVersion": 4,
+    "restoredOffset": 110060,
+    "alertsExactParity": true,
+    "alertSequence": [
+      [
+        "OPEN",
+        "RAIN",
+        null
+      ],
+      [
+        "CLOSE",
+        "RAIN",
+        "LEVEL_CHANGED"
+      ],
+      [
+        "OPEN",
+        "STORM",
+        null
+      ],
+      [
+        "CLOSE",
+        "STORM",
+        "RECOVERED"
+      ]
+    ],
+    "windowsExactParity": true,
+    "tumbling1mCounts": [
+      60,
+      6
+    ],
+    "hourly1hIdleCount": [
+      66
+    ]
+  },
+  "postRestoreReceiptRawOutboxInserted": true
+}

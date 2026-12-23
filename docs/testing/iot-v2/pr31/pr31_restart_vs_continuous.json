@@ -1,0 +1,66 @@
+{
+  "passed": true,
+  "verifiedAt": "2026-12-23T15:41:20.147Z",
+  "continuousRun": {
+    "bootId": "load-20261223-my0atiiu",
+    "completenessPgPct": 100,
+    "completenessWsPct": 100,
+    "acceptedTotal": 900,
+    "dupPg": 0,
+    "serverPersistP95A": 34,
+    "serverPersistP95B": 33,
+    "wsP95A": 180,
+    "wsP95B": 180,
+    "crossTenantLeaks": 0,
+    "checkpointEnd": [
+      {
+        "partition": 0,
+        "lastOffset": 109160,
+        "version": 4,
+        "ageSec": 1.6
+      }
+    ]
+  },
+  "liveRestartRun": {
+    "bootId": "load-20261223-my0auldn",
+    "completenessPgPct": 100,
+    "completenessWsPct": 100,
+    "acceptedTotal": 900,
+    "dupPg": 0,
+    "serverPersistP95A": 56,
+    "serverPersistP95B": 57,
+    "wsP95A": 175,
+    "wsP95B": 175,
+    "crossTenantLeaks": 0,
+    "checkpointEnd": [
+      {
+        "partition": 0,
+        "lastOffset": 110060,
+        "version": 4,
+        "ageSec": 1.75
+      }
+    ],
+    "restartMetrics": {
+      "restartedContainer": "agrimind_v2_test-stream-engine-v2-1",
+      "triggeredAtSec": 15,
+      "dockerRestartMs": 3691,
+      "streamOffsetAdvanceAfterRestartMs": 4373,
+      "checkpointBefore": [
+        {
+          "partition": 0,
+          "lastOffset": 109440,
+          "version": 4,
+          "ageSec": 0.65
+        }
+      ],
+      "checkpointAfterRecovery": [
+        {
+          "partition": 0,
+          "lastOffset": 109500,
+          "version": 4,
+          "ageSec": 2.3
+        }
+      ]
+    }
+  }
+}
