@@ -34,7 +34,7 @@ export class PgService implements OnModuleInit, OnModuleDestroy {
       database,
       user: process.env.PG_APP_USER || 'agrimind_app',
       password: process.env.PG_APP_PASSWORD || 'agrimind_v2_app_dev',
-      max: Number(process.env.PG_APP_POOL_MAX || 30),
+      max: Number(process.env.PG_APP_POOL_MAX || 20),
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 5_000,
     });
@@ -45,7 +45,7 @@ export class PgService implements OnModuleInit, OnModuleDestroy {
       database,
       user: process.env.PG_WORKER_USER || 'agrimind_worker',
       password: process.env.PG_WORKER_PASSWORD || 'agrimind_v2_worker_dev',
-      max: Number(process.env.PG_WORKER_POOL_MAX || 32),
+      max: Number(process.env.PG_WORKER_POOL_MAX || 48),
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 5_000,
     });

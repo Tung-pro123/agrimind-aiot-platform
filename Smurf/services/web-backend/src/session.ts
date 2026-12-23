@@ -82,6 +82,8 @@ function toPublicUser(row: Omit<UserRow, 'salt' | 'digest'>) {
 export class Sessions {
   private readonly db: DatabaseSync;
   private readonly attempts = new Map<string, { count: number; until: number }>();
+  private readonly sessionCache = new Map<string, { user: SessionUser | null; expiresAt: number; cachedAt: number }>();
+  private readonly currentUserStmt: ReturnType<DatabaseSync['prepare']>;
 
   constructor() {
     const dir = process.env.ACCOUNT_DIR || join(homedir(), '.agrimind');
@@ -107,6 +109,12 @@ export class Sessions {
     this.ensureSchema();
     this.ensureDefaultAdmin();
     this.ensureDefaultDemoAccounts();
+    this.currentUserStmt = this.db.prepare(
+      `SELECT u.id, u.email, u.name, u.role, s.expires
+       FROM sessions s
+       JOIN users u ON u.id = s.user_id
+       WHERE s.id = ? AND s.expires > ? AND u.active = 1`,
+    );
   }
 
   private ensureSchema() {
@@ -221,21 +229,31 @@ export class Sessions {
   currentUser(cookie?: string): SessionUser | null {
     const sessionKey = this.key(cookie);
     if (!sessionKey) return null;
-    const row = this.db.prepare(
-      `SELECT u.id, u.email, u.name, u.role
-       FROM sessions s
-       JOIN users u ON u.id = s.user_id
-       WHERE s.id = ? AND s.expires > ? AND u.active = 1`,
-    ).get(sessionKey, Date.now()) as unknown as { id: number; email: string; name: string; role: string } | undefined;
-    if (!row) return null;
+    const now = Date.now();
+    const cached = this.sessionCache.get(sessionKey);
+    if (cached && now - cached.cachedAt < 1000 && cached.expiresAt > now) {
+      return cached.user;
+    }
+    const row = this.currentUserStmt.get(sessionKey, now) as unknown as
+      | { id: number; email: string; name: string; role: string; expires: number }
+      | undefined;
+    if (!row) {
+      this.sessionCache.delete(sessionKey);
+      return null;
+    }
     const role = normalizeRole(row.role) ?? 'USER';
-    return {
+    const user: SessionUser = {
       id: Number(row.id),
       email: row.email,
       name: row.name,
       role,
       roleLabel: ROLE_LABELS[role],
     };
+    this.sessionCache.set(sessionKey, { user, expiresAt: Number(row.expires), cachedAt: now });
+    if (this.sessionCache.size > 2000) {
+      this.sessionCache.clear();
+    }
+    return user;
   }
 
   valid(cookie?: string) {
@@ -243,7 +261,9 @@ export class Sessions {
   }
 
   logout(cookie?: string) {
-    this.db.prepare('DELETE FROM sessions WHERE id = ?').run(this.key(cookie));
+    const sessionKey = this.key(cookie);
+    if (sessionKey) this.sessionCache.delete(sessionKey);
+    this.db.prepare('DELETE FROM sessions WHERE id = ?').run(sessionKey);
   }
 
   private checkRateLimit(ip: string) {
@@ -447,6 +467,7 @@ export class Sessions {
     // Revoke sessions if account locked or role changed
     if (!nextActive || nextRole !== currentRole) {
       this.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(targetId);
+      this.sessionCache.clear();
     }
 
     const updated = this.db.prepare(
@@ -475,6 +496,7 @@ export class Sessions {
     }
 
     this.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(targetId);
+    this.sessionCache.clear();
     this.db.prepare('DELETE FROM users WHERE id = ?').run(targetId);
     return { deleted: true, id: targetId };
   }
