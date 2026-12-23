@@ -30,10 +30,14 @@ from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Any, Callable
 
-from kafka import KafkaConsumer, KafkaProducer
+from kafka import ConsumerRebalanceListener, KafkaConsumer, KafkaProducer
 from kafka.structs import OffsetAndMetadata, TopicPartition
 
 logger = logging.getLogger("stream_v2")
+
+
+class StalePartitionCheckpointError(RuntimeError):
+    """Raised when a stale worker tries to overwrite a newer partition offset in stream_checkpoints."""
 
 
 def _iso_to_epoch(value: Any) -> float | None:
@@ -661,10 +665,10 @@ class ScopedWindowManagerV2:
             return tuple(json.loads(s))
 
         self._tumbling = {
-            dec(sc): {int(idx): recs for idx, recs in m.items()} for sc, m in (data.get("tumbling") or {}).items()
+            dec(sc): {int(idx): list(recs) for idx, recs in m.items()} for sc, m in (data.get("tumbling") or {}).items()
         }
         self._hourly = {
-            dec(sc): {int(idx): recs for idx, recs in m.items()} for sc, m in (data.get("hourly") or {}).items()
+            dec(sc): {int(idx): list(recs) for idx, recs in m.items()} for sc, m in (data.get("hourly") or {}).items()
         }
         self._sliding_buf = {
             dec(sc): [(float(ts), ev) for ts, ev in buf] for sc, buf in (data.get("sliding_buf") or {}).items()
@@ -759,18 +763,44 @@ class StreamEngineV2:
     def flush_idle(self, now_ts: float | None = None, idle_timeout_sec: float = 120.0) -> list[dict[str, Any]]:
         return self.windows.flush_idle_streams(self.watermarks, now_ts if now_ts is not None else time.time(), idle_timeout_sec)
 
-    def dump_checkpoint(self) -> dict[str, Any]:
-        return {
-            "version": 1,
+    def dump_checkpoint(self, *, topic: str | None = None, partition: int | None = None) -> dict[str, Any]:
+        ckpt: dict[str, Any] = {
+            "version": 2,
             "watermarks": self.watermarks.dump_state(),
             "signals": self.signals.dump_state(),
             "windows": self.windows.dump_state(),
             "future_skew_rejected": self.future_skew_rejected,
         }
+        if topic is not None and partition is not None:
+            ckpt["partition_scope"] = {"topic": topic, "partition": int(partition)}
+        return ckpt
 
-    def load_checkpoint(self, checkpoint: dict[str, Any]) -> None:
-        if not checkpoint or checkpoint.get("version") != 1:
+    def load_checkpoint(
+        self,
+        checkpoint: dict[str, Any],
+        *,
+        expected_topic: str | None = None,
+        expected_partition: int | None = None,
+    ) -> None:
+        if not checkpoint or checkpoint.get("version") not in (1, 2):
             return
+        if checkpoint.get("version") == 1:
+            logger.warning(
+                "Loaded legacy v1 checkpoint for %s:%s — upgrading in place to partition-scoped v2 format on next save",
+                expected_topic,
+                expected_partition,
+            )
+        else:
+            scope = checkpoint.get("partition_scope")
+            if (
+                isinstance(scope, dict)
+                and expected_topic is not None
+                and expected_partition is not None
+                and (scope.get("topic") != expected_topic or int(scope.get("partition", -1)) != int(expected_partition))
+            ):
+                raise ValueError(
+                    f"Checkpoint scope mismatch: expected {expected_topic}:{expected_partition}, got {scope}"
+                )
         self.watermarks.load_state(checkpoint.get("watermarks") or {})
         self.signals.load_state(checkpoint.get("signals") or {})
         self.windows.load_state(checkpoint.get("windows") or {})
@@ -842,7 +872,28 @@ def _build_pg_profile_lookup():
     return lookup
 
 
+def _validate_stream_event_v2(event: Any) -> list[str]:
+    """Returns list of missing/invalid required fields for a v2 stream event (empty if valid)."""
+    if not isinstance(event, dict):
+        return ["payload_not_object"]
+    missing: list[str] = []
+    if event.get("schema_version") != 2:
+        missing.append("schema_version!=2")
+    for field in ("tenant_id", "farm_id", "device_id", "event_time"):
+        val = event.get(field)
+        if not isinstance(val, str) or not val.strip():
+            missing.append(field)
+    if "event_time" not in missing and _iso_to_epoch(event.get("event_time")) is None:
+        missing.append("event_time_invalid_iso")
+    if not isinstance(event.get("metrics"), dict):
+        missing.append("metrics_not_object")
+    return missing
+
+
 def _load_pg_checkpoint(conn, group_id: str, topic: str, partition: int) -> tuple[int | None, dict[str, Any] | None]:
+    """Loads durable partition checkpoint from PostgreSQL.
+    Returns (None, None) ONLY when SELECT succeeds with zero rows.
+    Any DB error rolls back and propagates so the worker NEVER starts with empty state (R07)."""
     try:
         with conn.cursor() as cur:
             cur.execute(
@@ -856,12 +907,17 @@ def _load_pg_checkpoint(conn, group_id: str, topic: str, partition: int) -> tupl
             if not row:
                 return None, None
             return int(row[0]), row[1]
-    except Exception:  # noqa: BLE001
-        conn.rollback()
-        return None, None
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        raise
 
 
 def _save_pg_checkpoint(conn, group_id: str, topic: str, partition: int, offset: int, state: dict[str, Any]) -> None:
+    """Atomically persists partition checkpoint with monotonic offset guard (R08/R09).
+    Any DB error rolls back and propagates so Kafka offset is NEVER committed before durable save."""
     try:
         with conn.cursor() as cur:
             cur.execute(
@@ -872,13 +928,55 @@ def _save_pg_checkpoint(conn, group_id: str, topic: str, partition: int, offset:
                     last_offset = EXCLUDED.last_offset,
                     state_json = EXCLUDED.state_json,
                     updated_at = now()
+                WHERE stream_checkpoints.last_offset <= EXCLUDED.last_offset
                 """,
                 (group_id, topic, partition, offset, json.dumps(state)),
             )
+            if isinstance(cur.rowcount, int) and cur.rowcount == 0:
+                raise StalePartitionCheckpointError(
+                    f"Refused stale checkpoint overwrite for {group_id}:{topic}:{partition} at offset {offset}"
+                )
         conn.commit()
-    except Exception as exc:  # noqa: BLE001
-        conn.rollback()
-        logger.warning("Could not save stream checkpoint: %s", exc)
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        raise
+
+
+class _PartitionRebalanceListener(ConsumerRebalanceListener):
+    """Cleans up per-partition RAM state immediately on revocation so a displaced worker
+    never writes stale offsets or leaks state across rebalances (PR18 · R09)."""
+
+    def __init__(
+        self,
+        partition_engines: dict[TopicPartition, StreamEngineV2],
+        restored_offsets: dict[TopicPartition, int | None],
+        paused_until: dict[TopicPartition, float],
+        db_failures: dict[TopicPartition, int],
+    ):
+        self._engines = partition_engines
+        self._offsets = restored_offsets
+        self._paused = paused_until
+        self._failures = db_failures
+
+    def on_partitions_revoked(self, revoked):
+        for tp in revoked or ():
+            self._engines.pop(tp, None)
+            self._offsets.pop(tp, None)
+            self._paused.pop(tp, None)
+            self._failures.pop(tp, None)
+            logger.info("Revoked partition %s:%d — cleared in-memory engine state", tp.topic, tp.partition)
+
+    def on_partitions_assigned(self, assigned):
+        for tp in assigned or ():
+            # Force clean lazy restore from PostgreSQL on next batch / assignment
+            self._engines.pop(tp, None)
+            self._offsets.pop(tp, None)
+            self._paused.pop(tp, None)
+            self._failures.pop(tp, None)
+            logger.info("Assigned partition %s:%d — scheduled checkpoint restore", tp.topic, tp.partition)
 
 
 def run_stream_engine_v2():
@@ -889,6 +987,10 @@ def run_stream_engine_v2():
     topic_alerts = os.getenv("TOPIC_ALERTS_V2", "alerts.v2")
     topic_dlq = os.getenv("TOPIC_DLQ_V2", "telemetry.dlq.v2")
     delay_sec = float(os.getenv("WATERMARK_DELAY_SECONDS", "5.0"))
+    max_db_retries = int(os.getenv("STREAM_DB_RETRY_MAX", "3"))
+    db_retry_backoff_sec = float(os.getenv("STREAM_DB_RETRY_BACKOFF_SEC", "1.0"))
+    idle_check_interval_sec = float(os.getenv("STREAM_IDLE_CHECK_SEC", "15.0"))
+    idle_timeout_sec = float(os.getenv("STREAM_IDLE_TIMEOUT_SEC", "120.0"))
 
     producer = None
     consumer = None
@@ -901,11 +1003,10 @@ def run_stream_engine_v2():
                 acks="all",
             )
             consumer = KafkaConsumer(
-                topic_raw,
                 bootstrap_servers=brokers,
                 group_id=group_id,
                 auto_offset_reset="earliest",
-                enable_auto_commit=False,  # PR14: Manual commit ONLY after outputs flushed + checkpoint saved!
+                enable_auto_commit=False,  # PR14/PR18: Manual commit ONLY after outputs flushed + PG checkpoint saved!
             )
             break
         except Exception as exc:  # noqa: BLE001
@@ -916,42 +1017,129 @@ def run_stream_engine_v2():
 
     ckpt_conn = _pg_worker_conn()
     ckpt_conn.autocommit = False
+    profile_lookup = _build_pg_profile_lookup()
 
-    engine = StreamEngineV2(profile_lookup=_build_pg_profile_lookup(), delay_sec=delay_sec)
-    restored_offsets: dict[int, int | None] = {}
+    # PR18 (R09): Strictly one isolated StreamEngineV2 instance per TopicPartition!
+    partition_engines: dict[TopicPartition, StreamEngineV2] = {}
+    restored_offsets: dict[TopicPartition, int | None] = {}
+    paused_until: dict[TopicPartition, float] = {}
+    db_failures: dict[TopicPartition, int] = {}
+
+    listener = _PartitionRebalanceListener(partition_engines, restored_offsets, paused_until, db_failures)
+    consumer.subscribe([topic_raw], listener=listener)
+
+    def _pause_partition_on_db_error(tp: TopicPartition, rewind_offset: int | None, exc: Exception, stage: str) -> None:
+        # Evict partially mutated RAM state immediately so next attempt reloads clean PG checkpoint (R08)
+        partition_engines.pop(tp, None)
+        restored_offsets.pop(tp, None)
+        fails = db_failures.get(tp, 0) + 1
+        db_failures[tp] = fails
+        logger.error(
+            "StreamEngineV2 DB error during %s for %s:%d (attempt %d/%d): %s",
+            stage,
+            tp.topic,
+            tp.partition,
+            fails,
+            max_db_retries,
+            exc,
+        )
+        if rewind_offset is not None:
+            try:
+                consumer.seek(tp, rewind_offset)
+            except Exception:  # noqa: BLE001
+                pass
+        if fails >= max_db_retries:
+            raise exc
+        try:
+            consumer.pause(tp)
+        except Exception:  # noqa: BLE001
+            pass
+        backoff = min(30.0, db_retry_backoff_sec * (2 ** (fails - 1)))
+        paused_until[tp] = time.monotonic() + backoff
+
     last_idle_wall = time.time()
-
-    logger.info("✓ StreamEngineV2 (checkpointed, manual-commit, DLQ=%s) listening on %s -> (%s, %s)", topic_dlq, topic_raw, topic_windows, topic_alerts)
+    logger.info(
+        "✓ StreamEngineV2 (per-partition checkpointed, manual-commit, DLQ=%s) listening on %s -> (%s, %s)",
+        topic_dlq,
+        topic_raw,
+        topic_windows,
+        topic_alerts,
+    )
     try:
         while True:
+            # Resume any partitions whose DB backoff window elapsed
+            now_mono = time.monotonic()
+            for tp in list(paused_until.keys()):
+                if now_mono >= paused_until[tp]:
+                    paused_until.pop(tp, None)
+                    try:
+                        consumer.resume(tp)
+                        logger.info("Resumed partition %s:%d after DB retry backoff", tp.topic, tp.partition)
+                    except Exception:  # noqa: BLE001
+                        pass
+
             batches = consumer.poll(timeout_ms=500, max_records=200)
             for tp, messages in batches.items():
-                if tp.partition not in restored_offsets:
-                    saved_offset, saved_state = _load_pg_checkpoint(ckpt_conn, group_id, tp.topic, tp.partition)
-                    if saved_state:
-                        engine.load_checkpoint(saved_state)
-                        logger.info("✓ Restored StreamEngineV2 checkpoint for %s:%d at offset %s", tp.topic, tp.partition, saved_offset)
-                    restored_offsets[tp.partition] = saved_offset
+                if not messages:
+                    continue
+                first_offset = messages[0].offset
 
-                saved_watermark_offset = restored_offsets.get(tp.partition)
+                # 1. Restore partition-local engine & checkpoint from PG (R07 & R09)
+                if tp not in partition_engines:
+                    try:
+                        saved_offset, saved_state = _load_pg_checkpoint(ckpt_conn, group_id, tp.topic, tp.partition)
+                    except Exception as load_exc:
+                        _pause_partition_on_db_error(tp, first_offset, load_exc, "checkpoint_load")
+                        continue
+
+                    eng = StreamEngineV2(profile_lookup=profile_lookup, delay_sec=delay_sec)
+                    if saved_state:
+                        eng.load_checkpoint(saved_state, expected_topic=tp.topic, expected_partition=tp.partition)
+                        logger.info(
+                            "✓ Restored StreamEngineV2 checkpoint for %s:%d at offset %s",
+                            tp.topic,
+                            tp.partition,
+                            saved_offset,
+                        )
+                    partition_engines[tp] = eng
+                    restored_offsets[tp] = saved_offset
+
+                    # Reconcile Kafka offset vs PG checkpoint if Kafka jumped ahead of checkpoint
+                    if saved_offset is not None and first_offset > saved_offset + 1:
+                        logger.warning(
+                            "CHECKPOINT_BEHIND_KAFKA for %s:%d (pg=%d, kafka_first=%d) — rewinding consumer to %d",
+                            tp.topic,
+                            tp.partition,
+                            saved_offset,
+                            first_offset,
+                            saved_offset + 1,
+                        )
+                        try:
+                            consumer.seek(tp, saved_offset + 1)
+                            continue
+                        except Exception:  # noqa: BLE001
+                            pass
+
+                engine = partition_engines[tp]
+                saved_watermark_offset = restored_offsets.get(tp)
                 last_offset = None
                 futures = []
+
                 for msg in messages:
                     last_offset = msg.offset
                     if saved_watermark_offset is not None and msg.offset <= saved_watermark_offset:
                         continue
                     try:
                         event = json.loads(msg.value)
-                        if not isinstance(event, dict) or event.get("schema_version") != 2:
-                            raise ValueError("Unsupported schema_version or non-object payload")
                     except Exception as parse_exc:  # noqa: BLE001
-                        logger.warning("StreamEngineV2 routed malformed msg %s:%d:%d to DLQ: %s", tp.topic, tp.partition, msg.offset, parse_exc)
+                        logger.warning("StreamEngineV2 routed malformed JSON %s:%d:%d to DLQ: %s", tp.topic, tp.partition, msg.offset, parse_exc)
                         futures.append(
                             producer.send(
                                 topic_dlq,
                                 key=f"{tp.topic}:{tp.partition}",
                                 value={
                                     "status": "DEAD_LETTER",
+                                    "reason_code": "INVALID_JSON",
                                     "source_topic": tp.topic,
                                     "partition": tp.partition,
                                     "offset": msg.offset,
@@ -961,6 +1149,35 @@ def run_stream_engine_v2():
                             )
                         )
                         continue
+
+                    missing_fields = _validate_stream_event_v2(event)
+                    if missing_fields:
+                        logger.warning(
+                            "StreamEngineV2 routed invalid v2 payload %s:%d:%d to DLQ (%s)",
+                            tp.topic,
+                            tp.partition,
+                            msg.offset,
+                            ",".join(missing_fields),
+                        )
+                        futures.append(
+                            producer.send(
+                                topic_dlq,
+                                key=f"{tp.topic}:{tp.partition}",
+                                value={
+                                    "status": "DEAD_LETTER",
+                                    "reason_code": "MISSING_REQUIRED_FIELDS",
+                                    "missing_fields": missing_fields,
+                                    "source_topic": tp.topic,
+                                    "partition": tp.partition,
+                                    "offset": msg.offset,
+                                    "tenant_id": event.get("tenant_id") if isinstance(event, dict) else None,
+                                    "device_id": event.get("device_id") if isinstance(event, dict) else None,
+                                    "event_id": event.get("event_id") if isinstance(event, dict) else None,
+                                },
+                            )
+                        )
+                        continue
+
                     alerts, windows = engine.process_event(event)
                     for a in alerts:
                         key = f"{a['tenant_id']}:{a['source']}:{a['device_id']}"
@@ -970,24 +1187,47 @@ def run_stream_engine_v2():
                         futures.append(producer.send(topic_windows, key=key, value=w))
 
                 if last_offset is not None:
-                    # Wait for ALL Kafka output acks BEFORE checkpointing & committing offset (PR14!)
+                    # 2. Confirm ALL Kafka output acks BEFORE saving checkpoint & committing Kafka offset!
                     if futures:
                         producer.flush()
                         for fut in futures:
                             fut.get(timeout=10)
-                    _save_pg_checkpoint(ckpt_conn, group_id, tp.topic, tp.partition, last_offset, engine.dump_checkpoint())
-                    restored_offsets[tp.partition] = last_offset
+
+                    # 3. Persist partition checkpoint durably in PG BEFORE advancing Kafka offset (R08!)
+                    try:
+                        ckpt_payload = engine.dump_checkpoint(topic=tp.topic, partition=tp.partition)
+                        _save_pg_checkpoint(ckpt_conn, group_id, tp.topic, tp.partition, last_offset, ckpt_payload)
+                    except Exception as save_exc:
+                        _pause_partition_on_db_error(tp, first_offset, save_exc, "checkpoint_save")
+                        continue
+
+                    db_failures.pop(tp, None)
+                    restored_offsets[tp] = last_offset
                     consumer.commit({tp: OffsetAndMetadata(last_offset + 1, "")})
 
-            # Periodically flush idle silent devices (R05)
+            # 4. Periodically flush idle silent devices per partition WITH output ack + durable checkpoint (PR18!)
             now_wall = time.time()
-            if now_wall - last_idle_wall >= 15.0:
-                idle_windows = engine.flush_idle(now_ts=now_wall, idle_timeout_sec=120.0)
-                if idle_windows:
-                    for w in idle_windows:
-                        key = f"{w['tenant_id']}:{w['source']}:{w.get('zone_id') or w['device_id']}"
-                        producer.send(topic_windows, key=key, value=w)
-                    producer.flush()
+            if now_wall - last_idle_wall >= idle_check_interval_sec:
+                for tp, engine in list(partition_engines.items()):
+                    if tp in paused_until:
+                        continue
+                    cur_offset = restored_offsets.get(tp)
+                    if cur_offset is None:
+                        continue
+                    idle_windows = engine.flush_idle(now_ts=now_wall, idle_timeout_sec=idle_timeout_sec)
+                    if idle_windows:
+                        idle_futs = []
+                        for w in idle_windows:
+                            key = f"{w['tenant_id']}:{w['source']}:{w.get('zone_id') or w['device_id']}"
+                            idle_futs.append(producer.send(topic_windows, key=key, value=w))
+                        producer.flush()
+                        for fut in idle_futs:
+                            fut.get(timeout=10)
+                        try:
+                            ckpt_payload = engine.dump_checkpoint(topic=tp.topic, partition=tp.partition)
+                            _save_pg_checkpoint(ckpt_conn, group_id, tp.topic, tp.partition, cur_offset, ckpt_payload)
+                        except Exception as idle_save_exc:
+                            _pause_partition_on_db_error(tp, cur_offset + 1, idle_save_exc, "idle_checkpoint_save")
                 last_idle_wall = now_wall
     finally:
         if consumer:
