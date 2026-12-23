@@ -1,4 +1,4 @@
-﻿import json
+import json
 import logging
 import os
 import time
@@ -107,4 +107,8 @@ class DatabaseSaverService:
 
 
 if __name__ == "__main__":
-    DatabaseSaverService().run()
+    if os.getenv("MULTI_TENANT_MODE", "").strip().lower() in ("true", "1", "yes"):
+        from saver_v2 import run_v2
+        run_v2()
+    else:
+        DatabaseSaverService().run()
