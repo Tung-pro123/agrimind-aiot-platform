@@ -1,0 +1,984 @@
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Delete,
+  ForbiddenException,
+  Get,
+  Headers,
+  HttpCode,
+  NotFoundException,
+  Param,
+  Patch,
+  Post,
+  Query,
+  Req,
+  Res,
+  UnauthorizedException,
+} from '@nestjs/common';
+import type { Request, Response } from 'express';
+import { randomUUID } from 'node:crypto';
+import type { SessionUser } from '../../session';
+import { PgService, isMultiTenantEnabled } from '../pg/pg.service';
+import {
+  CANONICAL_METRICS_V2,
+  PRESET_MAPPINGS_V2,
+  TenantRepository,
+  assertUuid,
+  type TransportV2,
+} from '../pg/tenant.repository';
+import { KafkaService } from '../kafka/kafka.service';
+import { EventsGateway } from '../websocket/events.gateway';
+import { IngestV2Service } from './ingest-v2.service';
+import { OutboxRelayService } from './outbox-relay.service';
+import { MqttAclService } from './mqtt-acl.service';
+
+interface TenantRequestContext {
+  user: SessionUser;
+  tenantId: string;
+  permVersion: number;
+}
+
+@Controller('api/v2')
+export class V2Controller {
+  private readonly internalToken = process.env.INTERNAL_SERVICE_TOKEN || 'agrimind_v2_internal_test_token';
+  private readonly agentCoreUrl = (process.env.AGENT_CORE_URL || 'http://localhost:8100').replace(/\/+$/, '');
+
+  constructor(
+    private readonly pg: PgService,
+    private readonly repo: TenantRepository,
+    private readonly ingest: IngestV2Service,
+    private readonly outboxRelay: OutboxRelayService,
+    private readonly mqttAcl: MqttAclService,
+    private readonly kafkaService: KafkaService,
+    private readonly eventsGateway: EventsGateway,
+  ) {}
+
+  private requireTenant(req: Request): TenantRequestContext {
+    const ctx = (req as any).tenantContext as TenantRequestContext | undefined;
+    if (!ctx || !ctx.tenantId || !ctx.user) {
+      throw new UnauthorizedException('Vui lòng đăng nhập.');
+    }
+    return ctx;
+  }
+
+  private requireInternalService(token?: string) {
+    if (!token || token.trim() !== this.internalToken) {
+      throw new UnauthorizedException('Thiếu hoặc sai mã xác thực dịch vụ nội bộ.');
+    }
+  }
+
+  // =========================================================================
+  // 1. HEALTH & OBSERVABILITY
+  // =========================================================================
+
+  @Get('health')
+  async health() {
+    const pgReady = await this.pg.isReady();
+    const kafka = this.kafkaService.getConnectionStatus();
+    return {
+      status: pgReady && kafka.consumer ? 'OK' : pgReady ? 'DEGRADED_KAFKA' : 'DEGRADED_DB',
+      mode: isMultiTenantEnabled() ? 'multi_tenant_v2' : 'single_tenant_demo',
+      postgres: pgReady ? 'READY' : 'UNAVAILABLE',
+      kafka,
+      mqttTlsEnabled: process.env.MQTT_V2_ENABLED === 'true',
+      publicIngestBaseUrl: process.env.PUBLIC_INGEST_BASE_URL || null,
+      wsClients: this.eventsGateway.getClientCount(),
+      timestamp: Date.now(),
+    };
+  }
+
+  @Get('metrics')
+  async getMetrics(@Req() req: Request) {
+    this.requireTenant(req);
+    const outbox = await this.outboxRelay.getOutboxStats();
+    const sorted = [...this.ingest.stats.ingestLatenciesMs].sort((a, b) => a - b);
+    const pct = (p: number) => (sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))] : 0);
+    return {
+      ingest: {
+        accepted: this.ingest.stats.accepted,
+        duplicates: this.ingest.stats.duplicates,
+        conflicts: this.ingest.stats.conflicts,
+        rejected: this.ingest.stats.rejected,
+        rateLimited: this.ingest.stats.rateLimited,
+        latencyMs: { p50: pct(0.5), p95: pct(0.95), p99: pct(0.99), samples: sorted.length },
+      },
+      outbox,
+      wsClients: this.eventsGateway.getClientCount(),
+      kafka: this.kafkaService.getConnectionStatus(),
+      timestamp: new Date().toISOString(),
+    };
+  }
+
+  // =========================================================================
+  // 2. FARMS, ZONES & VERSIONED CROP CYCLES
+  // =========================================================================
+
+  @Get('farms')
+  async listFarms(@Req() req: Request) {
+    const { tenantId } = this.requireTenant(req);
+    const farms = await this.repo.listFarms(tenantId);
+    return { tenantId, total: farms.length, data: farms };
+  }
+
+  @Post('farms')
+  async createFarm(@Req() req: Request, @Body() body: { name?: unknown; timezone?: unknown }) {
+    const { tenantId, user } = this.requireTenant(req);
+    return this.repo.createFarm(tenantId, user.id, body);
+  }
+
+  @Get('farms/:farmId/zones')
+  async listZones(@Req() req: Request, @Param('farmId') farmId: string) {
+    const { tenantId } = this.requireTenant(req);
+    const zones = await this.repo.listZones(tenantId, farmId);
+    return { total: zones.length, data: zones };
+  }
+
+  @Post('farms/:farmId/zones')
+  async createZone(@Req() req: Request, @Param('farmId') farmId: string, @Body() body: { name?: unknown }) {
+    const { tenantId, user } = this.requireTenant(req);
+    return this.repo.createZone(tenantId, user.id, farmId, body);
+  }
+
+  @Get('zones/:zoneId/crop-cycles')
+  async listCropCycles(@Req() req: Request, @Param('zoneId') zoneId: string) {
+    const { tenantId } = this.requireTenant(req);
+    const data = await this.repo.listZoneCropCycles(tenantId, zoneId);
+    return { total: data.length, data };
+  }
+
+  @Post('zones/:zoneId/crop-cycles')
+  async setCropCycle(@Req() req: Request, @Param('zoneId') zoneId: string, @Body() body: any) {
+    const { tenantId, user } = this.requireTenant(req);
+    const created = await this.repo.createOrUpdateZoneCropCycle(tenantId, user.id, zoneId, body);
+    this.eventsGateway.emitToTenant(tenantId, 'CROP_PROFILE_V2_UPDATED', created, { zoneId: created.zoneId });
+    return created;
+  }
+
+  // =========================================================================
+  // 3. DEVICES, CREDENTIALS, PREVIEW, TEST, STATUS & LOGS
+  // =========================================================================
+
+  @Get('iot/devices')
+  async listDevices(@Req() req: Request) {
+    const { tenantId } = this.requireTenant(req);
+    const [farms, devices] = await Promise.all([this.repo.listFarms(tenantId), this.repo.listDevices(tenantId)]);
+    return {
+      tenantId,
+      farms,
+      devices,
+      canonicalMetrics: CANONICAL_METRICS_V2,
+      presets: PRESET_MAPPINGS_V2,
+      transports: {
+        https: {
+          enabled: true,
+          path: '/api/v2/iot/ingest',
+          publicBaseUrl: process.env.PUBLIC_INGEST_BASE_URL || null,
+          localOnly: !process.env.PUBLIC_INGEST_BASE_URL || process.env.PUBLIC_INGEST_BASE_URL.includes('127.0.0.1') || process.env.PUBLIC_INGEST_BASE_URL.includes('localhost'),
+        },
+        mqtt: {
+          enabled: process.env.MQTT_V2_ENABLED === 'true',
+          brokerHost: process.env.MQTT_PUBLIC_BROKER || '127.0.0.1',
+          brokerPort: Number(process.env.MQTT_PUBLIC_PORT || 18883),
+          tls: process.env.MQTT_PUBLIC_TLS !== 'false',
+          topicPattern: 'agrimind/v2/devices/{device_uuid}/telemetry',
+          ackPattern: 'agrimind/v2/devices/{device_uuid}/ack',
+        },
+      },
+    };
+  }
+
+  @Post('iot/devices')
+  async createDevice(@Req() req: Request, @Body() body: any) {
+    const { tenantId, user } = this.requireTenant(req);
+    const created = await this.repo.createDevice(tenantId, user.id, body);
+    if (created.credential.transport === 'mqtt' && created.credential.mqttUsername) {
+      await this.mqttAcl.syncBrokerFiles({
+        username: created.credential.mqttUsername,
+        password: created.credential.secret,
+      });
+    }
+    return created;
+  }
+
+  @Get('iot/devices/:id')
+  async getDevice(@Req() req: Request, @Param('id') id: string) {
+    const { tenantId } = this.requireTenant(req);
+    return this.repo.getDevice(tenantId, id);
+  }
+
+  @Patch('iot/devices/:id')
+  async updateDevice(@Req() req: Request, @Param('id') id: string, @Body() body: any) {
+    const { tenantId, user } = this.requireTenant(req);
+    const updated = await this.repo.updateDevice(tenantId, user.id, id, body);
+    if (body?.status !== undefined) {
+      await this.mqttAcl.syncBrokerFiles();
+    }
+    return updated;
+  }
+
+  @Delete('iot/devices/:id')
+  async deleteDevice(@Req() req: Request, @Param('id') id: string) {
+    const { tenantId, user } = this.requireTenant(req);
+    const res = await this.repo.decommissionDevice(tenantId, user.id, id);
+    await this.mqttAcl.syncBrokerFiles();
+    return res;
+  }
+
+  @Post('iot/devices/:id/credentials')
+  async createCredential(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Body() body: { transport?: string },
+  ) {
+    const { tenantId, user } = this.requireTenant(req);
+    const transport: TransportV2 = String(body?.transport || 'https').toLowerCase() === 'mqtt' ? 'mqtt' : 'https';
+    const cred = await this.repo.issueCredential(tenantId, user.id, id, transport, false);
+    if (transport === 'mqtt' && cred.mqttUsername) {
+      await this.mqttAcl.syncBrokerFiles({ username: cred.mqttUsername, password: cred.secret });
+    }
+    return cred;
+  }
+
+  @Post('iot/devices/:id/rotate-key')
+  async rotateKey(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Body() body?: { transport?: string },
+  ) {
+    const { tenantId, user } = this.requireTenant(req);
+    const dev = await this.repo.getDevice(tenantId, id);
+    const transport: TransportV2 =
+      body?.transport ? (String(body.transport).toLowerCase() === 'mqtt' ? 'mqtt' : 'https') : dev.protocol;
+    const cred = await this.repo.issueCredential(tenantId, user.id, id, transport, true);
+    if (transport === 'mqtt' && cred.mqttUsername) {
+      await this.mqttAcl.syncBrokerFiles({ username: cred.mqttUsername, password: cred.secret });
+    } else {
+      await this.mqttAcl.syncBrokerFiles();
+    }
+    return cred;
+  }
+
+  @Post('iot/devices/:id/revoke')
+  async revokeKey(@Req() req: Request, @Param('id') id: string, @Body() body?: { credentialId?: string }) {
+    const { tenantId, user } = this.requireTenant(req);
+    const res = await this.repo.revokeCredentials(tenantId, user.id, id, body?.credentialId);
+    await this.mqttAcl.syncBrokerFiles();
+    return res;
+  }
+
+  @Post('iot/devices/:id/preview')
+  async preview(@Req() req: Request, @Param('id') id: string, @Body() body: any) {
+    const { tenantId } = this.requireTenant(req);
+    return this.ingest.previewMapping(tenantId, id, body);
+  }
+
+  @Post('iot/devices/:id/test')
+  async testIngest(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Body() body: any,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const { tenantId } = this.requireTenant(req);
+    const payload = body?.payload !== undefined ? body.payload : body;
+    const result = await this.ingest.ingestWebTest(tenantId, id, payload);
+    res.status(result.httpStatus);
+    return result.body;
+  }
+
+  @Get('iot/devices/:id/status')
+  async deviceStatus(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Query('windowSec') windowSecRaw = '60',
+    @Query('source') sourceRaw = 'live',
+  ) {
+    const { tenantId } = this.requireTenant(req);
+    const cleanId = assertUuid(id, 'Mã thiết bị');
+    const source = ['live', 'test', 'sim'].includes(sourceRaw) ? sourceRaw : 'live';
+    const windowSec = Math.min(Math.max(Number(windowSecRaw) || 60, 10), 3600);
+    const device = await this.repo.getDevice(tenantId, cleanId);
+
+    const probe = await this.pg.withTenant(tenantId, async client => {
+      const receipts = await client.query(
+        `SELECT boot_id, seq, event_time, received_at, event_id
+         FROM ingest_receipts
+         WHERE device_id = $1 AND source = $2 AND received_at >= now() - ($3::int * interval '1 second')
+         ORDER BY received_at ASC, seq ASC`,
+        [cleanId, source, windowSec],
+      );
+      const savedRaw = await client.query(
+        `SELECT COUNT(*)::int AS cnt
+         FROM telemetry_raw
+         WHERE device_id = $1 AND source = $2 AND received_at >= now() - ($3::int * interval '1 second')`,
+        [cleanId, source, windowSec],
+      );
+      const outbox = await client.query(
+        `SELECT COUNT(*) FILTER (WHERE status = 'PENDING')::int AS pending,
+                COUNT(*) FILTER (WHERE status = 'PUBLISHED')::int AS published
+         FROM outbox
+         WHERE payload_json->>'device_id' = $1`,
+        [cleanId],
+      );
+      return {
+        receipts: receipts.rows,
+        savedInWindow: Number(savedRaw.rows[0]?.cnt || 0),
+        outbox: outbox.rows[0],
+      };
+    });
+
+    const rows = probe.receipts;
+    const receivedIntervalsMs: number[] = [];
+    const deviceIntervalsMs: number[] = [];
+    const latenciesMs: number[] = [];
+    let missingSeq = 0;
+
+    for (let i = 0; i < rows.length; i++) {
+      const evMs = Date.parse(rows[i].event_time);
+      const rxMs = Date.parse(rows[i].received_at);
+      if (Number.isFinite(evMs) && Number.isFinite(rxMs)) {
+        latenciesMs.push(Math.max(0, rxMs - evMs));
+      }
+      if (i > 0) {
+        const prev = rows[i - 1];
+        const prevRxMs = Date.parse(prev.received_at);
+        if (Number.isFinite(rxMs) && Number.isFinite(prevRxMs) && rxMs > prevRxMs) {
+          receivedIntervalsMs.push(rxMs - prevRxMs);
+        }
+      }
+    }
+
+    // Device-clock cadence & sequence continuity sorted by device event_time + seq
+    const byDeviceTime = [...rows].sort((a, b) => Date.parse(a.event_time) - Date.parse(b.event_time) || Number(a.seq) - Number(b.seq));
+    for (let i = 1; i < byDeviceTime.length; i++) {
+      const prev = byDeviceTime[i - 1];
+      const cur = byDeviceTime[i];
+      const prevEvMs = Date.parse(prev.event_time);
+      const curEvMs = Date.parse(cur.event_time);
+      if (Number.isFinite(curEvMs) && Number.isFinite(prevEvMs) && curEvMs > prevEvMs) {
+        deviceIntervalsMs.push(curEvMs - prevEvMs);
+      }
+      if (prev.boot_id === cur.boot_id && Number(cur.seq) > Number(prev.seq) + 1) {
+        missingSeq += Number(cur.seq) - Number(prev.seq) - 1;
+      }
+    }
+
+    receivedIntervalsMs.sort((a, b) => a - b);
+    deviceIntervalsMs.sort((a, b) => a - b);
+    latenciesMs.sort((a, b) => a - b);
+    const medianReceivedIntervalMs = receivedIntervalsMs.length
+      ? receivedIntervalsMs[Math.floor(receivedIntervalsMs.length / 2)]
+      : null;
+    const medianDeviceIntervalMs = deviceIntervalsMs.length
+      ? deviceIntervalsMs[Math.floor(deviceIntervalsMs.length / 2)]
+      : null;
+    const receivedEffectiveHz =
+      medianReceivedIntervalMs && medianReceivedIntervalMs > 0
+        ? Number((1000 / medianReceivedIntervalMs).toFixed(2))
+        : 0;
+    const deviceEffectiveHz =
+      medianDeviceIntervalMs && medianDeviceIntervalMs > 0
+        ? Number((1000 / medianDeviceIntervalMs).toFixed(2))
+        : 0;
+    const p95LatencyMs = latenciesMs.length
+      ? latenciesMs[Math.min(latenciesMs.length - 1, Math.floor(latenciesMs.length * 0.95))]
+      : null;
+
+    return {
+      device,
+      source,
+      windowSec,
+      probe: {
+        uniqueSamples: rows.length,
+        savedSamples: probe.savedInWindow,
+        missingSeqCount: missingSeq,
+        // PR13: Separate real arrival rate (server received_at) from device measurement cadence (event_time)
+        medianReceivedIntervalMs,
+        receivedEffectiveHz,
+        medianDeviceIntervalMs,
+        deviceEffectiveHz,
+        // Backward-compatible aliases reflecting actual server-received rate
+        medianIntervalMs: medianReceivedIntervalMs ?? medianDeviceIntervalMs,
+        effectiveHz: receivedEffectiveHz || deviceEffectiveHz,
+        p95IngestLatencyMs: p95LatencyMs,
+        firstSampleAt: rows[0]?.received_at ?? null,
+        lastSampleAt: rows.length ? rows[rows.length - 1].received_at : null,
+      },
+      pipeline: {
+        connectivity: device.connectivity,
+        savedSamples: probe.savedInWindow,
+        outboxPending: Number(probe.outbox?.pending || 0),
+        outboxPublished: Number(probe.outbox?.published || 0),
+        processingState:
+          Number(probe.outbox?.pending || 0) > 0 ? 'SAVED_PENDING_STREAM' : 'CONFIRMED_IN_STREAM',
+      },
+    };
+  }
+
+  @Get('iot/devices/:id/logs')
+  async deviceLogs(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Query('source') sourceRaw?: string,
+    @Query('limit') limitRaw = '50',
+  ) {
+    const { tenantId } = this.requireTenant(req);
+    const cleanId = assertUuid(id, 'Mã thiết bị');
+    const limit = Math.min(Math.max(Number(limitRaw) || 50, 1), 200);
+    // Verify device ownership first
+    await this.repo.getDevice(tenantId, cleanId);
+
+    const rows = await this.pg.withTenant(tenantId, async client => {
+      const res = sourceRaw
+        ? await client.query(
+            `SELECT r.receipt_id, r.event_id, r.source, r.transport, r.boot_id, r.seq, r.status,
+                    r.event_time, r.received_at, t.metrics_json, o.status AS outbox_status, o.published_at
+             FROM ingest_receipts r
+             LEFT JOIN telemetry_raw t ON t.event_id = r.event_id AND t.tenant_id = r.tenant_id
+             LEFT JOIN outbox o ON o.event_id = r.event_id AND o.tenant_id = r.tenant_id
+             WHERE r.device_id = $1 AND r.source = $2
+             ORDER BY r.received_at DESC LIMIT $3`,
+            [cleanId, sourceRaw, limit],
+          )
+        : await client.query(
+            `SELECT r.receipt_id, r.event_id, r.source, r.transport, r.boot_id, r.seq, r.status,
+                    r.event_time, r.received_at, t.metrics_json, o.status AS outbox_status, o.published_at
+             FROM ingest_receipts r
+             LEFT JOIN telemetry_raw t ON t.event_id = r.event_id AND t.tenant_id = r.tenant_id
+             LEFT JOIN outbox o ON o.event_id = r.event_id AND o.tenant_id = r.tenant_id
+             WHERE r.device_id = $1
+             ORDER BY r.received_at DESC LIMIT $2`,
+            [cleanId, limit],
+          );
+      return res.rows;
+    });
+    return { total: rows.length, data: rows };
+  }
+
+  // =========================================================================
+  // 4. HARDWARE INGEST (HTTPS PUBLIC KEY & INTERNAL MQTT BRIDGE)
+  // =========================================================================
+
+  @Post('iot/ingest')
+  async ingestHttps(
+    @Headers('x-device-key') keyHeader: string | undefined,
+    @Headers('authorization') authHeader: string | undefined,
+    @Body() body: any,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    let apiKey = keyHeader?.trim();
+    if (!apiKey && authHeader && authHeader.toLowerCase().startsWith('bearer ')) {
+      apiKey = authHeader.slice(7).trim();
+    }
+    const result = await this.ingest.ingestByHttpsKey(apiKey, body);
+    res.status(result.httpStatus);
+    return result.body;
+  }
+
+  @Post('internal/mqtt-ingest')
+  async ingestInternalMqtt(
+    @Headers('x-internal-service-token') serviceToken: string | undefined,
+    @Body() body: { device_uuid?: string; payload?: any },
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    this.requireInternalService(serviceToken);
+    const result = await this.ingest.ingestFromInternalMqttBridge(String(body?.device_uuid || ''), body?.payload);
+    res.status(result.httpStatus);
+    return result.body;
+  }
+
+  // =========================================================================
+  // 5. TENANT-SCOPED TELEMETRY, HISTORY, WINDOWS, ALERTS, PLANS, TASKS
+  // =========================================================================
+
+  @Get('telemetry/latest')
+  async getLatestTelemetry(
+    @Req() req: Request,
+    @Query('source') sourceRaw = 'live',
+    @Query('zoneId') zoneIdRaw?: string,
+    @Query('sinceCursor') sinceCursorRaw?: string,
+  ) {
+    const { tenantId } = this.requireTenant(req);
+    const source = ['live', 'test', 'sim'].includes(sourceRaw) ? sourceRaw : 'live';
+    const zoneId = zoneIdRaw ? assertUuid(zoneIdRaw, 'Mã khu') : null;
+    const sinceCursor = sinceCursorRaw ? Math.max(0, Number(sinceCursorRaw) || 0) : 0;
+
+    const data = await this.pg.withTenant(tenantId, async client => {
+      const devicesRes = await client.query(
+        `SELECT d.device_id, d.farm_id, d.zone_id, d.display_code, d.name, d.device_type,
+                d.sample_interval_sec, d.protocol, d.status, d.mapping_version,
+                f.name AS farm_name, z.name AS zone_name, mm.mapping_json,
+                lt.event_id, lt.event_time, lt.received_at, lt.metrics_json, lt.seq, lt.boot_id, lt.cursor_seq,
+                cp.crop_name, cp.stage, cp.soil_min, cp.soil_max, cp.air_temp_min, cp.air_temp_max,
+                cp.air_hum_min, cp.air_hum_max, cp.version AS crop_profile_version
+         FROM devices d
+         JOIN farms f ON f.farm_id = d.farm_id
+         LEFT JOIN zones z ON z.zone_id = d.zone_id
+         LEFT JOIN metric_mappings mm ON mm.device_id = d.device_id AND mm.version = d.mapping_version
+         LEFT JOIN latest_telemetry lt ON lt.device_id = d.device_id AND lt.source = $1
+         LEFT JOIN LATERAL (
+           SELECT * FROM crop_profiles cp2
+           WHERE cp2.zone_id = d.zone_id AND cp2.effective_to IS NULL
+           ORDER BY cp2.version DESC LIMIT 1
+         ) cp ON true
+         WHERE d.status != 'DECOMMISSIONED'
+           AND ($2::uuid IS NULL OR d.zone_id = $2::uuid)
+           AND ($3::bigint = 0 OR COALESCE(lt.cursor_seq, 0) > $3::bigint)
+         ORDER BY d.created_at ASC`,
+        [source, zoneId, sinceCursor],
+      );
+
+      let maxCursor = sinceCursor;
+      const items = devicesRes.rows.map(r => {
+        const cur = Number(r.cursor_seq || 0);
+        if (cur > maxCursor) maxCursor = cur;
+        const evMs = r.event_time ? Date.parse(r.event_time) : 0;
+        const ageSec = evMs ? Math.max(0, (Date.now() - evMs) / 1000) : null;
+        const interval = Number(r.sample_interval_sec || 1);
+        let connectivity = 'WAITING_FIRST_SAMPLE';
+        if (r.status === 'PAUSED') connectivity = 'PAUSED';
+        else if (ageSec !== null) {
+          connectivity =
+            ageSec <= Math.max(interval * 3, 5)
+              ? 'ONLINE'
+              : ageSec <= Math.max(interval * 10, 15)
+              ? 'LAGGING'
+              : 'OFFLINE';
+        }
+        return {
+          deviceId: r.device_id,
+          displayCode: r.display_code,
+          name: r.name,
+          deviceType: r.device_type,
+          farmId: r.farm_id,
+          farmName: r.farm_name,
+          zoneId: r.zone_id,
+          zoneName: r.zone_name,
+          protocol: r.protocol,
+          sampleIntervalSec: interval,
+          status: r.status,
+          connectivity,
+          source,
+          eventId: r.event_id || null,
+          eventTime: r.event_time || null,
+          receivedAt: r.received_at || null,
+          ageSec: ageSec !== null ? Number(ageSec.toFixed(2)) : null,
+          seq: r.seq !== null && r.seq !== undefined ? Number(r.seq) : null,
+          bootId: r.boot_id || null,
+          cursorSeq: cur,
+          fieldMapping: r.mapping_json || {},
+          metrics: r.metrics_json || {},
+          cropProfile: r.crop_name
+            ? {
+                cropName: r.crop_name,
+                stage: r.stage,
+                soil: [Number(r.soil_min), Number(r.soil_max)],
+                airTemperature: [Number(r.air_temp_min), Number(r.air_temp_max)],
+                airHumidity: [Number(r.air_hum_min), Number(r.air_hum_max)],
+                version: Number(r.crop_profile_version),
+              }
+            : null,
+        };
+      });
+
+      return { cursor: maxCursor, items };
+    });
+
+    return {
+      tenantId,
+      source,
+      cursor: data.cursor,
+      total: data.items.length,
+      data: data.items,
+    };
+  }
+
+  @Get('telemetry/history/:deviceId')
+  async getDeviceHistory(
+    @Req() req: Request,
+    @Param('deviceId') deviceId: string,
+    @Query('source') sourceRaw = 'live',
+    @Query('limit') limitRaw = '120',
+    @Query('since') sinceRaw?: string,
+  ) {
+    const { tenantId } = this.requireTenant(req);
+    const cleanId = assertUuid(deviceId, 'Mã thiết bị');
+    const source = ['live', 'test', 'sim'].includes(sourceRaw) ? sourceRaw : 'live';
+    const limit = Math.min(Math.max(Number(limitRaw) || 120, 1), 1000);
+
+    // Explicitly verify ownership under RLS so cross-tenant deviceId gets clean 404
+    const device = await this.repo.getDevice(tenantId, cleanId);
+
+    const rows = await this.pg.withTenant(tenantId, async client => {
+      const res = sinceRaw && Number.isFinite(Date.parse(sinceRaw))
+        ? await client.query(
+            `SELECT event_id, zone_id, binding_version, source, transport, boot_id, seq,
+                    event_time, received_at, metrics_json, quality
+             FROM telemetry_raw
+             WHERE device_id = $1 AND source = $2 AND event_time >= $3::timestamptz
+             ORDER BY event_time DESC LIMIT $4`,
+            [cleanId, source, new Date(sinceRaw).toISOString(), limit],
+          )
+        : await client.query(
+            `SELECT event_id, zone_id, binding_version, source, transport, boot_id, seq,
+                    event_time, received_at, metrics_json, quality
+             FROM telemetry_raw
+             WHERE device_id = $1 AND source = $2
+             ORDER BY event_time DESC LIMIT $3`,
+            [cleanId, source, limit],
+          );
+      return res.rows.reverse();
+    });
+
+    return {
+      tenantId,
+      deviceId: cleanId,
+      displayCode: device.displayCode,
+      source,
+      total: rows.length,
+      data: rows.map(r => ({
+        eventId: r.event_id,
+        zoneId: r.zone_id,
+        bindingVersion: Number(r.binding_version),
+        source: r.source,
+        transport: r.transport,
+        bootId: r.boot_id,
+        seq: Number(r.seq),
+        eventTime: r.event_time,
+        receivedAt: r.received_at,
+        metrics: r.metrics_json,
+        quality: r.quality,
+      })),
+    };
+  }
+
+  @Get('telemetry/windows')
+  async getWindows(
+    @Req() req: Request,
+    @Query('source') sourceRaw = 'live',
+    @Query('zoneId') zoneIdRaw?: string,
+    @Query('deviceId') deviceIdRaw?: string,
+    @Query('windowType') windowTypeRaw?: string,
+    @Query('limit') limitRaw = '60',
+  ) {
+    const { tenantId } = this.requireTenant(req);
+    const source = ['live', 'test', 'sim'].includes(sourceRaw) ? sourceRaw : 'live';
+    const zoneId = zoneIdRaw ? assertUuid(zoneIdRaw, 'Mã khu') : null;
+    const deviceId = deviceIdRaw ? assertUuid(deviceIdRaw, 'Mã thiết bị') : null;
+    const limit = Math.min(Math.max(Number(limitRaw) || 60, 1), 200);
+
+    const rows = await this.pg.withTenant(tenantId, async client => {
+      const res = await client.query(
+        `SELECT window_key, farm_id, zone_id, device_id, source, window_type,
+                window_start, window_end, crop_profile_version, record_count,
+                metrics_json, anomalies_json, created_at
+         FROM telemetry_windows
+         WHERE source = $1
+           AND ($2::uuid IS NULL OR zone_id = $2::uuid)
+           AND ($3::uuid IS NULL OR device_id = $3::uuid)
+           AND ($4::text IS NULL OR window_type = $4::text)
+         ORDER BY window_end DESC
+         LIMIT $5`,
+        [source, zoneId, deviceId, windowTypeRaw || null, limit],
+      );
+      return res.rows;
+    });
+    return { tenantId, total: rows.length, data: rows };
+  }
+
+  @Get('alerts')
+  async getAlerts(
+    @Req() req: Request,
+    @Query('source') sourceRaw = 'live',
+    @Query('status') statusRaw?: string,
+    @Query('limit') limitRaw = '50',
+  ) {
+    const { tenantId } = this.requireTenant(req);
+    const source = ['live', 'test', 'sim'].includes(sourceRaw) ? sourceRaw : 'live';
+    const limit = Math.min(Math.max(Number(limitRaw) || 50, 1), 200);
+
+    const rows = await this.pg.withTenant(tenantId, async client => {
+      const res = await client.query(
+        `SELECT alert_id, dedup_key, farm_id, zone_id, device_id, source, signal_type, severity,
+                status, title, message_vi, evidence_json, sample_count, started_at, last_seen_at,
+                resolved_at, ack_by, ack_at
+         FROM alerts
+         WHERE source = $1 AND ($2::text IS NULL OR status = $2::text)
+         ORDER BY last_seen_at DESC
+         LIMIT $3`,
+        [source, statusRaw ? statusRaw.toUpperCase() : null, limit],
+      );
+      return res.rows;
+    });
+    return { tenantId, total: rows.length, data: rows };
+  }
+
+  @Patch('alerts/:id/ack')
+  async ackAlert(@Req() req: Request, @Param('id') id: string) {
+    const { tenantId, user } = this.requireTenant(req);
+    const cleanId = assertUuid(id, 'Mã cảnh báo');
+    return this.pg.withTenant(tenantId, async client => {
+      const res = await client.query(
+        `UPDATE alerts SET status = 'ACKED', ack_by = $2, ack_at = now()
+         WHERE alert_id = $1 AND status = 'OPEN'
+         RETURNING alert_id, status, ack_by, ack_at`,
+        [cleanId, user.id],
+      );
+      if (!res.rows.length) throw new NotFoundException('Không tìm thấy cảnh báo đang mở.');
+      return res.rows[0];
+    });
+  }
+
+  @Get('plans')
+  async getPlans(@Req() req: Request, @Query('limit') limitRaw = '50') {
+    const { tenantId } = this.requireTenant(req);
+    const limit = Math.min(Math.max(Number(limitRaw) || 50, 1), 200);
+    const rows = await this.pg.withTenant(tenantId, async client =>
+      (await client.query(`SELECT * FROM plans ORDER BY created_at DESC LIMIT $1`, [limit])).rows,
+    );
+    return { tenantId, total: rows.length, data: rows };
+  }
+
+  @Patch('plans/:id/approve')
+  async approvePlan(@Req() req: Request, @Param('id') id: string) {
+    return this.decidePlan(req, id, 'APPROVED');
+  }
+
+  @Patch('plans/:id/reject')
+  async rejectPlan(@Req() req: Request, @Param('id') id: string) {
+    return this.decidePlan(req, id, 'REJECTED');
+  }
+
+  private async decidePlan(req: Request, planId: string, status: 'APPROVED' | 'REJECTED') {
+    const { tenantId, user } = this.requireTenant(req);
+    return this.pg.withTenant(tenantId, async client => {
+      const res = await client.query(
+        `UPDATE plans SET status = $2, decided_by = $3, decided_at = now()
+         WHERE plan_id = $1 AND status = 'PENDING_APPROVAL'
+         RETURNING *`,
+        [planId, status, user.id],
+      );
+      if (!res.rows.length) throw new NotFoundException('Không tìm thấy kế hoạch chờ duyệt.');
+      this.eventsGateway.emitToTenant(tenantId, 'PLAN_STATUS_CHANGED', res.rows[0]);
+      return res.rows[0];
+    });
+  }
+
+  @Get('tasks')
+  async getTasks(@Req() req: Request, @Query('limit') limitRaw = '50') {
+    const { tenantId } = this.requireTenant(req);
+    const limit = Math.min(Math.max(Number(limitRaw) || 50, 1), 200);
+    const rows = await this.pg.withTenant(tenantId, async client =>
+      (await client.query(`SELECT * FROM tasks ORDER BY created_at DESC LIMIT $1`, [limit])).rows,
+    );
+    return { tenantId, total: rows.length, data: rows };
+  }
+
+  @Post('tasks')
+  async createTask(@Req() req: Request, @Body() body: { deviceId?: string; zoneId?: string; description?: string }) {
+    const { tenantId, user } = this.requireTenant(req);
+    const desc = typeof body?.description === 'string' ? body.description.trim() : '';
+    if (!desc) throw new BadRequestException('Cần nhập mô tả công việc.');
+    const taskId = `TASK-${randomUUID().slice(0, 12)}`;
+    return this.pg.withTenant(tenantId, async client => {
+      const res = await client.query(
+        `INSERT INTO tasks (task_id, tenant_id, device_id, zone_id, description, assigned_to)
+         VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
+        [taskId, tenantId, body?.deviceId ? assertUuid(body.deviceId) : null, body?.zoneId ? assertUuid(body.zoneId) : null, desc, user.name],
+      );
+      this.eventsGateway.emitToTenant(tenantId, 'INSPECTION_TASK', res.rows[0]);
+      return res.rows[0];
+    });
+  }
+
+  // =========================================================================
+  // 6. TENANT-SCOPED AI & PRIVATE/PUBLIC RAG PROXY (PR08)
+  // =========================================================================
+
+  @Post('ai/ask')
+  async askTenantAi(@Req() req: Request, @Body() body: { question?: string; zoneId?: string; fastOnly?: boolean }) {
+    const { tenantId, user, permVersion } = this.requireTenant(req);
+    const question = typeof body?.question === 'string' ? body.question.trim() : '';
+    if (question.length < 2 || question.length > 1500) {
+      throw new BadRequestException('Câu hỏi cần từ 2 đến 1500 ký tự.');
+    }
+
+    // Build strictly tenant-scoped live snapshot from PostgreSQL RLS (NEVER shared FarmStateStore!)
+    const context = await this.pg.withTenant(tenantId, async client => {
+      const latest = await client.query(
+        `SELECT d.device_id, d.display_code, d.name, d.device_type, f.name AS farm_name, z.name AS zone_name,
+                lt.event_time, lt.received_at, lt.metrics_json,
+                cp.crop_name, cp.stage, cp.soil_min, cp.soil_max, cp.air_temp_min, cp.air_temp_max,
+                cp.air_hum_min, cp.air_hum_max, cp.version AS profile_version
+         FROM devices d
+         JOIN farms f ON f.farm_id = d.farm_id
+         LEFT JOIN zones z ON z.zone_id = d.zone_id
+         LEFT JOIN latest_telemetry lt ON lt.device_id = d.device_id AND lt.source = 'live'
+         LEFT JOIN LATERAL (
+           SELECT * FROM crop_profiles cp2
+           WHERE cp2.zone_id = d.zone_id AND cp2.effective_to IS NULL
+           ORDER BY cp2.version DESC LIMIT 1
+         ) cp ON true
+         WHERE d.status = 'ACTIVE'`,
+      );
+      const openAlerts = await client.query(
+        `SELECT signal_type, severity, title, message_vi, last_seen_at
+         FROM alerts WHERE source = 'live' AND status = 'OPEN' ORDER BY last_seen_at DESC LIMIT 10`,
+      );
+      return { devices: latest.rows, openAlerts: openAlerts.rows };
+    });
+
+    // Forward to agent-core v2 scoped RAG endpoint with explicit tenant_id + server-verified snapshot
+    try {
+      const upstream = await fetch(`${this.agentCoreUrl}/api/v2/rag/ask`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Internal-Service-Token': this.internalToken,
+        },
+        body: JSON.stringify({
+          tenant_id: tenantId,
+          user_id: String(user.id),
+          perm_version: permVersion,
+          question,
+          fast_only: Boolean(body?.fastOnly),
+          farm_snapshot: context,
+        }),
+        signal: AbortSignal.timeout(30000),
+      });
+      // Re-verify permission version before returning AI response (T17 revocation while job running!)
+      const currentAuth = await this.repo.getTenantAuthState(user.id);
+      if (!currentAuth || currentAuth.status !== 'ACTIVE' || currentAuth.permVersion !== permVersion) {
+        throw new ForbiddenException('Quyền truy cập đã thay đổi trong lúc AI đang xử lý.');
+      }
+      const data = await upstream.json().catch(() => null);
+      if (upstream.ok && data) return data;
+    } catch (err: any) {
+      if (err instanceof ForbiddenException) throw err;
+    }
+
+    // Deterministic grounded fallback when agent-core or LLM is offline (satisfies README + T17!)
+    return this.buildLocalGroundedAnswer(tenantId, question, context);
+  }
+
+  @Get('rag/documents')
+  async listPrivateAndPublicDocs(@Req() req: Request) {
+    const { tenantId } = this.requireTenant(req);
+    const res = await fetch(
+      `${this.agentCoreUrl}/api/v2/rag/documents?tenant_id=${encodeURIComponent(tenantId)}`,
+      { headers: { 'X-Internal-Service-Token': this.internalToken }, signal: AbortSignal.timeout(8000) },
+    );
+    if (!res.ok) throw new BadRequestException('Không tải được danh sách tài liệu.');
+    return res.json();
+  }
+
+  @Post('rag/documents')
+  async uploadPrivateDoc(@Req() req: Request, @Body() body: { title?: string; content?: string; cropTags?: string[] }) {
+    const { tenantId, user } = this.requireTenant(req);
+    if (!body?.title?.trim() || !body?.content?.trim()) {
+      throw new BadRequestException('Cần tiêu đề và nội dung tài liệu riêng.');
+    }
+    const res = await fetch(`${this.agentCoreUrl}/api/v2/rag/documents`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Internal-Service-Token': this.internalToken,
+      },
+      body: JSON.stringify({
+        tenant_id: tenantId,
+        title: body.title.trim(),
+        content: body.content.trim(),
+        crop_tags: Array.isArray(body.cropTags) ? body.cropTags : [],
+        uploaded_by: user.name,
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!res.ok) throw new BadRequestException('Không lưu được tài liệu riêng.');
+    return res.json();
+  }
+
+  /** Export all tenant data (T20 data portability / privacy audit). */
+  @Get('privacy/export')
+  async exportTenantData(@Req() req: Request) {
+    const { tenantId } = this.requireTenant(req);
+    return this.pg.withTenant(tenantId, async client => {
+      const [farms, zones, devices, profiles, alerts, rawCount] = await Promise.all([
+        client.query(`SELECT farm_id, name, timezone, created_at FROM farms`),
+        client.query(`SELECT zone_id, farm_id, name, created_at FROM zones`),
+        client.query(`SELECT device_id, farm_id, zone_id, display_code, name, device_type, protocol, status FROM devices`),
+        client.query(`SELECT profile_id, zone_id, crop_name, stage, soil_min, soil_max, version, effective_from FROM crop_profiles`),
+        client.query(`SELECT alert_id, zone_id, device_id, signal_type, severity, status, message_vi, started_at FROM alerts ORDER BY last_seen_at DESC LIMIT 200`),
+        client.query(`SELECT COUNT(*)::int AS total FROM telemetry_raw`),
+      ]);
+      return {
+        tenantId,
+        exportedAt: new Date().toISOString(),
+        farms: farms.rows,
+        zones: zones.rows,
+        devices: devices.rows,
+        cropProfiles: profiles.rows,
+        alerts: alerts.rows,
+        rawTelemetryRows: Number(rawCount.rows[0]?.total || 0),
+      };
+    });
+  }
+
+  /** Internal/admin-test hook to revoke tenant permissions (verifies T01/T10/T17). */
+  @Post('internal/tenants/:tenantId/bump-perm')
+  @HttpCode(200)
+  async bumpTenantPerm(
+    @Headers('x-internal-service-token') serviceToken: string | undefined,
+    @Param('tenantId') tenantId: string,
+    @Body() body?: { revoke?: boolean },
+  ) {
+    this.requireInternalService(serviceToken);
+    const state = await this.repo.bumpPermissionVersion(tenantId, Boolean(body?.revoke));
+    this.eventsGateway.disconnectTenant(tenantId, state.permVersion, Boolean(body?.revoke));
+    return state;
+  }
+
+  private buildLocalGroundedAnswer(tenantId: string, question: string, context: { devices: any[]; openAlerts: any[] }) {
+    const lines: string[] = [];
+    if (!context.devices.length) {
+      lines.push('Hiện không gian của bạn chưa có thiết bị cảm biến nào hoạt động để trích xuất số đo.');
+    } else {
+      lines.push('Số đo trực tiếp thuộc không gian của bạn (chế độ quy tắc/dữ liệu trực tiếp khi LLM tạm tắt):');
+      for (const d of context.devices) {
+        const m = d.metrics_json || {};
+        const pairs = Object.entries(m)
+          .map(([k, v]) => `${k}=${v}`)
+          .join(', ');
+        const cropNote = d.crop_name
+          ? ` | Hồ sơ ${d.crop_name} (${d.stage}, đất ${d.soil_min}–${d.soil_max}%)`
+          : ' | Chưa gán hồ sơ cây';
+        lines.push(
+          `• Thiết bị "${d.display_code}" (${d.zone_name || 'Chưa gán khu'} · ${d.farm_name}): ${
+            pairs || 'Chưa có mẫu đo'
+          } · Đo lúc: ${d.event_time || 'chưa rõ'}${cropNote}`,
+        );
+      }
+    }
+    if (context.openAlerts.length) {
+      lines.push(`Cảnh báo đang mở (${context.openAlerts.length}): ` + context.openAlerts.map(a => a.message_vi).join(' ; '));
+    }
+    return {
+      tenant_id: tenantId,
+      question,
+      mode: 'rule_fallback_llm_offline',
+      llm_status: 'DISABLED_OR_OFFLINE',
+      confidence: context.devices.length ? 'HIGH' : 'LOW',
+      answer_vi: lines.join('\n'),
+      citations: [],
+      evidence: {
+        devices: context.devices.map(d => ({
+          device_id: d.device_id,
+          display_code: d.display_code,
+          zone_name: d.zone_name,
+          event_time: d.event_time,
+          metrics: d.metrics_json || {},
+        })),
+      },
+    };
+  }
+}
