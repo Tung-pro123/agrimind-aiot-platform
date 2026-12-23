@@ -61,16 +61,17 @@ class PR24DedupAndIdleTests(unittest.TestCase):
         dedup = v2.DeviceBootSeqDedup()
         # Arrive 0, 1, 2, 4, 5 (missing 3)
         for s in (0, 1, 2, 4, 5):
-            self.assertTrue(dedup.add_seq("A", "live", "d0", "b1", s))
-        self.assertEqual(dedup._devices[("A", "live", "d0")]["b1"], [[0, 2], [4, 5]])
+            self.assertTrue(dedup.add_seq("A", "live", "d0", "b1", s, ev_ts=BASE.timestamp() + s))
+        b0 = int(BASE.timestamp() // 3600)
+        self.assertEqual(dedup._buckets[("A", "live", "d0")][b0]["b1"], [[0, 2], [4, 5]])
 
         # Out-of-order seq=3 (< max_seq=5) MUST be admitted and merge intervals into [0, 5]
-        self.assertTrue(dedup.add_seq("A", "live", "d0", "b1", 3))
-        self.assertEqual(dedup._devices[("A", "live", "d0")]["b1"], [[0, 5]])
+        self.assertTrue(dedup.add_seq("A", "live", "d0", "b1", 3, ev_ts=BASE.timestamp() + 3))
+        self.assertEqual(dedup._buckets[("A", "live", "d0")][b0]["b1"], [[0, 5]])
 
         # Replaying seq=3 or seq=0 MUST be rejected
-        self.assertFalse(dedup.add_seq("A", "live", "d0", "b1", 3))
-        self.assertFalse(dedup.add_seq("A", "live", "d0", "b1", 0))
+        self.assertFalse(dedup.add_seq("A", "live", "d0", "b1", 3, ev_ts=BASE.timestamp() + 3))
+        self.assertFalse(dedup.add_seq("A", "live", "d0", "b1", 0, ev_ts=BASE.timestamp()))
 
     def test_r13_replay_after_100_devices_matches_no_replay_control_across_all_windows_and_alerts(self):
         def run_scenario(inject_replays: bool):
@@ -138,9 +139,9 @@ class PR24DedupAndIdleTests(unittest.TestCase):
             eng1.process_event(_ev(t, tenant_id="tenant-A", device_id="SOIL-01", boot_id="boot-1", seq=t, moisture=30.0), now_ts=(BASE + timedelta(seconds=t)).timestamp())
             eng1.process_event(_ev(t, tenant_id="tenant-B", device_id="SOIL-01", boot_id="boot-1", seq=t, moisture=70.0), now_ts=(BASE + timedelta(seconds=t)).timestamp())
 
-        # Persist v3 checkpoint & restore into new engine
+        # Persist v4 checkpoint & restore into new engine
         ckpt = json.loads(json.dumps(eng1.dump_checkpoint(topic="telemetry.raw.v2", partition=0)))
-        self.assertEqual(ckpt["version"], 3)
+        self.assertEqual(ckpt["version"], 4)
         del eng1
 
         eng2 = v2.StreamEngineV2(delay_sec=5.0)
@@ -196,7 +197,7 @@ class PR24DedupAndIdleTests(unittest.TestCase):
         m0 = [x for x in w if x["window_type"] == "TUMBLING_1M"]
         self.assertEqual([x["record_count"] for x in m0], [1])
         upgraded = eng.dump_checkpoint(topic="telemetry.raw.v2", partition=0)
-        self.assertEqual(upgraded["version"], 3)
+        self.assertEqual(upgraded["version"], 4)
 
     def test_r14_short_disconnect_keeps_hour_open_and_cross_device_clock_isolated(self):
         eng = v2.StreamEngineV2(delay_sec=5.0)

@@ -181,7 +181,7 @@ from datetime import datetime, timedelta, timezone
 from src.v2_engine import StreamEngineV2
 
 row = json.loads(sys.stdin.read())
-assert row['state'].get('version') == 3, f"Expected PR24 v3 checkpoint in restored DB, got {row['state'].get('version')}"
+assert row['state'].get('version') in (3, 4), f"Expected PR24/PR28 v3/v4 checkpoint in restored DB, got {row['state'].get('version')}"
 
 base = datetime(2026, 12, 24, 9, 0, 0, tzinfo=timezone.utc)
 def mk(s, rain, wind, soil=35.0):
