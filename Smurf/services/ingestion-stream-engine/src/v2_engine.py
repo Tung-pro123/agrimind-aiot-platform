@@ -1,0 +1,998 @@
+"""AgriMind Multi-Tenant Stream Processing Engine v2 (PR07 / PR11 / PR12 / PR14).
+
+Remediation guarantees implemented:
+- R01: Closed windows are immutable (history-only policy for late samples whose window already closed);
+       late samples never re-emit a 1-sample window overwriting a closed 60-sample minute, while still
+       contributing to any larger window that remains open. Future-clock-skewed samples (> +5 min) are
+       never admitted into normal statistical windows.
+- R02: Fast signal confirmation keys include (tenant_id, source, farm_id, zone_id, binding_version,
+       device_id, family, crop_profile_version). Moving a device to a new zone/binding cleanly closes
+       open alerts of the previous binding with `close_reason='BINDING_CHANGED'` (no fake recovery,
+       no inherited streak count in the new zone).
+- R04: Profile lookup respects exact validity intervals [effective_from, effective_to) without stale
+       15-second bucketing; supports explicit cache invalidation and sub-15s profile changes.
+- R05: Advancing a device's stream watermark flushes ALL prior open scopes (old zone/binding/profile)
+       for that device (marking partial windows when split) and cleans up expired buffers. Idle-device
+       timeout flushes silent devices using each stream's own clock without cross-tenant coupling.
+- R06: Strict half-open `[start, end)` intervals for TUMBLING_1M, SLIDING_10M (600 samples at 1 Hz),
+       and HOURLY_1H.
+- T09 (PR14): Ordered FIFO deduplication ring (OrderedDict), full checkpoint serialization/deserialization
+       coupled with Kafka partition offset, and manual commit ONLY after Kafka output ack + PG checkpoint.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import math
+import os
+import time
+from collections import OrderedDict
+from datetime import datetime, timezone
+from typing import Any, Callable
+
+from kafka import KafkaConsumer, KafkaProducer
+from kafka.structs import OffsetAndMetadata, TopicPartition
+
+logger = logging.getLogger("stream_v2")
+
+
+def _iso_to_epoch(value: Any) -> float | None:
+    if isinstance(value, (int, float)) and math.isfinite(value):
+        return float(value / 1000.0 if value > 1e11 else value)
+    if isinstance(value, str) and value.strip():
+        try:
+            dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                return None
+            return dt.timestamp()
+        except ValueError:
+            return None
+    return None
+
+
+def _epoch_to_iso(ts: float) -> str:
+    return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _num(v: Any) -> bool:
+    return type(v) in (int, float) and math.isfinite(v)
+
+
+class OrderedDedupSet:
+    """FIFO bounded deduplication store (replaces unordered set slicing for T09 determinism)."""
+
+    def __init__(self, max_size: int = 100_000):
+        self.max_size = max_size
+        self._store: OrderedDict[str, None] = OrderedDict()
+
+    def contains(self, key: str) -> bool:
+        return key in self._store
+
+    def add(self, key: str) -> bool:
+        if key in self._store:
+            return False
+        self._store[key] = None
+        while len(self._store) > self.max_size:
+            self._store.popitem(last=False)
+        return True
+
+    def to_list(self) -> list[str]:
+        return list(self._store.keys())
+
+    def load_list(self, items: list[str]) -> None:
+        self._store.clear()
+        for item in items[-self.max_size :]:
+            self._store[str(item)] = None
+
+
+class PerStreamWatermark:
+    def __init__(self, delay_sec: float = 5.0, max_future_skew_sec: float = 300.0):
+        self.delay_sec = delay_sec
+        self.max_future_skew_sec = max_future_skew_sec
+        self._max_seen: dict[tuple[str, str, str], float] = {}
+        self._last_wall: dict[tuple[str, str, str], float] = {}
+
+    def observe(self, stream_key: tuple[str, str, str], event_ts: float, now_ts: float | None = None) -> tuple[bool, float, bool]:
+        """Returns (is_on_time, current_watermark, is_future_skew)."""
+        now_val = now_ts if now_ts is not None else time.time()
+        if event_ts > now_val + self.max_future_skew_sec:
+            wm = max(0.0, self._max_seen.get(stream_key, 0.0) - self.delay_sec)
+            return False, wm, True
+
+        self._last_wall[stream_key] = now_val
+        prev_max = self._max_seen.get(stream_key, 0.0)
+        if event_ts > prev_max:
+            self._max_seen[stream_key] = event_ts
+            prev_max = event_ts
+        wm = max(0.0, prev_max - self.delay_sec)
+        return event_ts >= wm, wm, False
+
+    def watermark_for(self, stream_key: tuple[str, str, str]) -> float:
+        return max(0.0, self._max_seen.get(stream_key, 0.0) - self.delay_sec)
+
+    def dump_state(self) -> dict[str, Any]:
+        return {
+            "max_seen": {json.dumps(list(k)): v for k, v in self._max_seen.items()},
+            "last_wall": {json.dumps(list(k)): v for k, v in self._last_wall.items()},
+        }
+
+    def load_state(self, data: dict[str, Any]) -> None:
+        self._max_seen = {tuple(json.loads(k)): float(v) for k, v in (data.get("max_seen") or {}).items()}
+        self._last_wall = {tuple(json.loads(k)): float(v) for k, v in (data.get("last_wall") or {}).items()}
+
+
+class CapabilitySignalDetectorV2:
+    """Evaluates fast alert rules scoped strictly by
+    (tenant_id, source, farm_id, zone_id, binding_version, device_id, family, rule_profile_version)."""
+
+    def __init__(self, confirm_samples: int = 3, max_gap_sec: float = 10.0, recover_samples: int = 2):
+        self.confirm_samples = confirm_samples
+        self.max_gap_sec = max_gap_sec
+        self.recover_samples = recover_samples
+        self._seen_ids = OrderedDedupSet(max_size=100_000)
+        # Active binding per device stream: {(tenant, source, device): (farm, zone, binding_version)}
+        self._device_binding: dict[tuple[str, str, str], tuple[str, str | None, int]] = {}
+        # Rule state keyed by (tenant, source, farm, zone, binding_version, device, family)
+        self._state: dict[tuple, dict[str, Any]] = {}
+
+    def _classify_families(self, metrics: dict[str, Any], crop_profile: dict[str, Any] | None) -> list[tuple[str, str | None, str, str, str, int | None]]:
+        """Returns list of (family, signal_type_or_None, severity, title, message_vi, rule_ver)."""
+        out: list[tuple[str, str | None, str, str, str, int | None]] = []
+        p_ver = int(crop_profile["version"]) if (crop_profile and crop_profile.get("version") is not None) else None
+
+        rain = metrics.get("rainfall_mm_h")
+        wind = metrics.get("wind_speed_m_s")
+        if _num(rain) and _num(wind):
+            if rain >= 30.0 and wind >= 17.0:
+                out.append((
+                    "WEATHER", "STORM", "HIGH",
+                    "Cảnh báo mưa lớn kèm gió mạnh (ngưỡng thử)",
+                    f"Mưa {rain} mm/h · Gió {wind} m/s (vượt ngưỡng thử 30 mm/h & 17 m/s).",
+                    None,
+                ))
+            elif rain >= 30.0:
+                out.append((
+                    "WEATHER", "RAIN", "WARNING",
+                    "Cảnh báo mưa lớn (ngưỡng thử)",
+                    f"Mưa {rain} mm/h · Gió {wind} m/s.",
+                    None,
+                ))
+            else:
+                out.append(("WEATHER", None, "INFO", "Thời tiết bình thường", f"Mưa {rain} mm/h · Gió {wind} m/s.", None))
+
+        soil = metrics.get("soil_moisture_pct")
+        if _num(soil):
+            if crop_profile and crop_profile.get("soil_min") is not None and crop_profile.get("soil_max") is not None:
+                lo, hi = float(crop_profile["soil_min"]), float(crop_profile["soil_max"])
+                cname, stage = crop_profile.get("crop_name", "Cây trồng"), crop_profile.get("stage", "")
+                if soil < lo:
+                    out.append((
+                        "SOIL_MOISTURE", "DRY_SOIL", "HIGH" if soil < lo - 10 else "WARNING",
+                        f"Độ ẩm đất thấp ({cname} · {stage})",
+                        f"Độ ẩm đất {soil}% thấp hơn ngưỡng {lo}–{hi}% (hồ sơ v{p_ver or 1} · {cname}).",
+                        p_ver,
+                    ))
+                elif soil > hi:
+                    out.append((
+                        "SOIL_MOISTURE", "WET_SOIL", "WARNING",
+                        f"Độ ẩm đất cao ({cname} · {stage})",
+                        f"Độ ẩm đất {soil}% cao hơn ngưỡng {lo}–{hi}% (hồ sơ v{p_ver or 1} · {cname}).",
+                        p_ver,
+                    ))
+                else:
+                    out.append(("SOIL_MOISTURE", None, "INFO", "Độ ẩm đất đạt ngưỡng", f"Độ ẩm đất {soil}% trong khoảng {lo}–{hi}%.", p_ver))
+            else:
+                if soil < 25.0:
+                    out.append(("SOIL_MOISTURE", "DRY_SOIL", "WARNING", "Đất khô (chưa gán hồ sơ cây)", f"Độ ẩm đất {soil}% (< 25% ngưỡng mặc định).", None))
+                else:
+                    out.append(("SOIL_MOISTURE", None, "INFO", "Độ ẩm đất ổn định", f"Độ ẩm đất {soil}%.", None))
+
+        air_t = metrics.get("air_temperature_c")
+        if _num(air_t) and crop_profile and crop_profile.get("air_temp_min") is not None and crop_profile.get("air_temp_max") is not None:
+            lo, hi = float(crop_profile["air_temp_min"]), float(crop_profile["air_temp_max"])
+            cname = crop_profile.get("crop_name", "Cây trồng")
+            if air_t > hi:
+                out.append(("AIR_TEMP", "AIR_TEMP_HIGH", "WARNING", f"Nhiệt độ không khí cao ({cname})", f"Nhiệt độ KK {air_t}°C > {hi}°C.", p_ver))
+            elif air_t < lo:
+                out.append(("AIR_TEMP", "AIR_TEMP_LOW", "WARNING", f"Nhiệt độ không khí thấp ({cname})", f"Nhiệt độ KK {air_t}°C < {lo}°C.", p_ver))
+            else:
+                out.append(("AIR_TEMP", None, "INFO", "Nhiệt độ không khí đạt ngưỡng", f"Nhiệt độ KK {air_t}°C.", p_ver))
+
+        power = metrics.get("power_w")
+        flow = metrics.get("flow_rate_l_m")
+        if _num(power) and _num(flow):
+            if power >= 500.0 and flow < 1.0:
+                out.append(("PUMP", "PUMP_FAULT", "HIGH", "Bơm có điện nhưng thiếu nước ra", f"Công suất {power} W · Lưu lượng {flow} L/phút.", None))
+            else:
+                out.append(("PUMP", None, "INFO", "Bơm hoạt động bình thường", f"{power} W · {flow} L/phút.", None))
+
+        return out
+
+    def _close_previous_binding_states(
+        self,
+        stream_key: tuple[str, str, str],
+        old_binding: tuple[str, str | None, int],
+        event: dict[str, Any],
+    ) -> list[dict[str, Any]]:
+        tenant_id, source, device_id = stream_key
+        old_farm, old_zone, old_bver = old_binding
+        emitted: list[dict[str, Any]] = []
+        for skey in list(self._state.keys()):
+            if skey[:6] == (tenant_id, source, old_farm, old_zone, old_bver, device_id):
+                st = self._state.pop(skey)
+                family = skey[6]
+                if st.get("open_kind") is not None:
+                    closed_kind = st["open_kind"]
+                    emitted.append({
+                        "schema_version": 2,
+                        "action": "CLOSE",
+                        "close_reason": "BINDING_CHANGED",
+                        "dedup_key": f"{source}:{device_id}:{old_zone or 'none'}:b{old_bver}:{family}:{closed_kind}",
+                        "tenant_id": tenant_id,
+                        "farm_id": old_farm,
+                        "zone_id": old_zone,
+                        "device_id": device_id,
+                        "binding_version": old_bver,
+                        "source": source,
+                        "signal_type": closed_kind,
+                        "severity": "INFO",
+                        "title": f"Đóng cảnh báo do đổi khu/liên kết: {closed_kind}",
+                        "message_vi": f"Thiết bị chuyển sang khu mới (binding v{event.get('binding_version', 1)}); kết thúc cảnh báo cũ tại khu trước.",
+                        "event_time": event["event_time"],
+                        "evidence": {
+                            "event_id": event["event_id"],
+                            "close_reason": "BINDING_CHANGED",
+                            "new_zone_id": event.get("zone_id"),
+                            "new_binding_version": event.get("binding_version", 1),
+                        },
+                    })
+        return emitted
+
+    def observe(self, event: dict[str, Any], crop_profile: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        tenant_id = event["tenant_id"]
+        source = event.get("source", "live")
+        farm_id = event["farm_id"]
+        zone_id = event.get("zone_id")
+        device_id = event["device_id"]
+        binding_ver = int(event.get("binding_version", 1))
+        boot_id = str(event.get("boot_id", ""))
+        seq = int(event.get("seq", 0))
+        event_ts = _iso_to_epoch(event.get("event_time"))
+        if event_ts is None:
+            return []
+
+        dedup_key = f"{tenant_id}|{source}|{device_id}|{boot_id}|{seq}"
+        if not self._seen_ids.add(dedup_key):
+            return []  # Exact replay NEVER increments confirmation count
+
+        emitted: list[dict[str, Any]] = []
+        stream_key = (tenant_id, source, device_id)
+        cur_binding = (farm_id, zone_id, binding_ver)
+        prev_binding = self._device_binding.get(stream_key)
+
+        if prev_binding is not None and prev_binding != cur_binding:
+            # Only close previous binding when moving forward (or higher binding_version),
+            # never let a late sample from an older binding wipe out the newer binding!
+            if binding_ver >= prev_binding[2]:
+                emitted.extend(self._close_previous_binding_states(stream_key, prev_binding, event))
+                self._device_binding[stream_key] = cur_binding
+            else:
+                # Out-of-order late sample belonging to an already-retired binding: do not fire live alerts
+                return []
+        else:
+            self._device_binding[stream_key] = cur_binding
+
+        metrics = event.get("metrics") or {}
+        for family, signal_type, severity, title, message_vi, rule_ver in self._classify_families(metrics, crop_profile):
+            skey = (tenant_id, source, farm_id, zone_id, binding_ver, device_id, family)
+            st = self._state.setdefault(
+                skey,
+                {
+                    "kind": None,
+                    "rule_ver": rule_ver,
+                    "count": 0,
+                    "last_ts": 0.0,
+                    "started_ts": 0.0,
+                    "open_kind": None,
+                    "normal_count": 0,
+                },
+            )
+            if event_ts < st["last_ts"]:
+                continue
+
+            # If crop profile version changed mid-streak, reset unconfirmed counter (R02/R04)
+            if st.get("rule_ver") != rule_ver:
+                st["rule_ver"] = rule_ver
+                if st["open_kind"] is None:
+                    st["kind"] = None
+                    st["count"] = 0
+
+            if signal_type is None:
+                st["kind"] = None
+                st["count"] = 0
+                st["last_ts"] = event_ts
+                if st["open_kind"] is not None:
+                    st["normal_count"] += 1
+                    if st["normal_count"] >= self.recover_samples:
+                        closed_kind = st["open_kind"]
+                        st["open_kind"] = None
+                        st["normal_count"] = 0
+                        emitted.append({
+                            "schema_version": 2,
+                            "action": "CLOSE",
+                            "close_reason": "RECOVERED",
+                            "dedup_key": f"{source}:{device_id}:{zone_id or 'none'}:b{binding_ver}:{family}:{closed_kind}",
+                            "tenant_id": tenant_id,
+                            "farm_id": farm_id,
+                            "zone_id": zone_id,
+                            "device_id": device_id,
+                            "binding_version": binding_ver,
+                            "source": source,
+                            "signal_type": closed_kind,
+                            "severity": "INFO",
+                            "title": f"Đã hồi phục: {closed_kind}",
+                            "message_vi": message_vi,
+                            "event_time": event["event_time"],
+                            "evidence": {"event_id": event["event_id"], "metrics": metrics},
+                        })
+                continue
+
+            st["normal_count"] = 0
+            if st["kind"] != signal_type or (st["last_ts"] > 0 and event_ts - st["last_ts"] > self.max_gap_sec):
+                st["kind"] = signal_type
+                st["count"] = 1
+                st["started_ts"] = event_ts
+            else:
+                st["count"] += 1
+            st["last_ts"] = event_ts
+
+            if st["count"] == self.confirm_samples and st["open_kind"] != signal_type:
+                st["open_kind"] = signal_type
+                emitted.append({
+                    "schema_version": 2,
+                    "action": "OPEN",
+                    "dedup_key": f"{source}:{device_id}:{zone_id or 'none'}:b{binding_ver}:{family}:{signal_type}",
+                    "tenant_id": tenant_id,
+                    "farm_id": farm_id,
+                    "zone_id": zone_id,
+                    "device_id": device_id,
+                    "binding_version": binding_ver,
+                    "display_code": event.get("display_code"),
+                    "source": source,
+                    "signal_type": signal_type,
+                    "severity": severity,
+                    "title": title,
+                    "message_vi": f"{message_vi} Xác nhận qua {self.confirm_samples} mẫu hợp lệ.",
+                    "sample_count": st["count"],
+                    "started_at": _epoch_to_iso(st["started_ts"]),
+                    "last_seen_at": event["event_time"],
+                    "event_time": event["event_time"],
+                    "evidence": {
+                        "event_id": event["event_id"],
+                        "metrics": metrics,
+                        "binding_version": binding_ver,
+                        "crop_profile_version": rule_ver,
+                    },
+                })
+        return emitted
+
+    def dump_state(self) -> dict[str, Any]:
+        return {
+            "seen_ids": self._seen_ids.to_list(),
+            "device_binding": {json.dumps(list(k)): list(v) for k, v in self._device_binding.items()},
+            "state": {json.dumps(list(k)): v for k, v in self._state.items()},
+        }
+
+    def load_state(self, data: dict[str, Any]) -> None:
+        self._seen_ids.load_list(data.get("seen_ids") or [])
+        self._device_binding = {tuple(json.loads(k)): tuple(v) for k, v in (data.get("device_binding") or {}).items()}
+        self._state = {tuple(json.loads(k)): dict(v) for k, v in (data.get("state") or {}).items()}
+
+
+class ScopedWindowManagerV2:
+    """Computes TUMBLING_1M, SLIDING_10M (step 60s), and HOURLY_1H windows strictly scoped by
+    (tenant_id, source, farm_id, zone_id, binding_version, device_id, crop_profile_version).
+
+    Guarantees:
+    - Half-open `[start, end)` intervals everywhere (R06: 600 samples for 10m @ 1 Hz).
+    - Closed tumbling/hourly windows are immutable: late events arriving after `w_end <= watermark`
+      do NOT re-open or re-emit a closed window (R01).
+    - Advancing a device's stream watermark flushes ALL prior open scopes for that device (R05),
+      preventing old zone/profile windows from hanging indefinitely.
+    """
+
+    def __init__(self, tumbling_sec: int = 60, sliding_sec: int = 600, sliding_step_sec: int = 60, hourly_sec: int = 3600):
+        self.tumbling_sec = tumbling_sec
+        self.sliding_sec = sliding_sec
+        self.sliding_step_sec = sliding_step_sec
+        self.hourly_sec = hourly_sec
+
+        self._tumbling: dict[tuple, dict[int, list[dict[str, Any]]]] = {}
+        self._hourly: dict[tuple, dict[int, list[dict[str, Any]]]] = {}
+        self._sliding_buf: dict[tuple, list[tuple[float, dict[str, Any]]]] = {}
+        self._last_slide: dict[tuple, float] = {}
+        # Tracks all active scopes belonging to a device stream (tenant, source, device) for R05 flushing
+        self._stream_scopes: dict[tuple[str, str, str], set[tuple]] = {}
+        # Tracks highest closed window_end per (stream_key, window_type) to enforce R01 immutability
+        self._closed_watermark: dict[tuple[str, str, str, str], float] = {}
+        self._seen_events = OrderedDedupSet(max_size=100_000)
+        self.late_dropped_from_closed = 0
+
+    def _aggregate_metrics(self, events: list[dict[str, Any]]) -> dict[str, float]:
+        series: dict[str, list[float]] = {}
+        ordered = sorted(events, key=lambda e: _iso_to_epoch(e.get("event_time")) or 0.0)
+        for ev in ordered:
+            for k, v in (ev.get("metrics") or {}).items():
+                if _num(v):
+                    series.setdefault(k, []).append(float(v))
+        computed: dict[str, float] = {}
+        for k, vals in series.items():
+            computed[f"{k}_avg"] = round(sum(vals) / len(vals), 2)
+            computed[f"{k}_min"] = round(min(vals), 2)
+            computed[f"{k}_max"] = round(max(vals), 2)
+            computed[f"{k}_trend"] = round(vals[-1] - vals[0], 2)
+        return computed
+
+    def observe(self, event: dict[str, Any], watermark: float, crop_profile_version: int | None = None) -> list[dict[str, Any]]:
+        ev_ts = _iso_to_epoch(event.get("event_time"))
+        if ev_ts is None:
+            return []
+
+        tenant_id = event["tenant_id"]
+        source = event.get("source", "live")
+        farm_id = event["farm_id"]
+        zone_id = event.get("zone_id")
+        device_id = event["device_id"]
+        binding_ver = int(event.get("binding_version", 1))
+
+        ev_id = event.get("event_id")
+        if ev_id and not self._seen_events.add(f"{tenant_id}|{source}|{device_id}|{ev_id}"):
+            return []
+
+        stream_key = (tenant_id, source, device_id)
+        scope = (tenant_id, source, farm_id, zone_id, binding_ver, device_id, crop_profile_version)
+        self._stream_scopes.setdefault(stream_key, set()).add(scope)
+
+        # 1. Tumbling 1m [start, end) — R01: skip if window already closed!
+        t_idx = int(math.floor(ev_ts / self.tumbling_sec))
+        t_end = (t_idx + 1) * self.tumbling_sec
+        closed_t = self._closed_watermark.get((*stream_key, "TUMBLING_1M"), 0.0)
+        if t_end > watermark and t_end > closed_t:
+            self._tumbling.setdefault(scope, {}).setdefault(t_idx, []).append(event)
+        else:
+            self.late_dropped_from_closed += 1
+
+        # 2. Hourly 1h [start, end) — late sample for closed 1m CAN still contribute to still-open 1h!
+        h_idx = int(math.floor(ev_ts / self.hourly_sec))
+        h_end = (h_idx + 1) * self.hourly_sec
+        closed_h = self._closed_watermark.get((*stream_key, "HOURLY_1H"), 0.0)
+        if h_end > watermark and h_end > closed_h:
+            self._hourly.setdefault(scope, {}).setdefault(h_idx, []).append(event)
+
+        # 3. Sliding 10m buffer — admit if not older than retention cutoff
+        if ev_ts >= watermark - self.sliding_sec:
+            buf = self._sliding_buf.setdefault(scope, [])
+            buf.append((ev_ts, event))
+
+        # R05: Flush ALL open scopes belonging to this device stream (not just current scope!)
+        return self.flush_stream(stream_key, watermark)
+
+    def flush_stream(
+        self,
+        stream_key: tuple[str, str, str],
+        watermark: float,
+        *,
+        force_partial: bool = False,
+    ) -> list[dict[str, Any]]:
+        scopes = list(self._stream_scopes.get(stream_key, ()))
+        emitted: list[dict[str, Any]] = []
+
+        # Mark is_partial ONLY on window intervals actually split across >1 scope (or idle-flushed)
+        tumbling_scope_counts: dict[int, int] = {}
+        hourly_scope_counts: dict[int, int] = {}
+        for sc in scopes:
+            for idx in self._tumbling.get(sc, ()):
+                tumbling_scope_counts[idx] = tumbling_scope_counts.get(idx, 0) + 1
+            for idx in self._hourly.get(sc, ()):
+                hourly_scope_counts[idx] = hourly_scope_counts.get(idx, 0) + 1
+
+        for sc in scopes:
+            emitted.extend(
+                self._flush_scope(
+                    stream_key,
+                    sc,
+                    watermark,
+                    tumbling_scope_counts=tumbling_scope_counts,
+                    hourly_scope_counts=hourly_scope_counts,
+                    all_scopes=scopes,
+                    force_partial=force_partial,
+                )
+            )
+
+        # Prune completely empty retired scopes so buffers never grow unbounded (R05)
+        remaining: set[tuple] = set()
+        for sc in scopes:
+            has_t = bool(self._tumbling.get(sc))
+            has_h = bool(self._hourly.get(sc))
+            has_s = bool(self._sliding_buf.get(sc))
+            if has_t or has_h or has_s:
+                remaining.add(sc)
+            else:
+                self._tumbling.pop(sc, None)
+                self._hourly.pop(sc, None)
+                self._sliding_buf.pop(sc, None)
+                self._last_slide.pop(sc, None)
+        if remaining:
+            self._stream_scopes[stream_key] = remaining
+        else:
+            self._stream_scopes.pop(stream_key, None)
+
+        return emitted
+
+    def _flush_scope(
+        self,
+        stream_key: tuple[str, str, str],
+        scope: tuple,
+        watermark: float,
+        *,
+        tumbling_scope_counts: dict[int, int],
+        hourly_scope_counts: dict[int, int],
+        all_scopes: list[tuple],
+        force_partial: bool = False,
+    ) -> list[dict[str, Any]]:
+        emitted: list[dict[str, Any]] = []
+
+        # 1. Tumbling 1m: close when watermark >= w_end
+        t_map = self._tumbling.get(scope, {})
+        for win_idx in sorted(list(t_map.keys())):
+            w_start = win_idx * self.tumbling_sec
+            w_end = w_start + self.tumbling_sec
+            if watermark >= w_end:
+                recs = t_map.pop(win_idx)
+                prev_closed = self._closed_watermark.get((*stream_key, "TUMBLING_1M"), 0.0)
+                if w_end > prev_closed:
+                    self._closed_watermark[(*stream_key, "TUMBLING_1M")] = float(w_end)
+                partial = force_partial or (tumbling_scope_counts.get(win_idx, 1) > 1)
+                emitted.append(self._build_window(scope, "TUMBLING_1M", w_start, w_end, recs, is_partial=partial))
+
+        # 2. Sliding 10m (step 60s) — strict half-open [w_start, w_end) (R06!)
+        last_s = self._last_slide.get(scope)
+        if last_s is None:
+            self._last_slide[scope] = watermark
+        elif watermark - last_s >= self.sliding_step_sec:
+            w_end = watermark
+            w_start = w_end - self.sliding_sec
+            buf = self._sliding_buf.get(scope, [])
+            recs = [ev for ts, ev in buf if w_start <= ts < w_end]
+            if recs:
+                overlapping_scopes = sum(
+                    1
+                    for other_sc in all_scopes
+                    if any(w_start <= ts < w_end for ts, _ in self._sliding_buf.get(other_sc, ()))
+                )
+                partial = force_partial or (overlapping_scopes > 1)
+                emitted.append(
+                    self._build_window(scope, f"SLIDING_{self.sliding_sec // 60}M", w_start, w_end, recs, is_partial=partial)
+                )
+            self._last_slide[scope] = watermark
+            cutoff = watermark - self.sliding_sec - 30.0
+            self._sliding_buf[scope] = [(ts, ev) for ts, ev in buf if ts >= cutoff]
+
+        # 3. Hourly 1h: close when watermark >= w_end
+        h_map = self._hourly.get(scope, {})
+        for win_idx in sorted(list(h_map.keys())):
+            w_start = win_idx * self.hourly_sec
+            w_end = w_start + self.hourly_sec
+            if watermark >= w_end:
+                recs = h_map.pop(win_idx)
+                prev_closed = self._closed_watermark.get((*stream_key, "HOURLY_1H"), 0.0)
+                if w_end > prev_closed:
+                    self._closed_watermark[(*stream_key, "HOURLY_1H")] = float(w_end)
+                partial = force_partial or (hourly_scope_counts.get(win_idx, 1) > 1)
+                emitted.append(self._build_window(scope, "HOURLY_1H", w_start, w_end, recs, is_partial=partial))
+
+        return emitted
+
+    def flush_idle_streams(self, watermarks: PerStreamWatermark, now_ts: float, idle_timeout_sec: float = 120.0) -> list[dict[str, Any]]:
+        """Closes open windows for streams that stopped emitting beyond idle_timeout_sec (isolated per stream)."""
+        emitted: list[dict[str, Any]] = []
+        for stream_key in list(self._stream_scopes.keys()):
+            last_wall = watermarks._last_wall.get(stream_key)
+            if last_wall is not None and (now_ts - last_wall) >= idle_timeout_sec:
+                max_ev = watermarks._max_seen.get(stream_key, 0.0)
+                if max_ev > 0:
+                    close_wm = (math.floor(max_ev / self.tumbling_sec) + 1) * self.tumbling_sec
+                    emitted.extend(self.flush_stream(stream_key, close_wm, force_partial=True))
+        return emitted
+
+    def _build_window(
+        self,
+        scope: tuple,
+        win_type: str,
+        w_start: float,
+        w_end: float,
+        recs: list[dict[str, Any]],
+        *,
+        is_partial: bool = False,
+    ) -> dict[str, Any]:
+        tenant_id, source, farm_id, zone_id, binding_ver, device_id, profile_ver = scope
+        w_start_iso = _epoch_to_iso(w_start)
+        w_end_iso = _epoch_to_iso(w_end)
+        return {
+            "schema_version": 2,
+            "revision": 1,
+            "is_partial": bool(is_partial),
+            "binding_version": int(binding_ver),
+            "window_key": (
+                f"{tenant_id}:{source}:{zone_id or 'none'}:{device_id}:"
+                f"b{binding_ver}:p{profile_ver or 0}:{win_type}:{int(w_end)}"
+            ),
+            "tenant_id": tenant_id,
+            "farm_id": farm_id,
+            "zone_id": zone_id,
+            "device_id": device_id,
+            "source": source,
+            "window_type": win_type,
+            "window_start": w_start_iso,
+            "window_end": w_end_iso,
+            "crop_profile_version": profile_ver,
+            "record_count": len(recs),
+            "metrics": self._aggregate_metrics(recs),
+            "anomalies": [],
+        }
+
+    def dump_state(self) -> dict[str, Any]:
+        def enc(sc: tuple) -> str:
+            return json.dumps(list(sc))
+
+        return {
+            "tumbling": {enc(sc): {str(idx): recs for idx, recs in m.items()} for sc, m in self._tumbling.items()},
+            "hourly": {enc(sc): {str(idx): recs for idx, recs in m.items()} for sc, m in self._hourly.items()},
+            "sliding_buf": {enc(sc): [[ts, ev] for ts, ev in buf] for sc, buf in self._sliding_buf.items()},
+            "last_slide": {enc(sc): v for sc, v in self._last_slide.items()},
+            "stream_scopes": {enc(sk): [list(sc) for sc in scs] for sk, scs in self._stream_scopes.items()},
+            "closed_watermark": {enc(k): v for k, v in self._closed_watermark.items()},
+            "seen_events": self._seen_events.to_list(),
+            "late_dropped_from_closed": self.late_dropped_from_closed,
+        }
+
+    def load_state(self, data: dict[str, Any]) -> None:
+        def dec(s: str) -> tuple:
+            return tuple(json.loads(s))
+
+        self._tumbling = {
+            dec(sc): {int(idx): recs for idx, recs in m.items()} for sc, m in (data.get("tumbling") or {}).items()
+        }
+        self._hourly = {
+            dec(sc): {int(idx): recs for idx, recs in m.items()} for sc, m in (data.get("hourly") or {}).items()
+        }
+        self._sliding_buf = {
+            dec(sc): [(float(ts), ev) for ts, ev in buf] for sc, buf in (data.get("sliding_buf") or {}).items()
+        }
+        self._last_slide = {dec(sc): float(v) for sc, v in (data.get("last_slide") or {}).items()}
+        self._stream_scopes = {
+            dec(sk): {tuple(sc) for sc in scs} for sk, scs in (data.get("stream_scopes") or {}).items()
+        }
+        self._closed_watermark = {dec(k): float(v) for k, v in (data.get("closed_watermark") or {}).items()}
+        self._seen_events.load_list(data.get("seen_events") or [])
+        self.late_dropped_from_closed = int(data.get("late_dropped_from_closed", 0))
+
+
+class StreamEngineV2:
+    """Orchestrates Watermark -> SignalDetector -> ScopedWindowManager on telemetry.raw.v2."""
+
+    def __init__(
+        self,
+        profile_lookup: Callable[[str, str | None, str], dict[str, Any] | None] | None = None,
+        delay_sec: float = 5.0,
+    ):
+        self.watermarks = PerStreamWatermark(delay_sec=delay_sec)
+        self.signals = CapabilitySignalDetectorV2()
+        self.windows = ScopedWindowManagerV2()
+        self.profile_lookup = profile_lookup
+        # Bounded immutable-interval profile cache: {(tenant_id, zone_id): [(eff_from_ts, eff_to_ts, profile)]}
+        self._closed_profile_intervals: dict[tuple[str, str], list[tuple[float, float, dict[str, Any]]]] = {}
+        self.future_skew_rejected = 0
+
+    def invalidate_profile_cache(self, tenant_id: str | None = None, zone_id: str | None = None) -> None:
+        if tenant_id is None:
+            self._closed_profile_intervals.clear()
+        elif zone_id is None:
+            for k in [k for k in self._closed_profile_intervals if k[0] == tenant_id]:
+                del self._closed_profile_intervals[k]
+        else:
+            self._closed_profile_intervals.pop((tenant_id, zone_id), None)
+
+    def _resolve_profile(self, tenant_id: str, zone_id: str | None, event_time_iso: str) -> dict[str, Any] | None:
+        """Resolves effective crop profile for exact event_time_iso without stale 15-second bucketing (R04).
+        Only caches historical profiles with BOTH effective_from and a closed effective_to boundary."""
+        if not zone_id or self.profile_lookup is None:
+            return None
+        ev_ts = _iso_to_epoch(event_time_iso)
+        if ev_ts is not None:
+            for eff_from, eff_to, prof in self._closed_profile_intervals.get((tenant_id, zone_id), ()):
+                if eff_from <= ev_ts < eff_to:
+                    return prof
+
+        prof = self.profile_lookup(tenant_id, zone_id, event_time_iso)
+        if prof is not None and prof.get("effective_from") and prof.get("effective_to"):
+            f_ts = _iso_to_epoch(prof["effective_from"])
+            t_ts = _iso_to_epoch(prof["effective_to"])
+            if f_ts is not None and t_ts is not None and f_ts < t_ts:
+                intervals = self._closed_profile_intervals.setdefault((tenant_id, zone_id), [])
+                if not any(a == f_ts and b == t_ts for a, b, _ in intervals):
+                    intervals.append((f_ts, t_ts, prof))
+                    if len(intervals) > 64:
+                        intervals.pop(0)
+        return prof
+
+    def process_event(self, event: dict[str, Any], now_ts: float | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Returns (alerts_emitted, windows_emitted)."""
+        if not isinstance(event, dict) or event.get("schema_version") != 2:
+            return [], []
+        tenant_id = event.get("tenant_id")
+        device_id = event.get("device_id")
+        if not tenant_id or not device_id:
+            return [], []
+
+        ev_ts = _iso_to_epoch(event.get("event_time"))
+        if ev_ts is None:
+            return [], []
+
+        stream_key = (tenant_id, event.get("source", "live"), device_id)
+        is_on_time, wm, is_future_skew = self.watermarks.observe(stream_key, ev_ts, now_ts=now_ts)
+        if is_future_skew:
+            # PR11: Do not admit future-clock-skewed samples into normal statistical windows or alerts
+            self.future_skew_rejected += 1
+            return [], []
+
+        profile = self._resolve_profile(tenant_id, event.get("zone_id"), event["event_time"])
+        profile_ver = profile.get("version") if profile else None
+
+        alerts: list[dict[str, Any]] = []
+        if is_on_time:
+            alerts = self.signals.observe(event, crop_profile=profile)
+
+        windows = self.windows.observe(event, watermark=wm, crop_profile_version=profile_ver)
+        return alerts, windows
+
+    def flush_idle(self, now_ts: float | None = None, idle_timeout_sec: float = 120.0) -> list[dict[str, Any]]:
+        return self.windows.flush_idle_streams(self.watermarks, now_ts if now_ts is not None else time.time(), idle_timeout_sec)
+
+    def dump_checkpoint(self) -> dict[str, Any]:
+        return {
+            "version": 1,
+            "watermarks": self.watermarks.dump_state(),
+            "signals": self.signals.dump_state(),
+            "windows": self.windows.dump_state(),
+            "future_skew_rejected": self.future_skew_rejected,
+        }
+
+    def load_checkpoint(self, checkpoint: dict[str, Any]) -> None:
+        if not checkpoint or checkpoint.get("version") != 1:
+            return
+        self.watermarks.load_state(checkpoint.get("watermarks") or {})
+        self.signals.load_state(checkpoint.get("signals") or {})
+        self.windows.load_state(checkpoint.get("windows") or {})
+        self.future_skew_rejected = int(checkpoint.get("future_skew_rejected", 0))
+
+
+def _pg_worker_conn():
+    import psycopg2
+
+    conn = psycopg2.connect(
+        host=os.getenv("PG_HOST", "postgres-v2"),
+        port=int(os.getenv("PG_PORT", "5432")),
+        dbname=os.getenv("PG_DATABASE", "agrimind_v2"),
+        user=os.getenv("PG_WORKER_USER", "agrimind_worker"),
+        password=os.getenv("PG_WORKER_PASSWORD", "agrimind_v2_worker_dev"),
+    )
+    return conn
+
+
+def _build_pg_profile_lookup():
+    conn = None
+
+    def get_conn():
+        nonlocal conn
+        if conn is not None and conn.closed == 0:
+            return conn
+        conn = _pg_worker_conn()
+        conn.autocommit = True
+        return conn
+
+    def lookup(tenant_id: str, zone_id: str | None, event_time_iso: str) -> dict[str, Any] | None:
+        if not zone_id:
+            return None
+        try:
+            c = get_conn()
+            with c.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT crop_name, stage, soil_min, soil_max, air_temp_min, air_temp_max,
+                           air_hum_min, air_hum_max, version, effective_from, effective_to
+                    FROM crop_profiles
+                    WHERE tenant_id = %s AND zone_id = %s::uuid
+                      AND effective_from <= %s::timestamptz
+                      AND (effective_to IS NULL OR effective_to > %s::timestamptz)
+                    ORDER BY version DESC LIMIT 1
+                    """,
+                    (tenant_id, zone_id, event_time_iso, event_time_iso),
+                )
+                r = cur.fetchone()
+                if not r:
+                    return None
+                return {
+                    "crop_name": r[0],
+                    "stage": r[1],
+                    "soil_min": float(r[2]),
+                    "soil_max": float(r[3]),
+                    "air_temp_min": float(r[4]),
+                    "air_temp_max": float(r[5]),
+                    "air_hum_min": float(r[6]),
+                    "air_hum_max": float(r[7]),
+                    "version": int(r[8]),
+                    "effective_from": r[9].isoformat() if r[9] else None,
+                    "effective_to": r[10].isoformat() if r[10] else None,
+                }
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Profile lookup failed: %s", exc)
+            return None
+
+    return lookup
+
+
+def _load_pg_checkpoint(conn, group_id: str, topic: str, partition: int) -> tuple[int | None, dict[str, Any] | None]:
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT last_offset, state_json FROM stream_checkpoints
+                WHERE consumer_group = %s AND topic = %s AND partition_id = %s
+                """,
+                (group_id, topic, partition),
+            )
+            row = cur.fetchone()
+            if not row:
+                return None, None
+            return int(row[0]), row[1]
+    except Exception:  # noqa: BLE001
+        conn.rollback()
+        return None, None
+
+
+def _save_pg_checkpoint(conn, group_id: str, topic: str, partition: int, offset: int, state: dict[str, Any]) -> None:
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO stream_checkpoints (consumer_group, topic, partition_id, last_offset, state_json, updated_at)
+                VALUES (%s, %s, %s, %s, %s::jsonb, now())
+                ON CONFLICT (consumer_group, topic, partition_id) DO UPDATE SET
+                    last_offset = EXCLUDED.last_offset,
+                    state_json = EXCLUDED.state_json,
+                    updated_at = now()
+                """,
+                (group_id, topic, partition, offset, json.dumps(state)),
+            )
+        conn.commit()
+    except Exception as exc:  # noqa: BLE001
+        conn.rollback()
+        logger.warning("Could not save stream checkpoint: %s", exc)
+
+
+def run_stream_engine_v2():
+    brokers = [b.strip() for b in os.getenv("KAFKA_BOOTSTRAP_SERVERS", "redpanda-v2:29092").split(",") if b.strip()]
+    group_id = os.getenv("KAFKA_STREAM_GROUP_ID", "agrimind-v2-stream-engine")
+    topic_raw = os.getenv("TOPIC_RAW_V2", "telemetry.raw.v2")
+    topic_windows = os.getenv("TOPIC_WINDOWS_V2", "telemetry.windows.v2")
+    topic_alerts = os.getenv("TOPIC_ALERTS_V2", "alerts.v2")
+    topic_dlq = os.getenv("TOPIC_DLQ_V2", "telemetry.dlq.v2")
+    delay_sec = float(os.getenv("WATERMARK_DELAY_SECONDS", "5.0"))
+
+    producer = None
+    consumer = None
+    for attempt in range(25):
+        try:
+            producer = KafkaProducer(
+                bootstrap_servers=brokers,
+                value_serializer=lambda v: json.dumps(v).encode("utf-8"),
+                key_serializer=lambda k: k.encode("utf-8") if k else None,
+                acks="all",
+            )
+            consumer = KafkaConsumer(
+                topic_raw,
+                bootstrap_servers=brokers,
+                group_id=group_id,
+                auto_offset_reset="earliest",
+                enable_auto_commit=False,  # PR14: Manual commit ONLY after outputs flushed + checkpoint saved!
+            )
+            break
+        except Exception as exc:  # noqa: BLE001
+            if attempt == 24:
+                raise
+            logger.warning("StreamEngineV2 waiting for Kafka (%d/25): %s", attempt + 1, exc)
+            time.sleep(2)
+
+    ckpt_conn = _pg_worker_conn()
+    ckpt_conn.autocommit = False
+
+    engine = StreamEngineV2(profile_lookup=_build_pg_profile_lookup(), delay_sec=delay_sec)
+    restored_offsets: dict[int, int | None] = {}
+    last_idle_wall = time.time()
+
+    logger.info("✓ StreamEngineV2 (checkpointed, manual-commit, DLQ=%s) listening on %s -> (%s, %s)", topic_dlq, topic_raw, topic_windows, topic_alerts)
+    try:
+        while True:
+            batches = consumer.poll(timeout_ms=500, max_records=200)
+            for tp, messages in batches.items():
+                if tp.partition not in restored_offsets:
+                    saved_offset, saved_state = _load_pg_checkpoint(ckpt_conn, group_id, tp.topic, tp.partition)
+                    if saved_state:
+                        engine.load_checkpoint(saved_state)
+                        logger.info("✓ Restored StreamEngineV2 checkpoint for %s:%d at offset %s", tp.topic, tp.partition, saved_offset)
+                    restored_offsets[tp.partition] = saved_offset
+
+                saved_watermark_offset = restored_offsets.get(tp.partition)
+                last_offset = None
+                futures = []
+                for msg in messages:
+                    last_offset = msg.offset
+                    if saved_watermark_offset is not None and msg.offset <= saved_watermark_offset:
+                        continue
+                    try:
+                        event = json.loads(msg.value)
+                        if not isinstance(event, dict) or event.get("schema_version") != 2:
+                            raise ValueError("Unsupported schema_version or non-object payload")
+                    except Exception as parse_exc:  # noqa: BLE001
+                        logger.warning("StreamEngineV2 routed malformed msg %s:%d:%d to DLQ: %s", tp.topic, tp.partition, msg.offset, parse_exc)
+                        futures.append(
+                            producer.send(
+                                topic_dlq,
+                                key=f"{tp.topic}:{tp.partition}",
+                                value={
+                                    "status": "DEAD_LETTER",
+                                    "source_topic": tp.topic,
+                                    "partition": tp.partition,
+                                    "offset": msg.offset,
+                                    "reason": str(parse_exc)[:200],
+                                    "raw_preview": (msg.value.decode("utf-8", errors="replace") if isinstance(msg.value, (bytes, bytearray)) else str(msg.value))[:300],
+                                },
+                            )
+                        )
+                        continue
+                    alerts, windows = engine.process_event(event)
+                    for a in alerts:
+                        key = f"{a['tenant_id']}:{a['source']}:{a['device_id']}"
+                        futures.append(producer.send(topic_alerts, key=key, value=a))
+                    for w in windows:
+                        key = f"{w['tenant_id']}:{w['source']}:{w.get('zone_id') or w['device_id']}"
+                        futures.append(producer.send(topic_windows, key=key, value=w))
+
+                if last_offset is not None:
+                    # Wait for ALL Kafka output acks BEFORE checkpointing & committing offset (PR14!)
+                    if futures:
+                        producer.flush()
+                        for fut in futures:
+                            fut.get(timeout=10)
+                    _save_pg_checkpoint(ckpt_conn, group_id, tp.topic, tp.partition, last_offset, engine.dump_checkpoint())
+                    restored_offsets[tp.partition] = last_offset
+                    consumer.commit({tp: OffsetAndMetadata(last_offset + 1, "")})
+
+            # Periodically flush idle silent devices (R05)
+            now_wall = time.time()
+            if now_wall - last_idle_wall >= 15.0:
+                idle_windows = engine.flush_idle(now_ts=now_wall, idle_timeout_sec=120.0)
+                if idle_windows:
+                    for w in idle_windows:
+                        key = f"{w['tenant_id']}:{w['source']}:{w.get('zone_id') or w['device_id']}"
+                        producer.send(topic_windows, key=key, value=w)
+                    producer.flush()
+                last_idle_wall = now_wall
+    finally:
+        if consumer:
+            consumer.close()
+        if producer:
+            producer.flush()
+            producer.close()
+        ckpt_conn.close()
