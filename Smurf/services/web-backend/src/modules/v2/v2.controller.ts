@@ -155,7 +155,13 @@ export class V2Controller {
   async setCropCycle(@Req() req: Request, @Param('zoneId') zoneId: string, @Body() body: any) {
     const { tenantId, user } = this.requireTenant(req);
     const created = await this.repo.createOrUpdateZoneCropCycle(tenantId, user.id, zoneId, body);
-    this.eventsGateway.emitToTenant(tenantId, 'CROP_PROFILE_V2_UPDATED', created, { zoneId: created.zoneId });
+    await this.pg.notifyGatewayControl({
+      action: 'EMIT_TENANT',
+      tenantId,
+      type: 'CROP_PROFILE_V2_UPDATED',
+      data: created,
+      scope: { zoneId: created.zoneId },
+    });
     return created;
   }
 
@@ -849,7 +855,7 @@ export class V2Controller {
           fast_only: Boolean(body?.fastOnly),
           farm_snapshot: context,
         }),
-        signal: AbortSignal.timeout(30000),
+        signal: AbortSignal.timeout(Number(process.env.AGENT_CORE_TIMEOUT_MS || 8000)),
       });
       // Re-verify permission version before returning AI response (T17 revocation while job running!)
       const currentAuth = await this.repo.getTenantAuthState(user.id);
@@ -939,6 +945,12 @@ export class V2Controller {
     this.requireInternalService(serviceToken);
     const state = await this.repo.bumpPermissionVersion(tenantId, Boolean(body?.revoke));
     this.eventsGateway.disconnectTenant(tenantId, state.permVersion, Boolean(body?.revoke));
+    await this.pg.notifyGatewayControl({
+      action: 'REVOKE_TENANT',
+      tenantId,
+      permVersion: state.permVersion,
+      revoked: Boolean(body?.revoke),
+    });
     return state;
   }
 

@@ -1,5 +1,5 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
-import { Pool, type PoolClient } from 'pg';
+import { Client, Pool, type PoolClient } from 'pg';
 
 export function isMultiTenantEnabled(): boolean {
   return ['true', '1', 'yes'].includes((process.env.MULTI_TENANT_MODE || '').trim().toLowerCase());
@@ -10,6 +10,9 @@ export class PgService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(PgService.name);
   private appPool: Pool | null = null;
   private workerPool: Pool | null = null;
+  private listenClient: Client | null = null;
+  private controlHandlers: ((payload: any) => void)[] = [];
+  private stopping = false;
   private ready = false;
   readonly workerPoolWaitMs: number[] = [];
 
@@ -61,7 +64,73 @@ export class PgService implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleDestroy() {
-    await Promise.allSettled([this.appPool?.end(), this.workerPool?.end()]);
+    this.stopping = true;
+    await Promise.allSettled([
+      this.listenClient?.end(),
+      this.appPool?.end(),
+      this.workerPool?.end(),
+    ]);
+  }
+
+  /** Publishes a cluster-wide gateway control signal (e.g. REVOKE_TENANT) via PostgreSQL NOTIFY (PR21 T15). */
+  async notifyGatewayControl(payload: Record<string, any>): Promise<void> {
+    if (!this.workerPool) return;
+    try {
+      await this.workerPool.query(`SELECT pg_notify('agrimind_gateway_ctrl', $1)`, [JSON.stringify(payload)]);
+    } catch (err: any) {
+      this.logger.warn(`pg_notify agrimind_gateway_ctrl failed: ${err?.message}`);
+    }
+  }
+
+  /** Subscribes this gateway instance to cluster-wide control events via PG LISTEN (PR21 T15). */
+  subscribeGatewayControl(handler: (payload: any) => void): void {
+    this.controlHandlers.push(handler);
+    if (this.enabled && !this.listenClient) {
+      void this.startControlListener();
+    }
+  }
+
+  private async startControlListener(): Promise<void> {
+    if (this.stopping || !this.enabled) return;
+    const client = new Client({
+      host: process.env.PG_HOST || '127.0.0.1',
+      port: Number(process.env.PG_PORT || 5432),
+      database: process.env.PG_DATABASE || 'agrimind_v2',
+      user: process.env.PG_WORKER_USER || 'agrimind_worker',
+      password: process.env.PG_WORKER_PASSWORD || 'agrimind_v2_worker_dev',
+    });
+    this.listenClient = client;
+    client.on('notification', msg => {
+      if (msg.channel !== 'agrimind_gateway_ctrl' || !msg.payload) return;
+      try {
+        const parsed = JSON.parse(msg.payload);
+        for (const h of this.controlHandlers) {
+          try {
+            h(parsed);
+          } catch {}
+        }
+      } catch {}
+    });
+    const scheduleReconnect = () => {
+      if (this.stopping) return;
+      this.listenClient = null;
+      const t = setTimeout(() => void this.startControlListener(), 2000);
+      t.unref();
+    };
+    client.on('error', err => {
+      this.logger.warn(`PG control listener error: ${err.message}`);
+      client.end().catch(() => {});
+      scheduleReconnect();
+    });
+    try {
+      await client.connect();
+      await client.query('LISTEN agrimind_gateway_ctrl');
+      this.logger.log('✓ PostgreSQL gateway control listener active (LISTEN agrimind_gateway_ctrl)');
+    } catch (err: any) {
+      this.logger.warn(`PG control listener connect failed: ${err?.message}`);
+      client.end().catch(() => {});
+      scheduleReconnect();
+    }
   }
 
   async isReady(): Promise<boolean> {

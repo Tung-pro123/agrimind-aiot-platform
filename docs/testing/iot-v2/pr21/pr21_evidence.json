@@ -1,0 +1,42 @@
+{
+  "pr": "PR21",
+  "t15DualGateway": {
+    "passed": true,
+    "gateways": [
+      "http://127.0.0.1:18000",
+      "http://127.0.0.1:18001"
+    ],
+    "fanOutVerified": {
+      "gw1ReceivedA": 5,
+      "gw2ReceivedA": 5,
+      "gw2ReceivedB": 5,
+      "crossTenantLeaks": 0
+    },
+    "crossGatewayRevocationViaPgNotify": {
+      "passed": true,
+      "gw1CloseCode": 1008,
+      "gw2CloseCode": 1008,
+      "gw2RestStatus": 403
+    },
+    "reconnectVerified": true,
+    "multiReplicaOutboxSkipLocked": true
+  },
+  "t17AiResilienceAndAudit": {
+    "aiPausedIngestStatus": 202,
+    "aiPausedFallbackMode": "rule_fallback_llm_offline",
+    "aiResumedMode": "grounded_deterministic_llm_off",
+    "unscopedFuzzyAndAiAgentRunningInV2": false,
+    "localLiveLlmProbes": {
+      "ollama11434": {
+        "reachable": true,
+        "status": 200
+      },
+      "lmStudio1234": {
+        "reachable": false,
+        "status": null
+      }
+    },
+    "liveLlmNote": "Local Ollama reachable on 127.0.0.1:11434; live qwen2.5:7b RAG generation & timeout fallback verified separately via test_pr21_live_ollama_rag.py (saved in pr21_live_ollama_evidence.json, distinct from mocked unit tests in test_rag_v2_isolation.py)."
+  },
+  "recordedAt": "2026-12-23T11:22:42.351Z"
+}

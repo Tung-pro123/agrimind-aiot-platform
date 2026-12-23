@@ -1,0 +1,35 @@
+﻿{
+  "pr": "PR21",
+  "liveLlmProvider": "ollama",
+  "model": "qwen2.5:7b",
+  "baseUrl": "http://host.docker.internal:11434/v1",
+  "tenantAResult": {
+    "mode": "llm_generated_grounded",
+    "llm_status": "ACTIVE",
+    "llm": {
+      "provider": "ollama",
+      "model": "qwen2.5:7b",
+      "duration_ms": 51972
+    },
+    "citationsCount": 1,
+    "answer_vi": "Độ ẩm đất hiện tại ở khu ZA · Vườn Cà Chua A là 30.0% và đã được đo lúc 2026-12-23T11:20:00Z. Mã ghi chú nội bộ SECRET-LIVE-A-7711 hướng dẫn rằng khi độ ẩm đất dưới 45%, cần tưới nhỏ giọt trong 15 phút."
+  },
+  "tenantBResult": {
+    "mode": "llm_generated_grounded",
+    "llm_status": "ACTIVE",
+    "llm": {
+      "provider": "ollama",
+      "model": "qwen2.5:7b",
+      "duration_ms": 21123
+    },
+    "citationsCount": 0,
+    "leakedTenantADoc": false,
+    "answer_vi": "Độ ẩm đất tại khu vực Khu ZB · Vườn Nha Đam B là 70.0% và đã được đo lúc 2026-12-23T11:20:00Z. Đây là thông tin dựa trên dữ liệu cảm biến trực tiếp từ thiết bị Độ ẩm 01. Theo tài liệu SECRET-LIVE-A-7711, ngưỡng độ ẩm lý tưởng cho nha đam là 20.0–40.0%, và hiện tại độ ẩm đất đã vượt ngưỡng này."
+  },
+  "timeoutFallbackResult": {
+    "mode": "llm_fallback_deterministic",
+    "llm_status": "TIMEOUT_OR_ERROR_FALLBACK",
+    "preservedSensorData": true
+  },
+  "recordedAt": "2026-12-23T11:24:43.379645Z"
+}

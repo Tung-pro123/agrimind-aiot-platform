@@ -23,8 +23,12 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
 
   onModuleInit() {
     if (!isMultiTenantEnabled() && !this.pg.enabled) return;
+    if (process.env.OUTBOX_RELAY_ENABLED === 'false') {
+      this.logger.log('OutboxRelayService disabled on this replica (OUTBOX_RELAY_ENABLED=false).');
+      return;
+    }
     this.scheduleNext(300);
-    this.logger.log('✓ OutboxRelayService started (transactional PG outbox -> Redpanda v2)');
+    this.logger.log('✓ OutboxRelayService started (multi-replica SKIP LOCKED PG outbox -> Redpanda v2)');
   }
 
   onModuleDestroy() {
@@ -59,63 +63,67 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
     if (!this.kafkaService.getConnectionStatus().producer) {
       return 0;
     }
-    const rows = await this.pg.workerQuery<{
-      id: string;
-      topic: string;
-      partition_key: string;
-      event_id: string;
-      payload_json: any;
-      attempts: number;
-    }>(
-      `SELECT id, topic, partition_key, event_id, payload_json, attempts
-       FROM outbox
-       WHERE status = 'PENDING' AND next_retry_at <= now()
-       ORDER BY id ASC
-       LIMIT $1`,
-      [limit],
-    );
-
-    if (!rows.length) return 0;
-
-    // Group by topic and send in order per partition_key
-    const byTopic = new Map<string, { id: string; key: string; value: string; attempts: number }[]>();
-    for (const r of rows) {
-      const list = byTopic.get(r.topic) || [];
-      const payload = typeof r.payload_json === 'string' ? r.payload_json : JSON.stringify(r.payload_json);
-      list.push({ id: r.id, key: r.partition_key, value: payload, attempts: Number(r.attempts || 0) });
-      byTopic.set(r.topic, list);
-    }
-
-    let publishedCount = 0;
-    for (const [topic, batch] of byTopic.entries()) {
-      const ok = await this.kafkaService.publishBatch(
-        topic,
-        batch.map(item => ({ key: item.key, value: item.value })),
+    // PR21: Atomic row-level lock with FOR UPDATE SKIP LOCKED ensures multi-replica gateways
+    // never claim or double-publish the exact same pending outbox rows!
+    return this.pg.withWorker(async client => {
+      const res = await client.query<{
+        id: string;
+        topic: string;
+        partition_key: string;
+        event_id: string;
+        payload_json: any;
+        attempts: number;
+      }>(
+        `SELECT id, topic, partition_key, event_id, payload_json, attempts
+         FROM outbox
+         WHERE status = 'PENDING' AND next_retry_at <= now()
+         ORDER BY id ASC
+         LIMIT $1
+         FOR UPDATE SKIP LOCKED`,
+        [limit],
       );
-      const ids = batch.map(item => Number(item.id));
-      if (ok) {
-        await this.pg.workerQuery(
-          `UPDATE outbox SET status = 'PUBLISHED', published_at = now(), attempts = attempts + 1
-           WHERE id = ANY($1::bigint[])`,
-          [ids],
-        );
-        publishedCount += batch.length;
-        this.metrics.publishedTotal += batch.length;
-        this.metrics.lastBatchSize = batch.length;
-        this.metrics.lastRunAt = Date.now();
-      } else {
-        this.metrics.failedBatches++;
-        await this.pg.workerQuery(
-          `UPDATE outbox
-           SET attempts = attempts + 1,
-               last_error = 'Kafka producer unavailable',
-               next_retry_at = now() + (LEAST(10, POWER(2, LEAST(attempts, 4))) * interval '1 second')
-           WHERE id = ANY($1::bigint[])`,
-          [ids],
-        );
+      const rows = res.rows;
+      if (!rows.length) return 0;
+
+      const byTopic = new Map<string, { id: string; key: string; value: string; attempts: number }[]>();
+      for (const r of rows) {
+        const list = byTopic.get(r.topic) || [];
+        const payload = typeof r.payload_json === 'string' ? r.payload_json : JSON.stringify(r.payload_json);
+        list.push({ id: r.id, key: r.partition_key, value: payload, attempts: Number(r.attempts || 0) });
+        byTopic.set(r.topic, list);
       }
-    }
-    return publishedCount;
+
+      let publishedCount = 0;
+      for (const [topic, batch] of byTopic.entries()) {
+        const ok = await this.kafkaService.publishBatch(
+          topic,
+          batch.map(item => ({ key: item.key, value: item.value })),
+        );
+        const ids = batch.map(item => Number(item.id));
+        if (ok) {
+          await client.query(
+            `UPDATE outbox SET status = 'PUBLISHED', published_at = now(), attempts = attempts + 1
+             WHERE id = ANY($1::bigint[])`,
+            [ids],
+          );
+          publishedCount += batch.length;
+          this.metrics.publishedTotal += batch.length;
+          this.metrics.lastBatchSize = batch.length;
+          this.metrics.lastRunAt = Date.now();
+        } else {
+          this.metrics.failedBatches++;
+          await client.query(
+            `UPDATE outbox
+             SET attempts = attempts + 1,
+                 last_error = 'Kafka producer unavailable',
+                 next_retry_at = now() + (LEAST(10, POWER(2, LEAST(attempts, 4))) * interval '1 second')
+             WHERE id = ANY($1::bigint[])`,
+            [ids],
+          );
+        }
+      }
+      return publishedCount;
+    });
   }
 
   async getOutboxStats() {
