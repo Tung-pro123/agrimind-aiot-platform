@@ -24,6 +24,8 @@ import {
 } from "lucide-react";
 import Sidebar from "../components/Sidebar";
 import Header from "../components/Header";
+import { useAuth } from "../components/AuthProvider";
+import MultiTenantOnboardingHub from "../components/MultiTenantOnboardingHub";
 import { useApiResource } from "../hooks/useApiResource";
 import { useWebSocket } from "../hooks/useWebSocket";
 import { apiOrigin, displayTime, readApi, webSocketUrl } from "../lib/api";
@@ -69,6 +71,14 @@ function sendJson<T>(path: string, method: "POST" | "PATCH" | "DELETE", body?: u
 }
 
 export default function SettingsPage() {
+  const { multiTenantMode } = useAuth();
+  if (multiTenantMode) {
+    return <MultiTenantOnboardingHub />;
+  }
+  return <LegacySingleTenantSettingsPage />;
+}
+
+function LegacySingleTenantSettingsPage() {
   const health = useApiResource<{ status: string; timestamp: number; kafka?: { consumer: boolean; producer: boolean } }>("/health");
   const overview = useApiResource<IotOverviewResponse>("/iot/devices");
   const connected = useWebSocket(event => {
