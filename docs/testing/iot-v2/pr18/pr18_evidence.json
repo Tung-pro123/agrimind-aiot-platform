@@ -1,0 +1,25 @@
+{
+  "pr": "PR18",
+  "baseCommit": "71d96eb",
+  "fixes": ["R07", "R08", "R09"],
+  "codexReviewPr18Recovery": {
+    "before": "0/3 FAIL (R07 SELECT overwrite, R08 INSERT commit advance, R09 partition-0 truncated to 20/60)",
+    "after": "3/3 PASS (0.035s)"
+  },
+  "regressionStreamCases": "5/5 PASS",
+  "streamEngineUnittestDiscover": "18/18 PASS (including 4 new PR18 consumer-loop tests: transient read/save recovery, missing-fields DLQ, stale checkpoint guard + rebalance revoke, idle-flush checkpoint persistence)",
+  "liveTwoPartitionRebalanceDrill": {
+    "passed": true,
+    "partitions": 2,
+    "workersInitial": 2,
+    "workersAfterMidMinuteKill": 1,
+    "finalOffsets": { "0": 66, "1": 66 },
+    "windowsVerified": [
+      { "device_id": "dev-pr18-0", "record_count": 60, "soil_moisture_pct_avg": 32.0 },
+      { "device_id": "dev-pr18-1", "record_count": 60, "soil_moisture_pct_avg": 42.0 }
+    ],
+    "alertsVerified": ["OPEN STORM dev-pr18-0", "CLOSE STORM dev-pr18-0", "OPEN STORM dev-pr18-1", "CLOSE STORM dev-pr18-1"],
+    "duplicateAlerts": 0
+  },
+  "recordedAt": "2026-12-23T11:08:00Z"
+}
