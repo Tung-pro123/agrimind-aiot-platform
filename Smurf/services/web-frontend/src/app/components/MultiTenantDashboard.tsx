@@ -99,10 +99,36 @@ export default function MultiTenantDashboard({
   const [history, setHistory] = useState<any[]>([]);
   const [error, setError] = useState<string | null>(null);
 
-  // Scoped AI Q&A state
+  // Scoped AI Q&A state (PR25: two-stage immediate sensor snapshot -> optional LLM explain, cancel, stale guard)
   const [aiQuestion, setAiQuestion] = useState("Độ ẩm đất hiện tại của tôi là bao nhiêu, đo khi nào, ở khu nào?");
   const [aiAnswer, setAiAnswer] = useState<any>(null);
   const [aiLoading, setAiLoading] = useState(false);
+  const [aiStage, setAiStage] = useState<"idle" | "fetching_snapshot" | "waiting_llm" | "cancelled" | "timeout_fallback" | "done" | "error">("idle");
+  const [aiCorrelationId, setAiCorrelationId] = useState<string>("");
+  const aiAbortRef = useRef<AbortController | null>(null);
+  const aiReqTokenRef = useRef<number>(0);
+  const activeTenantRef = useRef<string | null>(null);
+
+  // Cancel any in-flight AI request & clear previous tenant's AI answer immediately on account switch/logout!
+  useEffect(() => {
+    const nextTenant = user?.tenantId || null;
+    if (activeTenantRef.current !== null && activeTenantRef.current !== nextTenant) {
+      aiReqTokenRef.current += 1;
+      aiAbortRef.current?.abort();
+      aiAbortRef.current = null;
+      setAiAnswer(null);
+      setAiLoading(false);
+      setAiStage("idle");
+      setAiCorrelationId("");
+    }
+    activeTenantRef.current = nextTenant;
+  }, [user?.tenantId, user?.id]);
+
+  useEffect(() => {
+    return () => {
+      aiAbortRef.current?.abort();
+    };
+  }, []);
 
   // 1-second batch buffer for WebSocket TELEMETRY_V2 (PR15: strictly bound to deviceId + selectionToken!)
   const selectedIdRef = useRef<string>("");
@@ -336,21 +362,128 @@ export default function MultiTenantDashboard({
     });
   }, [selectedDevice]);
 
-  async function handleAskAi(e: React.FormEvent) {
+  function handleCancelAi() {
+    aiReqTokenRef.current += 1;
+    aiAbortRef.current?.abort();
+    aiAbortRef.current = null;
+    setAiLoading(false);
+    setAiStage("cancelled");
+  }
+
+  async function handleAskAi(e: React.FormEvent, opts?: { directOnly?: boolean }) {
     e.preventDefault();
-    if (!aiQuestion.trim()) return;
+    const trimmed = aiQuestion.trim();
+    if (!trimmed) return;
+
+    // Abort previous in-flight question and bump token so an older response can NEVER overwrite this one!
+    aiAbortRef.current?.abort();
+    const myToken = ++aiReqTokenRef.current;
+    const myTenant = user?.tenantId || null;
+    const corrId = `ui-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+    setAiCorrelationId(corrId);
     setAiLoading(true);
+    setAiStage("fetching_snapshot");
+
+    const fastCtrl = new AbortController();
+    aiAbortRef.current = fastCtrl;
+    const fastTimer = setTimeout(() => fastCtrl.abort(), 9000);
+
+    let snapshotRes: any = null;
     try {
-      const res = await readApiV2("/ai/ask", {
+      // Stage 1: Immediate verified sensor + alerts + citations snapshot (~100 ms)
+      snapshotRes = await readApiV2<any>("/ai/ask", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question: aiQuestion }),
+        headers: { "Content-Type": "application/json", "X-Correlation-Id": corrId },
+        body: JSON.stringify({ question: trimmed, fastOnly: true, correlationId: corrId }),
+        signal: fastCtrl.signal,
       });
-      setAiAnswer(res);
+      clearTimeout(fastTimer);
+      if (myToken !== aiReqTokenRef.current || activeTenantRef.current !== myTenant) return;
+      setAiAnswer(snapshotRes);
     } catch (err: any) {
-      setAiAnswer({ answer_vi: `Lỗi AI: ${err?.message || "không kết nối được"}`, mode: "error" });
-    } finally {
+      clearTimeout(fastTimer);
+      if (myToken !== aiReqTokenRef.current || activeTenantRef.current !== myTenant) return;
+      if (err?.name === "AbortError") {
+        setAiStage("cancelled");
+        setAiLoading(false);
+        return;
+      }
+      setAiAnswer({
+        correlation_id: corrId,
+        answer_vi: `Lỗi AI: ${err?.message || "không kết nối được"}`,
+        mode: "error",
+        llm_status: "ERROR",
+      });
+      setAiStage("error");
       setAiLoading(false);
+      return;
+    }
+
+    // If caller asked for direct data only OR LLM is disabled on server, stop here cleanly!
+    if (opts?.directOnly || snapshotRes?.llm_enabled === false) {
+      setAiStage("done");
+      setAiLoading(false);
+      return;
+    }
+
+    // Stage 2: Request full grounded LLM explanation while immediate live sensor data is ALREADY visible!
+    setAiStage("waiting_llm");
+    const llmCtrl = new AbortController();
+    aiAbortRef.current = llmCtrl;
+    const llmTimeoutMs = 80_000;
+    let timedOutLocally = false;
+    const llmTimer = setTimeout(() => {
+      timedOutLocally = true;
+      llmCtrl.abort();
+    }, llmTimeoutMs);
+
+    try {
+      const llmRes = await readApiV2<any>("/ai/ask", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Correlation-Id": corrId },
+        body: JSON.stringify({ question: trimmed, fastOnly: false, correlationId: corrId }),
+        signal: llmCtrl.signal,
+      });
+      clearTimeout(llmTimer);
+      if (myToken !== aiReqTokenRef.current || activeTenantRef.current !== myTenant) return;
+      setAiAnswer(llmRes);
+      setAiStage(
+        llmRes?.mode === "llm_fallback_deterministic" || llmRes?.mode === "rule_fallback_llm_offline"
+          ? "timeout_fallback"
+          : "done",
+      );
+    } catch (err: any) {
+      clearTimeout(llmTimer);
+      if (myToken !== aiReqTokenRef.current || activeTenantRef.current !== myTenant) return;
+      if (err?.name === "AbortError") {
+        if (timedOutLocally) {
+          // Keep immediate sensor snapshot on screen and report timeout fallback clearly
+          setAiAnswer((prev: any) =>
+            prev
+              ? { ...prev, mode: "client_timeout_direct_data", llm_status: "TIMEOUT_FALLBACK" }
+              : { correlation_id: corrId, answer_vi: "Hết thời gian chờ mô hình AI.", mode: "client_timeout_direct_data", llm_status: "TIMEOUT_FALLBACK" },
+          );
+          setAiStage("timeout_fallback");
+        } else {
+          setAiStage("cancelled");
+        }
+      } else {
+        setAiAnswer((prev: any) => ({
+          ...(prev || {}),
+          correlation_id: corrId,
+          mode: prev ? "llm_error_kept_direct_data" : "error",
+          llm_status: "ERROR_FALLBACK",
+          answer_vi: prev?.answer_vi
+            ? `${prev.answer_vi}\n\n(Không gọi được phần giải thích LLM: ${err?.message || "lỗi kết nối"}; giữ nguyên số đo trực tiếp.)`
+            : `Lỗi AI: ${err?.message || "không kết nối được"}`,
+        }));
+        setAiStage(err?.status === 403 ? "error" : "timeout_fallback");
+      }
+    } finally {
+      if (myToken === aiReqTokenRef.current) {
+        setAiLoading(false);
+        aiAbortRef.current = null;
+      }
     }
   }
 
@@ -634,35 +767,99 @@ export default function MultiTenantDashboard({
                 </section>
 
                 {/* Scoped Tenant AI & RAG Panel */}
-                <section className="clean-card p-5 space-y-3">
-                  <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                    <Bot size={16} className="text-emerald-700" />
-                    Trợ lý AI &amp; RAG theo dữ liệu riêng của bạn
-                  </h2>
-                  <form onSubmit={handleAskAi} className="flex gap-2">
+                <section className="clean-card p-5 space-y-3" data-testid="ai-panel">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                      <Bot size={16} className="text-emerald-700" />
+                      Trợ lý AI &amp; RAG theo dữ liệu riêng của bạn
+                    </h2>
+                    {aiStage !== "idle" && (
+                      <span
+                        data-testid="ai-stage-badge"
+                        className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold border ${
+                          aiStage === "waiting_llm" || aiStage === "fetching_snapshot"
+                            ? "bg-blue-50 border-blue-200 text-blue-800"
+                            : aiStage === "cancelled"
+                              ? "bg-slate-100 border-slate-300 text-slate-700"
+                              : aiStage === "timeout_fallback"
+                                ? "bg-amber-50 border-amber-200 text-amber-800"
+                                : aiStage === "error"
+                                  ? "bg-rose-50 border-rose-200 text-rose-800"
+                                  : "bg-emerald-50 border-emerald-200 text-emerald-800"
+                        }`}
+                      >
+                        {aiStage === "fetching_snapshot"
+                          ? "Đang lấy số đo trực tiếp..."
+                          : aiStage === "waiting_llm"
+                            ? "Đã hiện số đo · Đang chờ AI giải thích..."
+                            : aiStage === "cancelled"
+                              ? "Đã hủy lượt hỏi AI"
+                              : aiStage === "timeout_fallback"
+                                ? "Quá hạn/tạm ngắt LLM · Hiển thị dữ liệu trực tiếp"
+                                : aiStage === "error"
+                                  ? "Lỗi truy vấn AI"
+                                  : "Hoàn tất"}
+                      </span>
+                    )}
+                  </div>
+                  <form onSubmit={e => void handleAskAi(e)} className="flex flex-wrap gap-2">
                     <input
+                      data-testid="ai-question-input"
                       type="text"
                       value={aiQuestion}
                       onChange={e => setAiQuestion(e.target.value)}
-                      className="flex-1 rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                      className="flex-1 min-w-[220px] rounded-xl border border-slate-200 px-3 py-2 text-xs"
                     />
                     <button
+                      data-testid="ai-submit-btn"
                       type="submit"
                       disabled={aiLoading}
-                      className="rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white px-4 py-2 text-xs font-semibold inline-flex items-center gap-1.5"
+                      className="rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white px-4 py-2 text-xs font-semibold inline-flex items-center gap-1.5"
                     >
-                      <Send size={13} /> {aiLoading ? "Đang phân tích..." : "Hỏi AI"}
+                      <Send size={13} /> {aiLoading ? "Đang xử lý..." : "Hỏi AI"}
                     </button>
+                    <button
+                      data-testid="ai-direct-btn"
+                      type="button"
+                      disabled={aiLoading}
+                      onClick={e => void handleAskAi(e, { directOnly: true })}
+                      className="rounded-xl border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-60 text-slate-700 px-3 py-2 text-xs font-semibold"
+                    >
+                      Chỉ xem số đo
+                    </button>
+                    {aiLoading && (
+                      <button
+                        data-testid="ai-cancel-btn"
+                        type="button"
+                        onClick={handleCancelAi}
+                        className="rounded-xl border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-800 px-3 py-2 text-xs font-semibold"
+                      >
+                        Hủy
+                      </button>
+                    )}
                   </form>
                   {aiAnswer && (
-                    <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 text-xs space-y-2 whitespace-pre-wrap">
-                      <div className="flex items-center justify-between text-[11px] text-slate-500">
-                        <span>Chế độ: <strong className="font-mono">{aiAnswer.mode}</strong></span>
-                        <span>LLM: <strong className="font-mono">{aiAnswer.llm_status}</strong></span>
+                    <div
+                      data-testid="ai-answer-box"
+                      data-mode={aiAnswer.mode || ""}
+                      data-llm-status={aiAnswer.llm_status || ""}
+                      data-correlation-id={aiAnswer.correlation_id || aiCorrelationId}
+                      className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 text-xs space-y-2 whitespace-pre-wrap"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                        <span>
+                          Chế độ: <strong data-testid="ai-mode" className="font-mono">{aiAnswer.mode}</strong> · LLM:{" "}
+                          <strong data-testid="ai-llm-status" className="font-mono">{aiAnswer.llm_status}</strong>
+                          {aiAnswer.llm?.model ? ` (${aiAnswer.llm.model})` : ""}
+                        </span>
+                        <span className="font-mono text-[10px]">
+                          Mã: {aiAnswer.correlation_id || aiCorrelationId}
+                          {aiAnswer.timings_ms?.nest_total_ms != null ? ` · ${aiAnswer.timings_ms.nest_total_ms} ms` : ""}
+                        </span>
                       </div>
-                      <p className="text-slate-800 leading-relaxed">{aiAnswer.answer_vi}</p>
+                      <p data-testid="ai-answer-text" className="text-slate-800 leading-relaxed">{aiAnswer.answer_vi}</p>
                       {Array.isArray(aiAnswer.citations) && aiAnswer.citations.length > 0 && (
-                        <div className="pt-2 border-t border-slate-200 space-y-1">
+                        <div data-testid="ai-citations" className="pt-2 border-t border-slate-200 space-y-1">
                           <p className="font-semibold text-slate-700 flex items-center gap-1">
                             <FileText size={12} /> Trích dẫn tài liệu thuộc phạm vi của bạn:
                           </p>

@@ -43,6 +43,7 @@ class AskV2Request(BaseModel):
     perm_version: int = Field(default=1, ge=1)
     question: str = Field(..., min_length=2, max_length=1500)
     fast_only: bool = False
+    correlation_id: str | None = Field(default=None, max_length=96)
     farm_snapshot: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -202,8 +203,10 @@ def build_rag_v2_router(
     def ask_scoped(
         body: AskV2Request,
         x_internal_service_token: str | None = Header(default=None),
+        x_correlation_id: str | None = Header(default=None),
     ) -> dict[str, Any]:
         _require_internal_token(x_internal_service_token)
+        correlation_id = (body.correlation_id or x_correlation_id or f"corr-{uuid.uuid4().hex[:12]}").strip()[:96]
         if permission_checker is not None and not permission_checker(body.tenant_id, body.user_id, body.perm_version):
             raise HTTPException(status_code=403, detail="Quyền truy cập đã bị thu hồi trước khi xử lý AI.")
 
@@ -261,20 +264,20 @@ def build_rag_v2_router(
                 for c in verified_chunks[:3]
             ]
 
-            mode = "grounded_deterministic_llm_off"
-            llm_status = "DISABLED"
+            mode = "fast_snapshot_direct_data" if body.fast_only else "grounded_deterministic_llm_off"
+            llm_status = "PENDING_EXPLAIN" if (body.fast_only and not llm_disabled) else "DISABLED"
             generation_source = "deterministic_sensor_and_docs_assembly"
             llm_meta: dict[str, Any] = {}
             confidence = "HIGH" if (evidence_devices or verified_chunks) else "LOW"
-            final_answer = "\n\n".join(
-                deterministic_parts
-                + [
-                    "(Chế độ ghép dữ liệu & tài liệu — LLM đang tắt: câu trả lời được tổng hợp trực tiếp từ số đo cảm biến, cảnh báo quy tắc và trích dẫn đã xác thực của riêng bạn, không qua sinh văn bản LLM.)"
-                ]
+            suffix_note = (
+                "(Hiển thị nhanh từ dữ liệu cảm biến & trích dẫn xác thực của bạn.)"
+                if body.fast_only
+                else "(Chế độ ghép dữ liệu & tài liệu — LLM đang tắt: câu trả lời được tổng hợp trực tiếp từ số đo cảm biến, cảnh báo quy tắc và trích dẫn đã xác thực của riêng bạn, không qua sinh văn bản LLM.)"
             )
+            final_answer = "\n\n".join(deterministic_parts + [suffix_note])
 
             if not llm_disabled and not body.fast_only:
-                timeout = llm_timeout_sec if llm_timeout_sec is not None else float(os.getenv("RAG_LLM_TIMEOUT_SEC", "15"))
+                timeout = llm_timeout_sec if llm_timeout_sec is not None else float(os.getenv("RAG_LLM_TIMEOUT_SEC", "65"))
                 system_prompt = (
                     "Bạn là trợ lý nông nghiệp AgriMind v2. CHỈ trả lời bằng tiếng Việt dựa trên dữ liệu cảm biến, "
                     "cảnh báo và trích dẫn tài liệu được cung cấp bên dưới cho đúng chủ trang trại này. "
@@ -339,10 +342,12 @@ def build_rag_v2_router(
 
             latency_ms = int((time.monotonic() - started) * 1000)
             return {
+                "correlation_id": correlation_id,
                 "tenant_id": body.tenant_id,
                 "question": body.question,
                 "mode": mode,
                 "generation_source": generation_source,
+                "llm_enabled": not llm_disabled,
                 "llm_status": llm_status,
                 "llm": llm_meta or None,
                 "confidence": confidence,

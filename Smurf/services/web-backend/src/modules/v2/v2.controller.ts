@@ -8,6 +8,7 @@ import {
   Headers,
   HttpCode,
   NotFoundException,
+  Optional,
   Param,
   Patch,
   Post,
@@ -18,7 +19,7 @@ import {
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { randomUUID } from 'node:crypto';
-import type { SessionUser } from '../../session';
+import { Sessions, type SessionUser } from '../../session';
 import { PgService, isMultiTenantEnabled } from '../pg/pg.service';
 import {
   CANONICAL_METRICS_V2,
@@ -52,6 +53,7 @@ export class V2Controller {
     private readonly mqttAcl: MqttAclService,
     private readonly kafkaService: KafkaService,
     private readonly eventsGateway: EventsGateway,
+    @Optional() private readonly sessions?: Sessions,
   ) {}
 
   private requireTenant(req: Request): TenantRequestContext {
@@ -817,12 +819,23 @@ export class V2Controller {
   // =========================================================================
 
   @Post('ai/ask')
-  async askTenantAi(@Req() req: Request, @Body() body: { question?: string; zoneId?: string; fastOnly?: boolean }) {
+  async askTenantAi(
+    @Req() req: Request,
+    @Headers('x-correlation-id') headerCorrId: string | undefined,
+    @Body() body: { question?: string; zoneId?: string; fastOnly?: boolean; correlationId?: string },
+  ) {
+    const reqStartedMs = Date.now();
     const { tenantId, user, permVersion } = this.requireTenant(req);
     const question = typeof body?.question === 'string' ? body.question.trim() : '';
     if (question.length < 2 || question.length > 1500) {
       throw new BadRequestException('Câu hỏi cần từ 2 đến 1500 ký tự.');
     }
+    const fastOnly = Boolean(body?.fastOnly);
+    const correlationId = (
+      (typeof body?.correlationId === 'string' && body.correlationId.trim()) ||
+      (typeof headerCorrId === 'string' && headerCorrId.trim()) ||
+      `ai-${randomUUID().slice(0, 12)}`
+    ).slice(0, 96);
 
     // Build strictly tenant-scoped live snapshot from PostgreSQL RLS (NEVER shared FarmStateStore!)
     const context = await this.pg.withTenant(tenantId, async client => {
@@ -864,37 +877,85 @@ export class V2Controller {
       return { devices: enrichedDevices, openAlerts: openAlerts.rows };
     });
 
-    // Forward to agent-core v2 scoped RAG endpoint with explicit tenant_id + server-verified snapshot
+    // Forward to agent-core v2 scoped RAG endpoint with explicit tenant_id + correlation_id + server-verified snapshot.
+    // PR25: Per-route aligned timeout ONLY on /api/v2/ai/ask (fastOnly=8s, LLM explain=AI_ASK_TIMEOUT_MS default 75s),
+    // never stretching timeouts globally across ingest/CRUD/telemetry routes!
+    const routeTimeoutMs = fastOnly
+      ? Number(process.env.AI_FAST_TIMEOUT_MS || 8000)
+      : Number(process.env.AI_ASK_TIMEOUT_MS || process.env.AGENT_CORE_TIMEOUT_MS || 75000);
+    const upstreamStartedMs = Date.now();
+    let fallbackReason: string | null = null;
     try {
       const upstream = await fetch(`${this.agentCoreUrl}/api/v2/rag/ask`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'X-Internal-Service-Token': this.internalToken,
+          'X-Correlation-Id': correlationId,
         },
         body: JSON.stringify({
           tenant_id: tenantId,
           user_id: String(user.id),
           perm_version: permVersion,
           question,
-          fast_only: Boolean(body?.fastOnly),
+          fast_only: fastOnly,
+          correlation_id: correlationId,
           farm_snapshot: context,
         }),
-        signal: AbortSignal.timeout(Number(process.env.AGENT_CORE_TIMEOUT_MS || 8000)),
+        signal: AbortSignal.timeout(routeTimeoutMs),
       });
-      // Re-verify permission version before returning AI response (T17 revocation while job running!)
+      const nestUpstreamMs = Date.now() - upstreamStartedMs;
+      // Re-verify BOTH active session cookie AND permission version before returning AI response
+      // (T17 / PR25: mid-flight account switch, logout, or revocation MUST block stale AI delivery!)
+      const activeSession = this.sessions ? this.sessions.currentUser(req.headers.cookie) : user;
       const currentAuth = await this.repo.getTenantAuthState(user.id);
-      if (!currentAuth || currentAuth.status !== 'ACTIVE' || currentAuth.permVersion !== permVersion) {
-        throw new ForbiddenException('Quyền truy cập đã thay đổi trong lúc AI đang xử lý.');
+      if (
+        !activeSession ||
+        activeSession.id !== user.id ||
+        !currentAuth ||
+        currentAuth.status !== 'ACTIVE' ||
+        currentAuth.permVersion !== permVersion
+      ) {
+        throw new ForbiddenException('Quyền truy cập hoặc phiên đăng nhập đã thay đổi trong lúc AI đang xử lý.');
       }
       const data = await upstream.json().catch(() => null);
-      if (upstream.ok && data) return data;
+      if (upstream.ok && data) {
+        return {
+          ...data,
+          correlation_id: data.correlation_id || correlationId,
+          timings_ms: {
+            nest_total_ms: Date.now() - reqStartedMs,
+            nest_to_agent_ms: nestUpstreamMs,
+            agent_total_ms: Number(data.latency_ms || 0),
+            ollama_ms: data.llm?.duration_ms ?? null,
+          },
+        };
+      }
+      fallbackReason = `UPSTREAM_HTTP_${upstream.status}`;
     } catch (err: any) {
       if (err instanceof ForbiddenException) throw err;
+      fallbackReason = err?.name === 'TimeoutError' ? 'NEST_ROUTE_TIMEOUT' : 'AGENT_CORE_UNREACHABLE';
     }
 
-    // Deterministic grounded fallback when agent-core or LLM is offline (satisfies README + T17!)
-    return this.buildLocalGroundedAnswer(tenantId, question, context);
+    // Re-verify session/permission even on fallback path before returning tenant sensor snapshot
+    const activeSessionFb = this.sessions ? this.sessions.currentUser(req.headers.cookie) : user;
+    const currentAuthFb = await this.repo.getTenantAuthState(user.id);
+    if (
+      !activeSessionFb ||
+      activeSessionFb.id !== user.id ||
+      !currentAuthFb ||
+      currentAuthFb.status !== 'ACTIVE' ||
+      currentAuthFb.permVersion !== permVersion
+    ) {
+      throw new ForbiddenException('Quyền truy cập hoặc phiên đăng nhập đã thay đổi trong lúc AI đang xử lý.');
+    }
+
+    // Deterministic grounded fallback when agent-core or LLM is offline/timed out (satisfies README + T17 + PR25!)
+    return this.buildLocalGroundedAnswer(tenantId, question, context, {
+      correlationId,
+      fallbackReason,
+      totalMs: Date.now() - reqStartedMs,
+    });
   }
 
   @Get('rag/documents')
@@ -979,7 +1040,12 @@ export class V2Controller {
     return state;
   }
 
-  private buildLocalGroundedAnswer(tenantId: string, question: string, context: { devices: any[]; openAlerts: any[] }) {
+  private buildLocalGroundedAnswer(
+    tenantId: string,
+    question: string,
+    context: { devices: any[]; openAlerts: any[] },
+    meta?: { correlationId?: string; fallbackReason?: string | null; totalMs?: number },
+  ) {
     const lines: string[] = [];
     if (!context.devices.length) {
       lines.push('Hiện không gian của bạn chưa có thiết bị cảm biến nào hoạt động để trích xuất số đo.');
@@ -1012,13 +1078,22 @@ export class V2Controller {
       );
     }
     return {
+      correlation_id: meta?.correlationId || `ai-fb-${randomUUID().slice(0, 8)}`,
       tenant_id: tenantId,
       question,
       mode: 'rule_fallback_llm_offline',
-      llm_status: 'DISABLED_OR_OFFLINE',
+      llm_enabled: false,
+      llm_status: meta?.fallbackReason === 'NEST_ROUTE_TIMEOUT' ? 'TIMEOUT_FALLBACK' : 'DISABLED_OR_OFFLINE',
+      fallback_reason: meta?.fallbackReason || 'DISABLED_OR_OFFLINE',
       confidence: context.devices.length ? 'HIGH' : 'LOW',
       answer_vi: lines.join('\n'),
       citations: [],
+      timings_ms: {
+        nest_total_ms: meta?.totalMs ?? 0,
+        nest_to_agent_ms: null,
+        agent_total_ms: null,
+        ollama_ms: null,
+      },
       evidence: {
         devices: context.devices.map(d => ({
           device_id: d.device_id,
