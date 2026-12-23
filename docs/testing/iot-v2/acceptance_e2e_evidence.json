@@ -1,0 +1,53 @@
+{
+  "runAt": "2026-12-23T10:35:20.018Z",
+  "results": {
+    "T01": {
+      "status": "Đạt",
+      "detail": "Guest=401, ADMIN/EXPERT=403 on private v2 routes, legacy v1=410 Gone, tenants=(tenant-20, tenant-21)"
+    },
+    "T03": {
+      "status": "Đạt",
+      "detail": "Cross-tenant GET/PATCH/history/zones blocked via RLS (404), distinct UUIDs for identical 'Độ ẩm 01'"
+    },
+    "T07": {
+      "status": "Đạt",
+      "detail": "Preview not persisted; Web Tester wrote source=test (testCount=1) while live device stayed WAITING_FIRST_SAMPLE (liveCount=0)"
+    },
+    "T06": {
+      "status": "Đạt",
+      "detail": "Idempotent replay=200 (0 dup rows), same (boot_id,seq) different value=409 Conflict, new boot_id seq=0=202"
+    },
+    "T04": {
+      "status": "Đạt",
+      "detail": "60 HTTPS receipts + 61 live history rows for A (100% = 30%), status probe verified"
+    },
+    "T05": {
+      "status": "Đạt",
+      "detail": "60 MQTT TLS samples + 60 app ACKs for B (100% = 70%), forbidden publish to A's topic blocked by Mosquitto ACL"
+    },
+    "T11": {
+      "status": "Đạt",
+      "detail": "Isolated live alerts (A=DRY_SOIL, B=WET_SOIL) & windows (A=2 wins @30%, B=1 wins @70%, zero 50% mixing)"
+    },
+    "T12": {
+      "status": "Đạt",
+      "detail": "WX-B (non-simulator UUID) fired STORM after 3rd sample and auto-closed upon 2 normal recovery samples"
+    },
+    "T17": {
+      "status": "Đạt",
+      "detail": "Scoped AI/RAG: A saw 30%/ZA (0 leak of B-202/70%), B saw 70%/ZB (0 leak of A-101/30%), works with LLM=DISABLED"
+    },
+    "T08": {
+      "status": "Đạt",
+      "detail": "Redpanda paused -> 3 HTTPS samples durably accepted (202) -> Redpanda unpaused -> outbox drained 100% with 0 loss"
+    },
+    "T20": {
+      "status": "Đạt",
+      "detail": "Privacy export scoped strictly to tenant-21 (2 devices, 65 raw rows)"
+    },
+    "T10": {
+      "status": "Đạt",
+      "detail": "wsA received 61 A-only frames, wsB received 60 B-only frames (0 cross-tenant); revoke cut wsA (1008) + REST (403) immediately"
+    }
+  }
+}

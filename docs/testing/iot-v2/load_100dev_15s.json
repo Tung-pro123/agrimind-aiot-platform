@@ -1,0 +1,77 @@
+{
+  "seed": 20261223,
+  "bootId": "load-20261223-mxzzzwim",
+  "transportMode": "http_ws_loopback_NOT_TLS",
+  "devicesTotal": 100,
+  "devicesA": 80,
+  "devicesB": 20,
+  "durationSec": 15,
+  "totalWallMs": 15093,
+  "reconciliation": {
+    "tenantA": {
+      "nominal": 1200,
+      "accepted": 1200,
+      "persistedInPg": 1200,
+      "wsDeliveredUnique": 1200,
+      "wsDuplicateFrames": 0,
+      "missingInPgCount": 0,
+      "missingInWsCount": 0,
+      "unacceptedNominalCount": 0,
+      "rateLimited": 0,
+      "failed": 0
+    },
+    "tenantB": {
+      "nominal": 300,
+      "accepted": 300,
+      "persistedInPg": 300,
+      "wsDeliveredUnique": 300,
+      "wsDuplicateFrames": 0,
+      "missingInPgCount": 0,
+      "missingInWsCount": 0,
+      "unacceptedNominalCount": 0,
+      "rateLimited": 0,
+      "failed": 0
+    }
+  },
+  "httpDuplicateResponses": 0,
+  "completenessPgPct": 100,
+  "completenessWsPct": 100,
+  "crossTenantLeaks": 0,
+  "ingestLatencyMs": {
+    "tenantA": {
+      "p50": 185,
+      "p95": 407,
+      "p99": 483
+    },
+    "tenantB": {
+      "p50": 290,
+      "p95": 589,
+      "p99": 657
+    }
+  },
+  "wsEndToEndLatencyMs": {
+    "tenantA": {
+      "p50": 283,
+      "p95": 462,
+      "p99": 730
+    },
+    "tenantB": {
+      "p50": 344,
+      "p95": 686,
+      "p99": 700
+    }
+  },
+  "serverOutboxAfterDrain": {
+    "pending": 0,
+    "published": 3661,
+    "dead_letter": 0,
+    "oldest_pending_sec": 0,
+    "relay": {
+      "publishedTotal": 1795,
+      "failedBatches": 0,
+      "lastBatchSize": 67,
+      "lastRunAt": 1798022222311
+    }
+  },
+  "recordedAt": "2026-12-23T10:37:03.332Z"
+}

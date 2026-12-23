@@ -1,0 +1,20 @@
+{
+  "transportMode": "http_ws_loopback_NOT_TLS",
+  "deviceSwitchRace": {
+    "passed": true,
+    "selected": "8d0e1970-618b-4e23-8522-765a5f80ad57",
+    "historyDevices": "8d0e1970-618b-4e23-8522-765a5f80ad57",
+    "count": 2
+  },
+  "reconnectCatchUp": {
+    "passed": true,
+    "caughtUpValue": "83.5%"
+  },
+  "browserRenderLatencyMs": 596,
+  "connectivityDecay": {
+    "passed": true,
+    "sawLagging": true,
+    "sawOffline": true
+  },
+  "recordedAt": "2026-12-23T10:36:27.885Z"
+}

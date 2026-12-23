@@ -1,0 +1,25 @@
+{
+  "passed": true,
+  "sourceContainer": "agrimind_v2_test-postgres-v2-1",
+  "dumpBytes": 9702252,
+  "dumpDurationMs": 859,
+  "restoreDurationMs": 3482,
+  "rowCountsMatched": {
+    "tenants": 23,
+    "farms": 23,
+    "zones": 27,
+    "devices": 240,
+    "telemetry_raw": 3661,
+    "telemetry_windows": 18,
+    "alerts": 14,
+    "stream_checkpoints": 1
+  },
+  "rlsRestoredChecks": {
+    "tenantA": "tenant-18",
+    "tenantB": "tenant-27",
+    "unsetTenantDevicesVisible": 0,
+    "tenantACrossTenantLeakToB": 0,
+    "tenantAOwnDevicesVisible": 80
+  },
+  "recordedAt": "2026-12-23T10:39:34.929Z"
+}
