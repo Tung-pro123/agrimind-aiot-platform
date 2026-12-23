@@ -1,0 +1,684 @@
+{
+  "passed": false,
+  "verifiedAt": "2026-12-23T15:36:25.053Z",
+  "transportMode": "http_ws_loopback_NOT_TLS",
+  "abortedEarlyForDisk": false,
+  "config": {
+    "devicesTotal": 100,
+    "devicesA": 80,
+    "devicesB": 20,
+    "durationSecRequested": 120,
+    "durationSecExecuted": 120,
+    "realIsolatedChromeSessions": 10,
+    "chromeProcessesUsed": 2,
+    "disconnectReconnectTestedSessions": 2,
+    "minFreeDiskGbGuard": 8
+  },
+  "completeness": {
+    "passed": false,
+    "tenantA": {
+      "nominal": 9600,
+      "accepted": 8844,
+      "unacceptedNominalCount": 756,
+      "serverEventIdCollisions": 0,
+      "receiptsInPg": 8844,
+      "persistedInPg": 8844,
+      "outboxInPg": 8844,
+      "wsDeliveredUnique": 8844,
+      "wsDuplicateFrames": 0,
+      "missingInReceiptsCount": 0,
+      "extraInReceiptsCount": 0,
+      "dupInReceiptsCount": 0,
+      "missingInPgCount": 0,
+      "extraInPgCount": 0,
+      "dupInPgCount": 0,
+      "missingInOutboxCount": 0,
+      "extraInOutboxCount": 0,
+      "dupInOutboxCount": 0,
+      "missingInWsCount": 0,
+      "extraInWsCount": 0,
+      "pagesScanned": 6,
+      "chunksReconciled": 2,
+      "failed": 756
+    },
+    "tenantB": {
+      "nominal": 2400,
+      "accepted": 2183,
+      "unacceptedNominalCount": 217,
+      "serverEventIdCollisions": 0,
+      "receiptsInPg": 2183,
+      "persistedInPg": 2183,
+      "outboxInPg": 2183,
+      "wsDeliveredUnique": 2183,
+      "wsDuplicateFrames": 0,
+      "missingInReceiptsCount": 0,
+      "extraInReceiptsCount": 0,
+      "dupInReceiptsCount": 0,
+      "missingInPgCount": 0,
+      "extraInPgCount": 0,
+      "dupInPgCount": 0,
+      "missingInOutboxCount": 0,
+      "extraInOutboxCount": 0,
+      "dupInOutboxCount": 0,
+      "missingInWsCount": 0,
+      "extraInWsCount": 0,
+      "pagesScanned": 6,
+      "chunksReconciled": 2,
+      "failed": 217
+    },
+    "wsLeaks": 0,
+    "anyForeignDomLeak": false
+  },
+  "latenciesMs": {
+    "scheduleLag": {
+      "count": 120,
+      "min": 0,
+      "p50": 295,
+      "p95": 3975,
+      "p99": 5950,
+      "max": 6454,
+      "mean": 873.32
+    },
+    "serverPersistA": {
+      "count": 8844,
+      "min": 5,
+      "p50": 38,
+      "p95": 88,
+      "p99": 125,
+      "max": 181,
+      "mean": 39.13
+    },
+    "serverPersistB": {
+      "count": 2183,
+      "min": 5,
+      "p50": 50,
+      "p95": 98,
+      "p99": 135,
+      "max": 143,
+      "mean": 44.84
+    },
+    "wsEndToEndA": {
+      "count": 8844,
+      "min": 75,
+      "p50": 1150,
+      "p95": 43750,
+      "p99": 45000,
+      "max": 45668,
+      "mean": 11906.65
+    },
+    "wsEndToEndB": {
+      "count": 2183,
+      "min": 109,
+      "p50": 1300,
+      "p95": 31250,
+      "p99": 38250,
+      "max": 38298,
+      "mean": 8330.6
+    }
+  },
+  "browserSessionSummary": {
+    "totalIsolatedBrowsers": 10,
+    "continuousBrowsersCount": 8,
+    "continuousAllAccountedAndUnder2sP95": false,
+    "continuousWorstP95DomMs": 25000,
+    "continuousMinDirectObservedPct": 43.75,
+    "disconnectBrowsersCount": 2,
+    "disconnectAllCaughtUpAfterReconnect": false
+  },
+  "perBrowserSessions": [
+    {
+      "sessionIdx": 0,
+      "owner": "A",
+      "testedDisconnectReconnect": true,
+      "caughtUpAfterReconnect": false,
+      "foreignTextLeak": false,
+      "counts": {
+        "sent": 120,
+        "accepted": 112,
+        "persisted": 112,
+        "wsArrived": 0,
+        "domObserved": 57,
+        "provenCoalesced": 16,
+        "timedOut": 36,
+        "unexplainedMissing": 3
+      },
+      "directDomObservedPct": 50.89,
+      "accountedCoveragePct": 65.18,
+      "serverReceivedToDomMs": {
+        "count": 93,
+        "min": 253,
+        "p50": 2050,
+        "p95": 21000,
+        "p99": 23728,
+        "max": 23728,
+        "mean": 5501.9
+      }
+    },
+    {
+      "sessionIdx": 1,
+      "owner": "B",
+      "testedDisconnectReconnect": true,
+      "caughtUpAfterReconnect": false,
+      "foreignTextLeak": false,
+      "counts": {
+        "sent": 120,
+        "accepted": 108,
+        "persisted": 108,
+        "wsArrived": 0,
+        "domObserved": 69,
+        "provenCoalesced": 29,
+        "timedOut": 1,
+        "unexplainedMissing": 9
+      },
+      "directDomObservedPct": 63.89,
+      "accountedCoveragePct": 90.74,
+      "serverReceivedToDomMs": {
+        "count": 70,
+        "min": 650,
+        "p50": 1200,
+        "p95": 3150,
+        "p99": 6347,
+        "max": 6347,
+        "mean": 1397.81
+      }
+    },
+    {
+      "sessionIdx": 2,
+      "owner": "A",
+      "testedDisconnectReconnect": false,
+      "caughtUpAfterReconnect": null,
+      "foreignTextLeak": false,
+      "counts": {
+        "sent": 120,
+        "accepted": 112,
+        "persisted": 112,
+        "wsArrived": 0,
+        "domObserved": 53,
+        "provenCoalesced": 16,
+        "timedOut": 41,
+        "unexplainedMissing": 2
+      },
+      "directDomObservedPct": 47.32,
+      "accountedCoveragePct": 61.61,
+      "serverReceivedToDomMs": {
+        "count": 94,
+        "min": 303,
+        "p50": 2000,
+        "p95": 23750,
+        "p99": 26459,
+        "max": 26459,
+        "mean": 6087.97
+      }
+    },
+    {
+      "sessionIdx": 3,
+      "owner": "B",
+      "testedDisconnectReconnect": false,
+      "caughtUpAfterReconnect": null,
+      "foreignTextLeak": false,
+      "counts": {
+        "sent": 120,
+        "accepted": 108,
+        "persisted": 108,
+        "wsArrived": 0,
+        "domObserved": 77,
+        "provenCoalesced": 19,
+        "timedOut": 3,
+        "unexplainedMissing": 9
+      },
+      "directDomObservedPct": 71.3,
+      "accountedCoveragePct": 88.89,
+      "serverReceivedToDomMs": {
+        "count": 80,
+        "min": 307,
+        "p50": 1275,
+        "p95": 3050,
+        "p99": 5838,
+        "max": 5838,
+        "mean": 1535.1
+      }
+    },
+    {
+      "sessionIdx": 4,
+      "owner": "A",
+      "testedDisconnectReconnect": false,
+      "caughtUpAfterReconnect": null,
+      "foreignTextLeak": false,
+      "counts": {
+        "sent": 120,
+        "accepted": 112,
+        "persisted": 112,
+        "wsArrived": 0,
+        "domObserved": 49,
+        "provenCoalesced": 19,
+        "timedOut": 41,
+        "unexplainedMissing": 3
+      },
+      "directDomObservedPct": 43.75,
+      "accountedCoveragePct": 60.71,
+      "serverReceivedToDomMs": {
+        "count": 90,
+        "min": 381,
+        "p50": 4275,
+        "p95": 25000,
+        "p99": 28166,
+        "max": 28166,
+        "mean": 6814.14
+      }
+    },
+    {
+      "sessionIdx": 5,
+      "owner": "B",
+      "testedDisconnectReconnect": false,
+      "caughtUpAfterReconnect": null,
+      "foreignTextLeak": false,
+      "counts": {
+        "sent": 120,
+        "accepted": 108,
+        "persisted": 108,
+        "wsArrived": 0,
+        "domObserved": 73,
+        "provenCoalesced": 25,
+        "timedOut": 1,
+        "unexplainedMissing": 9
+      },
+      "directDomObservedPct": 67.59,
+      "accountedCoveragePct": 90.74,
+      "serverReceivedToDomMs": {
+        "count": 74,
+        "min": 364,
+        "p50": 1200,
+        "p95": 2900,
+        "p99": 5045,
+        "max": 5045,
+        "mean": 1261.42
+      }
+    },
+    {
+      "sessionIdx": 6,
+      "owner": "A",
+      "testedDisconnectReconnect": false,
+      "caughtUpAfterReconnect": null,
+      "foreignTextLeak": false,
+      "counts": {
+        "sent": 120,
+        "accepted": 112,
+        "persisted": 112,
+        "wsArrived": 0,
+        "domObserved": 78,
+        "provenCoalesced": 24,
+        "timedOut": 7,
+        "unexplainedMissing": 3
+      },
+      "directDomObservedPct": 69.64,
+      "accountedCoveragePct": 91.07,
+      "serverReceivedToDomMs": {
+        "count": 85,
+        "min": 356,
+        "p50": 690,
+        "p95": 5575,
+        "p99": 8700,
+        "max": 8700,
+        "mean": 1416.73
+      }
+    },
+    {
+      "sessionIdx": 7,
+      "owner": "B",
+      "testedDisconnectReconnect": false,
+      "caughtUpAfterReconnect": null,
+      "foreignTextLeak": false,
+      "counts": {
+        "sent": 120,
+        "accepted": 108,
+        "persisted": 108,
+        "wsArrived": 0,
+        "domObserved": 73,
+        "provenCoalesced": 25,
+        "timedOut": 1,
+        "unexplainedMissing": 9
+      },
+      "directDomObservedPct": 67.59,
+      "accountedCoveragePct": 90.74,
+      "serverReceivedToDomMs": {
+        "count": 74,
+        "min": 474,
+        "p50": 990,
+        "p95": 2600,
+        "p99": 5383,
+        "max": 5383,
+        "mean": 1178.46
+      }
+    },
+    {
+      "sessionIdx": 8,
+      "owner": "A",
+      "testedDisconnectReconnect": false,
+      "caughtUpAfterReconnect": null,
+      "foreignTextLeak": false,
+      "counts": {
+        "sent": 120,
+        "accepted": 112,
+        "persisted": 112,
+        "wsArrived": 0,
+        "domObserved": 83,
+        "provenCoalesced": 20,
+        "timedOut": 6,
+        "unexplainedMissing": 3
+      },
+      "directDomObservedPct": 74.11,
+      "accountedCoveragePct": 91.96,
+      "serverReceivedToDomMs": {
+        "count": 89,
+        "min": 349,
+        "p50": 945,
+        "p95": 5250,
+        "p99": 5996,
+        "max": 5996,
+        "mean": 1367.26
+      }
+    },
+    {
+      "sessionIdx": 9,
+      "owner": "B",
+      "testedDisconnectReconnect": false,
+      "caughtUpAfterReconnect": null,
+      "foreignTextLeak": false,
+      "counts": {
+        "sent": 120,
+        "accepted": 108,
+        "persisted": 108,
+        "wsArrived": 0,
+        "domObserved": 75,
+        "provenCoalesced": 24,
+        "timedOut": 1,
+        "unexplainedMissing": 8
+      },
+      "directDomObservedPct": 69.44,
+      "accountedCoveragePct": 91.67,
+      "serverReceivedToDomMs": {
+        "count": 76,
+        "min": 370,
+        "p50": 1175,
+        "p95": 2775,
+        "p99": 5273,
+        "max": 5273,
+        "mean": 1231.54
+      }
+    }
+  ],
+  "storageAndHostResources": {
+    "dbDeltaBytes": 0,
+    "dbGrowthMbPerMin": 0,
+    "projectedDbGrowthMbPerHour": 0,
+    "projected8HrDbGb": 0,
+    "preflight": {
+      "at": "2026-12-23T15:32:11.531Z",
+      "freeDiskCGb": 15.62,
+      "freeDiskDGb": 57.17,
+      "hostTotalRamGb": 15.71,
+      "hostFreeRamGb": 3.07,
+      "loadGenNodeHeapMb": 7.07,
+      "loadGenNodeRssMb": 41.75,
+      "chromeHostWorkingSetMb": 0,
+      "dockerContainers": [
+        {
+          "name": "agrimind_v2_test-web-backend-v2-1",
+          "cpu": "3.15%",
+          "mem": "172.3MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-agent-core-v2-1",
+          "cpu": "0.43%",
+          "mem": "141.9MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-web-frontend-v2-1",
+          "cpu": "0.00%",
+          "mem": "57.98MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-stream-engine-v2-1",
+          "cpu": "0.33%",
+          "mem": "90.76MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-database-saver-v2-1",
+          "cpu": "0.26%",
+          "mem": "22.77MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-mosquitto-v2-1",
+          "cpu": "0.19%",
+          "mem": "2.363MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-redpanda-v2-1",
+          "cpu": "2.32%",
+          "mem": "237.7MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-postgres-v2-1",
+          "cpu": "2.27%",
+          "mem": "494.8MiB / 7.61GiB"
+        }
+      ],
+      "db": {
+        "dbBytes": 330210327,
+        "rawBytes": 56320000,
+        "outboxPending": 0,
+        "streamCheckpoints": [
+          {
+            "partition": 0,
+            "lastOffset": 85233,
+            "ageSec": 4.16
+          }
+        ]
+      }
+    },
+    "end": {
+      "at": "2026-12-23T15:36:25.043Z",
+      "freeDiskCGb": 15.19,
+      "freeDiskDGb": 57.17,
+      "hostTotalRamGb": 15.71,
+      "hostFreeRamGb": 0.96,
+      "loadGenNodeHeapMb": 206.13,
+      "loadGenNodeRssMb": 372.3,
+      "chromeHostWorkingSetMb": 3230.3,
+      "dockerContainers": [
+        {
+          "name": "agrimind_v2_test-web-backend-v2-1",
+          "cpu": "3.68%",
+          "mem": "64.42MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-agent-core-v2-1",
+          "cpu": "0.52%",
+          "mem": "141.9MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-web-frontend-v2-1",
+          "cpu": "0.00%",
+          "mem": "58.34MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-stream-engine-v2-1",
+          "cpu": "0.53%",
+          "mem": "84.92MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-database-saver-v2-1",
+          "cpu": "0.27%",
+          "mem": "22.77MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-mosquitto-v2-1",
+          "cpu": "0.49%",
+          "mem": "2.367MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-redpanda-v2-1",
+          "cpu": "3.15%",
+          "mem": "246MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-postgres-v2-1",
+          "cpu": "4.08%",
+          "mem": "366.4MiB / 7.61GiB"
+        }
+      ],
+      "db": {
+        "dbBytes": 311573527,
+        "rawBytes": 62693376,
+        "outboxPending": 0,
+        "streamCheckpoints": [
+          {
+            "partition": 0,
+            "lastOffset": 96260,
+            "ageSec": 13.9
+          }
+        ]
+      }
+    },
+    "intervalSnapshots": [
+      {
+        "chunkIdx": 0,
+        "seqRange": [
+          0,
+          60
+        ],
+        "at": "2026-12-23T15:35:54.722Z",
+        "freeDiskCGb": 15.2,
+        "freeDiskDGb": 57.17,
+        "hostTotalRamGb": 15.71,
+        "hostFreeRamGb": 0.76,
+        "loadGenNodeHeapMb": 175.71,
+        "loadGenNodeRssMb": 354.45,
+        "chromeHostWorkingSetMb": 3204.6,
+        "dockerContainers": [
+          {
+            "name": "agrimind_v2_test-web-backend-v2-1",
+            "cpu": "4.06%",
+            "mem": "60.28MiB / 7.61GiB"
+          },
+          {
+            "name": "agrimind_v2_test-agent-core-v2-1",
+            "cpu": "0.59%",
+            "mem": "141.9MiB / 7.61GiB"
+          },
+          {
+            "name": "agrimind_v2_test-web-frontend-v2-1",
+            "cpu": "0.00%",
+            "mem": "58.34MiB / 7.61GiB"
+          },
+          {
+            "name": "agrimind_v2_test-stream-engine-v2-1",
+            "cpu": "0.50%",
+            "mem": "84.92MiB / 7.61GiB"
+          },
+          {
+            "name": "agrimind_v2_test-database-saver-v2-1",
+            "cpu": "0.47%",
+            "mem": "22.77MiB / 7.61GiB"
+          },
+          {
+            "name": "agrimind_v2_test-mosquitto-v2-1",
+            "cpu": "0.23%",
+            "mem": "2.363MiB / 7.61GiB"
+          },
+          {
+            "name": "agrimind_v2_test-redpanda-v2-1",
+            "cpu": "3.05%",
+            "mem": "246MiB / 7.61GiB"
+          },
+          {
+            "name": "agrimind_v2_test-postgres-v2-1",
+            "cpu": "0.54%",
+            "mem": "366.3MiB / 7.61GiB"
+          }
+        ],
+        "db": {
+          "dbBytes": 311385111,
+          "rawBytes": 62693376,
+          "outboxPending": 0,
+          "streamCheckpoints": [
+            {
+              "partition": 0,
+              "lastOffset": 96260,
+              "ageSec": 13.97
+            }
+          ]
+        }
+      },
+      {
+        "chunkIdx": 1,
+        "seqRange": [
+          60,
+          120
+        ],
+        "at": "2026-12-23T15:36:04.784Z",
+        "freeDiskCGb": 15.19,
+        "freeDiskDGb": 57.17,
+        "hostTotalRamGb": 15.71,
+        "hostFreeRamGb": 0.72,
+        "loadGenNodeHeapMb": 189.33,
+        "loadGenNodeRssMb": 362.6,
+        "chromeHostWorkingSetMb": 3179.7,
+        "dockerContainers": [
+          {
+            "name": "agrimind_v2_test-web-backend-v2-1",
+            "cpu": "4.83%",
+            "mem": "60.62MiB / 7.61GiB"
+          },
+          {
+            "name": "agrimind_v2_test-agent-core-v2-1",
+            "cpu": "0.55%",
+            "mem": "141.9MiB / 7.61GiB"
+          },
+          {
+            "name": "agrimind_v2_test-web-frontend-v2-1",
+            "cpu": "0.00%",
+            "mem": "58.34MiB / 7.61GiB"
+          },
+          {
+            "name": "agrimind_v2_test-stream-engine-v2-1",
+            "cpu": "0.48%",
+            "mem": "84.92MiB / 7.61GiB"
+          },
+          {
+            "name": "agrimind_v2_test-database-saver-v2-1",
+            "cpu": "0.17%",
+            "mem": "22.77MiB / 7.61GiB"
+          },
+          {
+            "name": "agrimind_v2_test-mosquitto-v2-1",
+            "cpu": "0.25%",
+            "mem": "2.359MiB / 7.61GiB"
+          },
+          {
+            "name": "agrimind_v2_test-redpanda-v2-1",
+            "cpu": "2.68%",
+            "mem": "246MiB / 7.61GiB"
+          },
+          {
+            "name": "agrimind_v2_test-postgres-v2-1",
+            "cpu": "3.86%",
+            "mem": "366MiB / 7.61GiB"
+          }
+        ],
+        "db": {
+          "dbBytes": 311516183,
+          "rawBytes": 62693376,
+          "outboxPending": 0,
+          "streamCheckpoints": [
+            {
+              "partition": 0,
+              "lastOffset": 96260,
+              "ageSec": 9.01
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

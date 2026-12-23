@@ -312,8 +312,10 @@ print(json.dumps({
       streamV3RestoreVsContinuousParity: parityOut,
       postRestoreReceiptRawOutboxInserted: true,
     };
-    fs.writeFileSync(path.join(OUT_DIR, "t20_post_pr24_restore_parity.json"), JSON.stringify(report, null, 2));
-    console.log("✓ [PR27 Post-PR24 Backup/Restore & Continuous Parity] PASS:");
+    const targetOut = process.env.RESTORE_OUT_FILE || path.join(OUT_DIR, "t20_post_pr24_restore_parity.json");
+    fs.mkdirSync(path.dirname(targetOut), { recursive: true });
+    fs.writeFileSync(targetOut, JSON.stringify(report, null, 2));
+    console.log(`✓ [PR27/PR31 Backup/Restore & Continuous Parity] PASS -> ${targetOut}:`);
     console.log(JSON.stringify(report, null, 2));
   } finally {
     try {
