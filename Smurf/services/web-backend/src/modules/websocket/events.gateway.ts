@@ -4,11 +4,11 @@ import {
   OnGatewayConnection,
   OnGatewayDisconnect,
 } from '@nestjs/websockets';
-import { Optional } from '@nestjs/common';
+import { OnModuleInit, Optional } from '@nestjs/common';
 import { Server, WebSocket } from 'ws';
 import { IncomingMessage } from 'node:http';
 import { Sessions, allowedOrigins, type RoleCode } from '../../session';
-import { isMultiTenantEnabled } from '../pg/pg.service';
+import { PgService, isMultiTenantEnabled } from '../pg/pg.service';
 import { TenantRepository } from '../pg/tenant.repository';
 
 interface ClientMeta {
@@ -22,10 +22,10 @@ interface ClientMeta {
   sources: Set<string>;
 }
 
-const MAX_CLIENT_BUFFER_BYTES = 512 * 1024;
+const MAX_CLIENT_BUFFER_BYTES = Number(process.env.WS_MAX_CLIENT_BUFFER_BYTES || 512 * 1024);
 
 @WebSocketGateway({ path: '/ws' })
-export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect {
+export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect, OnModuleInit {
   @WebSocketServer()
   server: Server;
 
@@ -35,7 +35,20 @@ export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect {
   constructor(
     private readonly sessions: Sessions,
     @Optional() private readonly tenantRepo?: TenantRepository,
+    @Optional() private readonly pg?: PgService,
   ) {}
+
+  onModuleInit() {
+    if (!this.pg || !isMultiTenantEnabled()) return;
+    this.pg.subscribeGatewayControl(msg => {
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.action === 'REVOKE_TENANT' && typeof msg.tenantId === 'string') {
+        this.disconnectTenant(msg.tenantId, Number(msg.permVersion || 0), Boolean(msg.revoked));
+      } else if (msg.action === 'EMIT_TENANT' && typeof msg.tenantId === 'string' && typeof msg.type === 'string') {
+        this.emitToTenant(msg.tenantId, msg.type, msg.data, msg.scope);
+      }
+    });
+  }
 
   async handleConnection(client: WebSocket, req: IncomingMessage) {
     const cookie = req.headers.cookie;
