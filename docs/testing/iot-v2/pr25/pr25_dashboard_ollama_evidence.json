@@ -1,0 +1,70 @@
+{
+  "passed": true,
+  "verifiedAt": "2026-12-23T12:19:03.251Z",
+  "model": "qwen2.5:7b (local Ollama via host.docker.internal:11434/v1)",
+  "unscopedLegacyAiContainersRunning": 0,
+  "timeoutBudgetsAligned": {
+    "browserFastSnapshotMs": 9000,
+    "nestFastOnlyMs": 8000,
+    "defaultCodeAgentCoreRagLlmSec": 65,
+    "defaultCodeNestAiAskRouteMs": 75000,
+    "ollamaOverrideAgentCoreRagLlmSec": 90,
+    "ollamaOverrideNestAiAskRouteMs": 95000,
+    "browserLlmExplainMs": 80000,
+    "globalAppTimeoutsChanged": false
+  },
+  "dashboardChromeE2E": {
+    "coldTurn": {
+      "correlationId": "ui-my03izff-83l3c",
+      "stage1SnapshotMs": 129,
+      "stage1Mode": "fast_snapshot_direct_data",
+      "stage1SawCancelButton": true,
+      "stage2TotalBrowserMs": 66054,
+      "stage2Mode": "llm_generated_grounded",
+      "stage2LlmStatus": "ACTIVE",
+      "citationsCount": 3,
+      "answerLengthChars": 283,
+      "containsOwnSensorValue": true,
+      "zeroCrossTenantLeak": true
+    },
+    "warmTurn": {
+      "correlationId": "ui-my03keex-04a1x",
+      "stage1SnapshotMs": 260,
+      "stage1Mode": "fast_snapshot_direct_data",
+      "stage1SawCancelButton": true,
+      "stage2TotalBrowserMs": 40206,
+      "stage2Mode": "llm_generated_grounded",
+      "stage2LlmStatus": "ACTIVE",
+      "citationsCount": 3,
+      "answerLengthChars": 190,
+      "containsOwnSensorValue": true,
+      "zeroCrossTenantLeak": true
+    },
+    "cancelAndStaleGuard": {
+      "cancelledStage": "Đã hủy lượt hỏi AI",
+      "q2Mode": "fast_snapshot_direct_data",
+      "staleOverwriteBlocked": true
+    }
+  },
+  "concurrentAndMidFlightRevocation": {
+    "tenantACorrelationId": "conc-a-my03lcsx",
+    "tenantBCorrelationId": "conc-b-my03lcsx",
+    "tenantAHttpStatusAfterMidFlightRevoke": 403,
+    "tenantBHttpStatus": 201,
+    "tenantBMode": "llm_generated_grounded",
+    "tenantBTimingsMs": {
+      "nest_total_ms": 87875,
+      "nest_to_agent_ms": 87869,
+      "agent_total_ms": 87873,
+      "ollama_ms": 87868
+    },
+    "tenantBCitationsCount": 3,
+    "zeroCrossTenantLeak": true
+  },
+  "llmDisabledResilience": {
+    "ingestHttpStatus": 202,
+    "aiMode": "grounded_deterministic_llm_off",
+    "llmEnabled": false,
+    "latencyMs": 186
+  }
+}
