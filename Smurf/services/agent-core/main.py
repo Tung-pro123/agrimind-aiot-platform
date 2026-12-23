@@ -30,6 +30,7 @@ from agent_core.state.store import FarmStateStore
 from api import plans, sessions, tasks
 from api.health import build_health_router
 from api.rag import build_rag_router
+from api.rag_v2 import build_rag_v2_router
 from api.state import build_state_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -107,6 +108,7 @@ def create_app() -> FastAPI:
 
     # Knowledge RAG routes
     app.include_router(build_rag_router(rag_store, rag_retriever, rag_qa))
+    app.include_router(build_rag_v2_router(rag_store, rag_retriever, llm_client=llm_client))
 
     @app.on_event("startup")
     def _start_consumer() -> None:

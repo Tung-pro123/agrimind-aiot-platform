@@ -95,9 +95,11 @@ class HybridRetriever:
                 self._char_matrix = None
             self._cached_version = self.store.version
 
-    def _vector_scores(self, query: str) -> dict[str, float]:
+    def _vector_scores(self, query: str, tenant_id: str | None = None) -> dict[str, float]:
         if not self._chunks:
             return {}
+
+        allowed = lambda c: c.get("owner_tenant_id") is None or (tenant_id is not None and c.get("owner_tenant_id") == tenant_id)
 
         # Optional Ollama dense embedding cosine similarity if embeddings exist on chunks
         if self.embed_mode == "ollama" and self._embed_client is not None:
@@ -109,13 +111,14 @@ class HybridRetriever:
                     q_norm = float(np.linalg.norm(q_vec)) or 1.0
                     scores: dict[str, float] = {}
                     for chunk in self._chunks:
+                        if not allowed(chunk):
+                            continue
                         c_vec = np.asarray(chunk["embedding"], dtype=np.float32)
                         denom = q_norm * (float(np.linalg.norm(c_vec)) or 1.0)
                         scores[chunk["chunk_id"]] = max(0.0, float(np.dot(q_vec, c_vec) / denom))
                     return scores
 
         # Default fast dual-granularity TF-IDF cosine similarity (word 1-2 grams + char 3-5 grams)
-        # Strip Vietnamese filler stopwords so off-topic queries don't match on "hôm nay / bao nhiêu".
         folded_q = " ".join(meaningful_tokens(query))
         if not folded_q or self._word_vec is None or self._char_vec is None:
             return {}
@@ -125,7 +128,7 @@ class HybridRetriever:
         return {
             self._chunks[i]["chunk_id"]: float(combined[i])
             for i in range(len(self._chunks))
-            if float(combined[i]) > 0.01
+            if allowed(self._chunks[i]) and float(combined[i]) > 0.01
         }
 
     def search(
@@ -135,14 +138,19 @@ class HybridRetriever:
         top_k: int = 5,
         crop_filter: str | None = None,
         source_filter: str | None = None,
+        tenant_id: str | None = None,
     ) -> list[RetrievedChunk]:
         self._ensure_index()
         if not self._chunks or not (query or "").strip():
             return []
 
-        chunk_by_id = {c["chunk_id"]: c for c in self._chunks}
-        fts_hits = self.store.search_fts(query, limit=30)
-        vec_map = self._vector_scores(query)
+        chunk_by_id = {
+            c["chunk_id"]: c
+            for c in self._chunks
+            if c.get("owner_tenant_id") is None or (tenant_id is not None and c.get("owner_tenant_id") == tenant_id)
+        }
+        fts_hits = self.store.search_fts(query, limit=30, tenant_id=tenant_id)
+        vec_map = self._vector_scores(query, tenant_id=tenant_id)
 
         # Rank maps for Reciprocal Rank Fusion
         fts_rank: dict[str, int] = {cid: idx + 1 for idx, (cid, _) in enumerate(fts_hits)}

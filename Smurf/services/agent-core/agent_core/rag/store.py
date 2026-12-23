@@ -39,6 +39,7 @@ class RagStore:
                     source_url TEXT NOT NULL DEFAULT '',
                     crop_tags_json TEXT NOT NULL DEFAULT '[]',
                     uploaded_by TEXT NOT NULL DEFAULT 'Hệ thống',
+                    owner_tenant_id TEXT,
                     chunk_count INTEGER NOT NULL DEFAULT 0,
                     content_hash TEXT NOT NULL,
                     updated_at REAL NOT NULL
@@ -83,6 +84,10 @@ class RagStore:
                 CREATE INDEX IF NOT EXISTS idx_rag_history_user ON rag_history(user_id, id DESC);
                 """
             )
+            cols = {r[1] for r in self._conn.execute("PRAGMA table_info(rag_documents)").fetchall()}
+            if "owner_tenant_id" not in cols:
+                self._conn.execute("ALTER TABLE rag_documents ADD COLUMN owner_tenant_id TEXT")
+            self._conn.execute("CREATE INDEX IF NOT EXISTS idx_rag_docs_owner ON rag_documents(owner_tenant_id)")
             self._conn.commit()
 
     def close(self) -> None:
@@ -120,6 +125,7 @@ class RagStore:
         source_url: str = "",
         crop_tags: list[str] | None = None,
         uploaded_by: str = "Hệ thống",
+        owner_tenant_id: str | None = None,
         embeddings_fn=None,
     ) -> bool:
         """Insert or update a document and re-index its chunks. Returns True if modified."""
@@ -129,7 +135,7 @@ class RagStore:
             return False
 
         tags = infer_crop_tags(clean_title, clean_content, crop_tags)
-        digest = hashlib.sha256(f"{clean_title}\n{source_type}\n{source_url}\n{','.join(tags)}\n{clean_content}".encode("utf-8")).hexdigest()
+        digest = hashlib.sha256(f"{clean_title}\n{source_type}\n{source_url}\n{owner_tenant_id or ''}\n{','.join(tags)}\n{clean_content}".encode("utf-8")).hexdigest()
 
         with self._lock:
             existing = self._conn.execute(
@@ -159,14 +165,15 @@ class RagStore:
             self._conn.execute(
                 """
                 INSERT INTO rag_documents
-                    (doc_id, title, source_type, source_url, crop_tags_json, uploaded_by, chunk_count, content_hash, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (doc_id, title, source_type, source_url, crop_tags_json, uploaded_by, owner_tenant_id, chunk_count, content_hash, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(doc_id) DO UPDATE SET
                     title = excluded.title,
                     source_type = excluded.source_type,
                     source_url = excluded.source_url,
                     crop_tags_json = excluded.crop_tags_json,
                     uploaded_by = excluded.uploaded_by,
+                    owner_tenant_id = excluded.owner_tenant_id,
                     chunk_count = excluded.chunk_count,
                     content_hash = excluded.content_hash,
                     updated_at = excluded.updated_at
@@ -178,6 +185,7 @@ class RagStore:
                     source_url,
                     json.dumps(tags, ensure_ascii=False),
                     uploaded_by,
+                    owner_tenant_id,
                     len(chunks),
                     digest,
                     now,
@@ -233,17 +241,31 @@ class RagStore:
                 return True
             return False
 
-    def list_documents(self) -> list[dict[str, Any]]:
+    def list_documents(self, tenant_id: str | None = None) -> list[dict[str, Any]]:
         with self._lock:
-            rows = self._conn.execute(
-                """
-                SELECT doc_id, title, source_type, source_url, crop_tags_json, uploaded_by, chunk_count, updated_at
-                FROM rag_documents
-                ORDER BY
-                    CASE source_type WHEN 'EXPERT_FORUM' THEN 0 WHEN 'UPLOADED_DOC' THEN 1 ELSE 2 END,
-                    updated_at DESC
-                """
-            ).fetchall()
+            if tenant_id is None:
+                rows = self._conn.execute(
+                    """
+                    SELECT doc_id, title, source_type, source_url, crop_tags_json, uploaded_by, owner_tenant_id, chunk_count, updated_at
+                    FROM rag_documents
+                    WHERE owner_tenant_id IS NULL
+                    ORDER BY
+                        CASE source_type WHEN 'EXPERT_FORUM' THEN 0 WHEN 'UPLOADED_DOC' THEN 1 ELSE 2 END,
+                        updated_at DESC
+                    """
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    """
+                    SELECT doc_id, title, source_type, source_url, crop_tags_json, uploaded_by, owner_tenant_id, chunk_count, updated_at
+                    FROM rag_documents
+                    WHERE owner_tenant_id IS NULL OR owner_tenant_id = ?
+                    ORDER BY
+                        CASE WHEN owner_tenant_id = ? THEN 0 WHEN source_type = 'EXPERT_FORUM' THEN 1 ELSE 2 END,
+                        updated_at DESC
+                    """,
+                    (tenant_id, tenant_id),
+                ).fetchall()
             return [
                 {
                     "doc_id": r["doc_id"],
@@ -252,6 +274,8 @@ class RagStore:
                     "source_url": r["source_url"],
                     "crop_tags": json.loads(r["crop_tags_json"] or "[]"),
                     "uploaded_by": r["uploaded_by"],
+                    "owner_tenant_id": r["owner_tenant_id"],
+                    "visibility": "private" if r["owner_tenant_id"] else "public",
                     "chunk_count": int(r["chunk_count"]),
                     "updated_at": float(r["updated_at"]),
                 }
@@ -263,7 +287,7 @@ class RagStore:
             rows = self._conn.execute(
                 """
                 SELECT c.chunk_id, c.doc_id, c.chunk_index, c.section, c.content, c.content_folded, c.embedding_json,
-                       d.title, d.source_type, d.source_url, d.crop_tags_json, d.uploaded_by
+                       d.title, d.source_type, d.source_url, d.crop_tags_json, d.uploaded_by, d.owner_tenant_id
                 FROM rag_chunks c
                 JOIN rag_documents d ON d.doc_id = c.doc_id
                 ORDER BY c.doc_id, c.chunk_index
@@ -283,32 +307,45 @@ class RagStore:
                     "source_url": r["source_url"],
                     "crop_tags": json.loads(r["crop_tags_json"] or "[]"),
                     "uploaded_by": r["uploaded_by"],
+                    "owner_tenant_id": r["owner_tenant_id"],
                 }
                 for r in rows
             ]
 
-    def search_fts(self, query_text: str, limit: int = 20) -> list[tuple[str, float]]:
-        """Run BM25 full-text search across accented and accent-folded columns."""
+    def search_fts(self, query_text: str, limit: int = 20, tenant_id: str | None = None) -> list[tuple[str, float]]:
+        """Run BM25 full-text search PRE-FILTERED by owner_tenant_id (NULL=public or exact tenant_id)."""
         tokens = meaningful_tokens(query_text)
         if not tokens:
             return []
-        # Safe FTS5 OR expression with quoted domain tokens
         fts_expr = " OR ".join(f'"{tok}"' for tok in tokens[:18])
         with self._lock:
             try:
-                rows = self._conn.execute(
-                    """
-                    SELECT chunk_id, bm25(rag_chunks_fts, 2.0, 1.5, 1.0, 1.2) AS rank_score
-                    FROM rag_chunks_fts
-                    WHERE rag_chunks_fts MATCH ?
-                    ORDER BY rank_score ASC
-                    LIMIT ?
-                    """,
-                    (fts_expr, limit),
-                ).fetchall()
+                if tenant_id is None:
+                    rows = self._conn.execute(
+                        """
+                        SELECT f.chunk_id, bm25(rag_chunks_fts, 2.0, 1.5, 1.0, 1.2) AS rank_score
+                        FROM rag_chunks_fts f
+                        JOIN rag_documents d ON d.doc_id = f.doc_id
+                        WHERE rag_chunks_fts MATCH ? AND d.owner_tenant_id IS NULL
+                        ORDER BY rank_score ASC
+                        LIMIT ?
+                        """,
+                        (fts_expr, limit),
+                    ).fetchall()
+                else:
+                    rows = self._conn.execute(
+                        """
+                        SELECT f.chunk_id, bm25(rag_chunks_fts, 2.0, 1.5, 1.0, 1.2) AS rank_score
+                        FROM rag_chunks_fts f
+                        JOIN rag_documents d ON d.doc_id = f.doc_id
+                        WHERE rag_chunks_fts MATCH ? AND (d.owner_tenant_id IS NULL OR d.owner_tenant_id = ?)
+                        ORDER BY rank_score ASC
+                        LIMIT ?
+                        """,
+                        (fts_expr, tenant_id, limit),
+                    ).fetchall()
             except sqlite3.OperationalError:
                 return []
-            # Lower BM25 value in SQLite FTS5 means stronger match; invert to positive score
             return [(r["chunk_id"], float(-r["rank_score"])) for r in rows]
 
     def save_history(

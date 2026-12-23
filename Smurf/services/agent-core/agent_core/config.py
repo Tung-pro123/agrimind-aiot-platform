@@ -172,8 +172,20 @@ class Settings:
                 temperature_decision=self.llm_temperature_decision,
                 temperature_narrative=self.llm_temperature_narrative,
             )
+        if self.llm_profile in ("disabled", "none", "off"):
+            return LLMProfileConfig(
+                profile="disabled",
+                base_url="http://127.0.0.1:1/disabled",
+                model="disabled",
+                api_key="",
+                max_dispatch_rounds=1,
+                use_native_tool_calling=False,
+                timeout_sec=1.0,
+                temperature_decision=0.0,
+                temperature_narrative=0.0,
+            )
         if self.llm_profile != "local":
-            raise ValueError(f"Unknown LLM_PROFILE={self.llm_profile!r} — expected 'local' or 'gemini'")
+            raise ValueError(f"Unknown LLM_PROFILE={self.llm_profile!r} — expected 'local', 'gemini', or 'disabled'")
         return LLMProfileConfig(
             profile="local",
             base_url=self.local_llm_base_url,
