@@ -1,0 +1,81 @@
+{
+  "passed": true,
+  "verifiedAt": "2026-12-23T15:23:02.037Z",
+  "model": "qwen2.5:7b (local Ollama via host.docker.internal:11434/v1)",
+  "unscopedLegacyAiContainersRunning": 0,
+  "timeoutBudgetsAligned": {
+    "browserFastSnapshotMs": 10000,
+    "nestFastOnlyMs": 6000,
+    "defaultCodeAgentCoreRagLlmSec": 55,
+    "defaultCodeNestAiAskRouteMs": 65000,
+    "defaultBrowserLlmExplainMs": 75000,
+    "ollamaOverrideAgentCoreRagLlmSec": 90,
+    "ollamaOverrideNestAiAskRouteMs": 105000,
+    "ollamaOverrideBrowserLlmExplainMs": 115000,
+    "proxyMinRecommendedMs": 125000,
+    "globalAppTimeoutsChanged": false,
+    "actualReturnedBudgetFromServer": {
+      "fast_nest_ms": 6000,
+      "fast_client_ms": 10000,
+      "agent_llm_ms": 90000,
+      "nest_route_ms": 105000,
+      "client_explain_ms": 115000,
+      "proxy_min_recommended_ms": 125000,
+      "max_llm_attempts": 1
+    }
+  },
+  "dashboardChromeE2E": {
+    "coldTurn": {
+      "correlationId": "ui-my0a3lgh-sclpm",
+      "stage1SnapshotMs": 164,
+      "stage1Mode": "fast_snapshot_direct_data",
+      "stage1SawCancelButton": true,
+      "stage2TotalBrowserMs": 63299,
+      "stage2Mode": "llm_generated_grounded",
+      "stage2LlmStatus": "ACTIVE",
+      "citationsCount": 3,
+      "answerLengthChars": 391,
+      "containsOwnSensorValue": true,
+      "zeroCrossTenantLeak": true
+    },
+    "warmTurn": {
+      "correlationId": "ui-my0a4yaz-wrlaq",
+      "stage1SnapshotMs": 253,
+      "stage1Mode": "fast_snapshot_direct_data",
+      "stage1SawCancelButton": true,
+      "stage2TotalBrowserMs": 39432,
+      "stage2Mode": "llm_generated_grounded",
+      "stage2LlmStatus": "ACTIVE",
+      "citationsCount": 3,
+      "answerLengthChars": 181,
+      "containsOwnSensorValue": true,
+      "zeroCrossTenantLeak": true
+    },
+    "cancelAndStaleGuard": {
+      "cancelledStage": "Đã hủy lượt hỏi AI",
+      "q2Mode": "fast_snapshot_direct_data",
+      "staleOverwriteBlocked": true
+    }
+  },
+  "concurrentAndMidFlightRevocation": {
+    "tenantACorrelationId": "conc-a-my0a5wlz",
+    "tenantBCorrelationId": "conc-b-my0a5wlz",
+    "tenantAHttpStatusAfterMidFlightRevoke": 403,
+    "tenantBHttpStatus": 201,
+    "tenantBMode": "llm_generated_grounded",
+    "tenantBTimingsMs": {
+      "nest_total_ms": 53908,
+      "nest_to_agent_ms": 53877,
+      "agent_total_ms": 53872,
+      "ollama_ms": 53765
+    },
+    "tenantBCitationsCount": 3,
+    "zeroCrossTenantLeak": true
+  },
+  "llmDisabledResilience": {
+    "ingestHttpStatus": 202,
+    "aiMode": "grounded_deterministic_llm_off",
+    "llmEnabled": false,
+    "latencyMs": 133
+  }
+}

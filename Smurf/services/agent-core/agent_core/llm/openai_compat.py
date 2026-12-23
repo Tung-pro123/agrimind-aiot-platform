@@ -16,9 +16,12 @@ instead of stalling for up to `timeout_sec` each time (which blocks
 """
 from __future__ import annotations
 
+import asyncio
 import logging
+import threading
 import time
 
+import httpx
 from openai import OpenAI
 
 from .circuit_breaker import CIRCUIT_OPEN, CircuitBreaker
@@ -47,6 +50,8 @@ class OpenAICompatClient:
     ) -> None:
         self.provider = provider
         self.model = model
+        self._base_url = base_url
+        self._api_key = api_key or "not-needed"
         self._timeout_sec = timeout_sec
         # LM Studio ignores the API key value but the SDK requires the field
         # to be non-empty (see services/agent-core/.env.example).
@@ -83,6 +88,7 @@ class OpenAICompatClient:
         schema_name: str,
         temperature: float = 0.1,
         timeout_sec: float | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> ChatCompletionResult:
         # M4.5: short-circuit before touching the network if the circuit is open
         if not self._circuit.before_call():
@@ -101,6 +107,68 @@ class OpenAICompatClient:
         started = time.monotonic()
         effective_timeout = timeout_sec if timeout_sec is not None else self._timeout_sec
         try:
+            if cancel_event is not None:
+                if cancel_event.is_set():
+                    return ChatCompletionResult(
+                        ok=False,
+                        content="",
+                        model=self.model,
+                        provider=self.provider,
+                        duration_ms=0,
+                        error_message="CLIENT_CANCELLED",
+                    )
+
+                async def _cancellable_post() -> dict:
+                    async with httpx.AsyncClient(timeout=effective_timeout) as aclient:
+                        post_task = asyncio.create_task(
+                            aclient.post(
+                                f"{self._base_url.rstrip('/')}/chat/completions",
+                                headers={
+                                    "Authorization": f"Bearer {self._api_key}",
+                                    "Content-Type": "application/json",
+                                },
+                                json={
+                                    "model": self.model,
+                                    "temperature": temperature,
+                                    "messages": [
+                                        {"role": "system", "content": system_prompt},
+                                        {"role": "user", "content": user_prompt},
+                                    ],
+                                    "response_format": {
+                                        "type": "json_schema",
+                                        "json_schema": {"name": schema_name, "schema": schema, "strict": True},
+                                    },
+                                },
+                            )
+                        )
+                        while not post_task.done():
+                            if cancel_event.is_set():
+                                post_task.cancel()
+                                try:
+                                    await post_task
+                                except BaseException:
+                                    pass
+                                raise asyncio.CancelledError("CLIENT_CANCELLED")
+                            await asyncio.sleep(0.08)
+                        resp = await post_task
+                        resp.raise_for_status()
+                        return resp.json()
+
+                data = asyncio.run(_cancellable_post())
+                self._circuit.record_success()
+                duration_ms = int((time.monotonic() - started) * 1000)
+                content = (((data.get("choices") or [{}])[0].get("message") or {}).get("content")) or ""
+                usage_d = data.get("usage") or {}
+                return ChatCompletionResult(
+                    ok=True,
+                    content=content,
+                    model=data.get("model") or self.model,
+                    provider=self.provider,
+                    duration_ms=duration_ms,
+                    prompt_tokens=int(usage_d.get("prompt_tokens") or 0),
+                    completion_tokens=int(usage_d.get("completion_tokens") or 0),
+                )
+
             client = self._client.with_options(timeout=effective_timeout)
             response = client.chat.completions.create(
                 model=self.model,
@@ -114,8 +182,23 @@ class OpenAICompatClient:
                     "json_schema": {"name": schema_name, "schema": schema, "strict": True},
                 },
             )
-        except Exception as exc:  # noqa: BLE001 — normalize every provider error at this one boundary
+        except BaseException as exc:  # noqa: BLE001 — normalize every provider error & cancellation at this boundary
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                raise
             duration_ms = int((time.monotonic() - started) * 1000)
+            if cancel_event is not None and cancel_event.is_set():
+                logger.info(
+                    "LLM chat cancelled by client (provider=%s model=%s after %dms)",
+                    self.provider, self.model, duration_ms,
+                )
+                return ChatCompletionResult(
+                    ok=False,
+                    content="",
+                    model=self.model,
+                    provider=self.provider,
+                    duration_ms=duration_ms,
+                    error_message="CLIENT_CANCELLED",
+                )
             logger.warning(
                 "LLM chat call failed (provider=%s model=%s schema=%s): %s",
                 self.provider, self.model, schema_name, exc,

@@ -1,16 +1,18 @@
-# PR25 Isolated Local Ollama Override for agrimind_v2_test
+# PR25 / PR30 Isolated Local Ollama Override for agrimind_v2_test
 # Usage:
 #   docker compose -p agrimind_v2_test -f docs/engineering/compose.v2-test.yaml -f docs/engineering/compose.v2-ollama.override.yaml up -d
 #
-# Keeps default compose.v2-test.yaml with LLM_PROFILE=disabled for deterministic offline CI,
-# while enabling local Ollama (qwen2.5:7b) + aligned per-route AI timeouts ONLY on /api/v2/ai/ask.
+# Monotonic AI timeout hierarchy (ONLY on /api/v2/ai/ask, never stretching ingest/CRUD routes):
+#   Stage 1 (fast snapshot): NestJS 6s < Frontend 10s
+#   Stage 2 (LLM explain):   Agent Core Ollama 90s (0 retries) < NestJS route 105s < Frontend 115s (< Proxy >=125s)
 # Unscoped fuzzy-agent and ai-agent remain strictly OFF.
 
 services:
   web-backend-v2:
     environment:
-      - AI_FAST_TIMEOUT_MS=8000
-      - AI_ASK_TIMEOUT_MS=95000
+      - AI_FAST_TIMEOUT_MS=6000
+      - AI_AGENT_LLM_TIMEOUT_SEC=90
+      - AI_ASK_TIMEOUT_MS=105000
 
   agent-core-v2:
     environment:
