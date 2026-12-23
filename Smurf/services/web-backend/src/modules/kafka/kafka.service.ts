@@ -2,6 +2,7 @@ import { Injectable, OnModuleInit, OnModuleDestroy, Logger, ServiceUnavailableEx
 import { randomUUID } from 'node:crypto';
 import { Kafka, Consumer, Producer, EachMessagePayload, Partitioners } from 'kafkajs';
 import { EventsGateway } from '../websocket/events.gateway';
+import { isMultiTenantEnabled } from '../pg/pg.service';
 
 @Injectable()
 export class KafkaService implements OnModuleInit, OnModuleDestroy {
@@ -42,6 +43,12 @@ export class KafkaService implements OnModuleInit, OnModuleDestroy {
   private topicAgentTasks: string;
   private topicNotifications: string;
   private topicVerifications: string;
+  // Multi-tenant v2 topics
+  private topicRawV2: string;
+  private topicZoneV2: string;
+  private topicWindowsV2: string;
+  private topicAlertsV2: string;
+  private topicAiResultsV2: string;
 
   constructor(private readonly eventsGateway: EventsGateway) {
     const brokers = (process.env.KAFKA_BOOTSTRAP_SERVERS || 'localhost:9092').split(',')
@@ -77,6 +84,11 @@ export class KafkaService implements OnModuleInit, OnModuleDestroy {
     this.topicAgentTasks = process.env.TOPIC_AGENT_TASKS || 'topic_tasks';
     this.topicNotifications = process.env.TOPIC_NOTIFICATIONS || 'topic_notifications';
     this.topicVerifications = process.env.TOPIC_VERIFICATIONS || 'topic_verifications';
+    this.topicRawV2 = process.env.TOPIC_RAW_V2 || 'telemetry.raw.v2';
+    this.topicZoneV2 = process.env.TOPIC_ZONE_V2 || 'telemetry.zone.v2';
+    this.topicWindowsV2 = process.env.TOPIC_WINDOWS_V2 || 'telemetry.windows.v2';
+    this.topicAlertsV2 = process.env.TOPIC_ALERTS_V2 || 'alerts.v2';
+    this.topicAiResultsV2 = process.env.TOPIC_AI_RESULTS_V2 || 'ai.results.v2';
   }
 
   onModuleInit() {
@@ -110,22 +122,30 @@ export class KafkaService implements OnModuleInit, OnModuleDestroy {
       await this.consumer.connect();
       this.logger.log('✓ Kafka Consumer connected to Redpanda Kafka');
 
-      const topics = [
-        this.topicRaw,
-        this.topicP,
-        this.topicH,
-        this.topicAlerts,
-        this.topicForecasts,
-        this.topicPlans,
-        this.topicTasks,
-        this.topicAgentLogs,
-        // agent-core Multi-Agent topics
-        this.topicAgentEvents,
-        this.topicAgentPlans,
-        this.topicAgentTasks,
-        this.topicNotifications,
-        this.topicVerifications,
-      ];
+      const topics = isMultiTenantEnabled()
+        ? [
+            this.topicRawV2,
+            this.topicZoneV2,
+            this.topicWindowsV2,
+            this.topicAlertsV2,
+            this.topicAiResultsV2,
+          ]
+        : [
+            this.topicRaw,
+            this.topicP,
+            this.topicH,
+            this.topicAlerts,
+            this.topicForecasts,
+            this.topicPlans,
+            this.topicTasks,
+            this.topicAgentLogs,
+            // agent-core Multi-Agent topics
+            this.topicAgentEvents,
+            this.topicAgentPlans,
+            this.topicAgentTasks,
+            this.topicNotifications,
+            this.topicVerifications,
+          ];
 
       await this.consumer.subscribe({
         topics: [...new Set(topics)],
@@ -140,6 +160,33 @@ export class KafkaService implements OnModuleInit, OnModuleDestroy {
           try {
             const payload = JSON.parse(message.value.toString());
             if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return;
+
+            // Multi-tenant v2 strict tenant routing (drops any event missing tenant_id)
+            if (isMultiTenantEnabled()) {
+              const tenantId = typeof payload.tenant_id === 'string' ? payload.tenant_id.trim() : '';
+              if (!tenantId) {
+                this.logger.warn(`Dropping unscoped v2 event on topic ${topic}`);
+                return;
+              }
+              const scope = {
+                zoneId: typeof payload.zone_id === 'string' ? payload.zone_id : null,
+                deviceId: typeof payload.device_id === 'string' ? payload.device_id : null,
+                source: typeof payload.source === 'string' ? payload.source : 'live',
+              };
+              if (topic === this.topicRawV2) {
+                this.eventsGateway.emitToTenant(tenantId, 'TELEMETRY_V2', payload, scope);
+              } else if (topic === this.topicZoneV2) {
+                this.eventsGateway.emitToTenant(tenantId, 'ZONE_TELEMETRY_V2', payload, scope);
+              } else if (topic === this.topicWindowsV2) {
+                this.eventsGateway.emitToTenant(tenantId, 'WINDOW_V2', payload, scope);
+              } else if (topic === this.topicAlertsV2) {
+                this.eventsGateway.emitToTenant(tenantId, 'ALERT_V2', payload, scope);
+              } else if (topic === this.topicAiResultsV2) {
+                this.eventsGateway.emitToTenant(tenantId, 'AI_RESULT_V2', payload, scope);
+              }
+              return;
+            }
+
             const devId = payload.device_id || payload.device_code || payload.station_id || 'UNKNOWN';
 
             if (topic === this.topicRaw) {
@@ -479,6 +526,20 @@ export class KafkaService implements OnModuleInit, OnModuleDestroy {
 
     this.logger.log(`Operator request ${requestId} published`);
     return payload;
+  }
+
+  public async publishBatch(topic: string, messages: { key: string; value: string }[]): Promise<boolean> {
+    if (!this.producerReady || !messages.length) return false;
+    try {
+      await this.producer.send({
+        topic,
+        messages,
+      });
+      return true;
+    } catch (err: any) {
+      this.logger.warn(`Could not publish batch (${messages.length}) to ${topic}: ${err?.message}`);
+      return false;
+    }
   }
 
   public async publishAction(topic: string, param1: any, param2?: any): Promise<boolean> {
