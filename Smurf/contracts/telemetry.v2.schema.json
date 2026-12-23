@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agrimind.local/schemas/telemetry.v2.schema.json",
+  "title": "AgriMind Telemetry Event v2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "event_id",
+    "tenant_id",
+    "farm_id",
+    "zone_id",
+    "device_id",
+    "binding_version",
+    "mapping_version",
+    "source",
+    "transport",
+    "boot_id",
+    "seq",
+    "event_time",
+    "received_at",
+    "metrics",
+    "quality"
+  ],
+  "properties": {
+    "schema_version": { "const": 2 },
+    "event_id": { "type": "string", "minLength": 4, "maxLength": 128 },
+    "tenant_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "farm_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "zone_id": { "type": ["string", "null"], "minLength": 1, "maxLength": 64 },
+    "device_id": { "type": "string", "minLength": 4, "maxLength": 64 },
+    "display_code": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "device_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+    "device_type": {
+      "type": "string",
+      "enum": ["SOIL", "WEATHER", "PUMP", "PH", "TANK", "SUN", "CUSTOM"]
+    },
+    "binding_version": { "type": "integer", "minimum": 1 },
+    "mapping_version": { "type": "integer", "minimum": 1 },
+    "source": { "type": "string", "enum": ["live", "test", "sim"] },
+    "transport": { "type": "string", "enum": ["https", "mqtt", "web_tester", "simulator"] },
+    "boot_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "seq": { "type": "integer", "minimum": 0 },
+    "event_time": { "type": "string", "format": "date-time" },
+    "received_at": { "type": "string", "format": "date-time" },
+    "metrics": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": false,
+      "properties": {
+        "soil_moisture_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+        "soil_temperature_c": { "type": "number", "minimum": -40, "maximum": 85 },
+        "air_temperature_c": { "type": "number", "minimum": -50, "maximum": 80 },
+        "air_humidity_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+        "rainfall_mm_h": { "type": "number", "minimum": 0, "maximum": 500 },
+        "wind_speed_m_s": { "type": "number", "minimum": 0, "maximum": 120 },
+        "flow_rate_l_m": { "type": "number", "minimum": 0, "maximum": 5000 },
+        "power_w": { "type": "number", "minimum": 0, "maximum": 100000 },
+        "ph": { "type": "number", "minimum": 0, "maximum": 14 },
+        "tank_level_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+        "lux": { "type": "number", "minimum": 0, "maximum": 200000 },
+        "pump_on": { "type": "number", "enum": [0, 1] }
+      }
+    },
+    "quality": { "type": "string", "enum": ["valid", "suspect", "conflict"] },
+    "simulation_id": { "type": ["string", "null"], "maxLength": 64 }
+  }
+}
