@@ -1,0 +1,537 @@
+{
+  "status": "COMPLETED",
+  "resumedFromCheckpoint": false,
+  "seqWindowExecuted": [
+    0,
+    120
+  ],
+  "seed": 20261223,
+  "bootId": "load-20261223-my09g4mu",
+  "orderMode": "a_first",
+  "transportMode": "http_ws_loopback_NOT_TLS",
+  "reconcilerMode": "paginated_keyset_chunked_constant_ram_pr29_exact_dom",
+  "chunkSeqSize": 60,
+  "reconcilePageSize": 5000,
+  "devicesTotal": 100,
+  "devicesA": 80,
+  "devicesB": 20,
+  "durationSec": 120,
+  "totalWallMs": 119135,
+  "sessionsObserved": {
+    "concurrentWsSubscribers": 50,
+    "primaryWsClosedEarly": {
+      "tenantA": false,
+      "tenantB": false
+    },
+    "extraWsHealth": {
+      "total": 48,
+      "stillOpenAtEnd": 48,
+      "disconnectedCount": 0,
+      "zeroFrameClients": 0,
+      "totalFrames": 288024,
+      "minFrames": 2401,
+      "medianFrames": 9600,
+      "maxFrames": 9600,
+      "totalLeaks": 0
+    },
+    "realChromeBrowserPages": 1,
+    "domSecretLeakDetected": false
+  },
+  "monotonicScheduler": {
+    "nominalPacketsPerSec": 100,
+    "actualPacketsPerSec": 100.73,
+    "missedScheduledPackets": 0,
+    "scheduleLagMs": {
+      "count": 120,
+      "min": 0,
+      "p50": 8,
+      "p95": 15,
+      "p99": 15,
+      "max": 16,
+      "mean": 7.88
+    }
+  },
+  "lateEventAccounting": {
+    "lateHttpSettledOver5s": 0,
+    "lateHttpAfterChunkClose": 0,
+    "lateWsAfterTakeChunk": {
+      "tenantA": {
+        "lateAfterTakeChunkCount": 0,
+        "lateAfterTakeChunkSamples": [],
+        "activeChunkMapSize": 0
+      },
+      "tenantB": {
+        "lateAfterTakeChunkCount": 0,
+        "lateAfterTakeChunkSamples": [],
+        "activeChunkMapSize": 0
+      }
+    }
+  },
+  "serverEventIdCollisions": 0,
+  "reconciliation": {
+    "tenantA": {
+      "nominal": 9600,
+      "accepted": 9600,
+      "unacceptedNominalCount": 0,
+      "serverEventIdCollisions": 0,
+      "receiptsInPg": 9600,
+      "persistedInPg": 9600,
+      "outboxInPg": 9600,
+      "wsDeliveredUnique": 9600,
+      "wsDuplicateFrames": 0,
+      "missingInReceiptsCount": 0,
+      "extraInReceiptsCount": 0,
+      "dupInReceiptsCount": 0,
+      "missingInPgCount": 0,
+      "extraInPgCount": 0,
+      "dupInPgCount": 0,
+      "missingInOutboxCount": 0,
+      "extraInOutboxCount": 0,
+      "dupInOutboxCount": 0,
+      "missingInWsCount": 0,
+      "extraInWsCount": 0,
+      "pagesScanned": 6,
+      "chunksReconciled": 2,
+      "rateLimited": 0,
+      "failed": 0
+    },
+    "tenantB": {
+      "nominal": 2400,
+      "accepted": 2400,
+      "unacceptedNominalCount": 0,
+      "serverEventIdCollisions": 0,
+      "receiptsInPg": 2400,
+      "persistedInPg": 2400,
+      "outboxInPg": 2400,
+      "wsDeliveredUnique": 2400,
+      "wsDuplicateFrames": 0,
+      "missingInReceiptsCount": 0,
+      "extraInReceiptsCount": 0,
+      "dupInReceiptsCount": 0,
+      "missingInPgCount": 0,
+      "extraInPgCount": 0,
+      "dupInPgCount": 0,
+      "missingInOutboxCount": 0,
+      "extraInOutboxCount": 0,
+      "dupInOutboxCount": 0,
+      "missingInWsCount": 0,
+      "extraInWsCount": 0,
+      "pagesScanned": 6,
+      "chunksReconciled": 2,
+      "rateLimited": 0,
+      "failed": 0
+    }
+  },
+  "mismatchLog": {
+    "totalRecorded": 0,
+    "sampleCap": 50,
+    "truncated": false,
+    "samples": []
+  },
+  "httpDuplicateResponses": 0,
+  "completenessPgPct": 100,
+  "completenessWsPct": 100,
+  "crossTenantLeaks": 0,
+  "clientHttpRttMs": {
+    "tenantA": {
+      "count": 9600,
+      "min": 33,
+      "p50": 105,
+      "p95": 185,
+      "p99": 235,
+      "max": 464,
+      "mean": 107.14
+    },
+    "tenantB": {
+      "count": 2400,
+      "min": 62,
+      "p50": 125,
+      "p95": 215,
+      "p99": 290,
+      "max": 326,
+      "mean": 137.72
+    }
+  },
+  "serverPersistMs": {
+    "tenantA": {
+      "count": 9600,
+      "min": 16,
+      "p50": 66,
+      "p95": 115,
+      "p99": 155,
+      "max": 221,
+      "mean": 70.26
+    },
+    "tenantB": {
+      "count": 2400,
+      "min": 45,
+      "p50": 86,
+      "p95": 145,
+      "p99": 190,
+      "max": 222,
+      "mean": 91.45
+    }
+  },
+  "wsEndToEndLatencyMs": {
+    "tenantA": {
+      "count": 9600,
+      "min": 50,
+      "p50": 110,
+      "p95": 210,
+      "p99": 350,
+      "max": 562,
+      "mean": 123.06
+    },
+    "tenantB": {
+      "count": 2400,
+      "min": 57,
+      "p50": 105,
+      "p95": 250,
+      "p99": 420,
+      "max": 555,
+      "mean": 119.7
+    }
+  },
+  "browserDomExactAccounting": {
+    "deviceId": "90b69760-272b-4fe1-a963-5095b458a87e",
+    "bootId": "load-20261223-my09g4mu",
+    "domDeadlineMs": 5000,
+    "counts": {
+      "sent": 120,
+      "accepted": 120,
+      "persisted": 120,
+      "wsArrived": 120,
+      "domObserved": 118,
+      "provenCoalesced": 2,
+      "timedOut": 0,
+      "unexplainedMissing": 0
+    },
+    "accountingInvariantHolds": true,
+    "directDomObservedPct": 98.33,
+    "accountedCoveragePct": 100,
+    "serverReceivedToDomMs": {
+      "count": 118,
+      "min": 198,
+      "p50": 315,
+      "p95": 340,
+      "p99": 355,
+      "max": 1147,
+      "mean": 314.67
+    },
+    "clientSentToDomMs": {
+      "count": 118,
+      "min": 374,
+      "p50": 410,
+      "p95": 425,
+      "p99": 430,
+      "max": 1398,
+      "mean": 415.35
+    },
+    "wsToDomMs": {
+      "count": 118,
+      "min": 36,
+      "p50": 210,
+      "p95": 260,
+      "p99": 270,
+      "max": 976,
+      "mean": 200.47
+    },
+    "newestValueAgePerSecMs": {
+      "count": 118,
+      "min": 999,
+      "p50": 1025,
+      "p95": 1075,
+      "p99": 2075,
+      "max": 2132,
+      "mean": 1043.84
+    },
+    "newestValueAgeSampleCount": 120,
+    "clockSkewMs": {
+      "samples": 500,
+      "min": -26,
+      "median": 0,
+      "max": 17
+    },
+    "provenCoalescedSamples": [
+      {
+        "supersededEventId": "evt-27dd0a97-2157-42e8-97be-c7cf63944ba3",
+        "supersededSeq": 1,
+        "byEventId": "evt-aabe7ce1-fb3d-4f7b-bffe-9a205a2c8044",
+        "bySeq": 2,
+        "hops": 1
+      },
+      {
+        "supersededEventId": "evt-009677a6-0e46-496d-b960-7d569138c85a",
+        "supersededSeq": 9,
+        "byEventId": "evt-f49cf39a-ed11-4ae9-8929-7dbcbbec4c31",
+        "bySeq": 10,
+        "hops": 1
+      }
+    ],
+    "timedOutSamples": [],
+    "unexplainedMissingSamples": []
+  },
+  "alertConfirmToWsMs": 325,
+  "storageAndBacklog": {
+    "dbDeltaBytes": 91299840,
+    "dbGrowthMbPerMin": 43.851,
+    "projectedDbGrowthMbPerHour": 2631.06,
+    "start": {
+      "dbBytes": 120732695,
+      "rawBytes": 24469504,
+      "receiptsBytes": 18284544,
+      "outboxBytes": 43081728,
+      "windowsBytes": 4497408,
+      "outboxPending": 0,
+      "streamCheckpoints": [
+        {
+          "partition": 0,
+          "lastOffset": 36817,
+          "ageSec": 14.33
+        }
+      ]
+    },
+    "end": {
+      "dbBytes": 212032535,
+      "rawBytes": 32268288,
+      "receiptsBytes": 24363008,
+      "outboxBytes": 58925056,
+      "windowsBytes": 4956160,
+      "outboxPending": 0,
+      "streamCheckpoints": [
+        {
+          "partition": 0,
+          "lastOffset": 48817,
+          "ageSec": 2.22
+        }
+      ]
+    }
+  },
+  "intervalStats": [
+    {
+      "chunkIdx": 0,
+      "seqRange": [
+        0,
+        60
+      ],
+      "elapsedSec": 66.7,
+      "acceptedInChunk": 6000,
+      "heapUsedMb": 38.1,
+      "outboxPending": 0,
+      "dbBytes": 173628439,
+      "streamCheckpoints": [
+        {
+          "partition": 0,
+          "lastOffset": 43517,
+          "ageSec": 0.39
+        }
+      ],
+      "chunkMismatches": 0
+    },
+    {
+      "chunkIdx": 1,
+      "seqRange": [
+        60,
+        120
+      ],
+      "elapsedSec": 122,
+      "acceptedInChunk": 6000,
+      "heapUsedMb": 45.07,
+      "outboxPending": 0,
+      "dbBytes": 211966999,
+      "streamCheckpoints": [
+        {
+          "partition": 0,
+          "lastOffset": 48817,
+          "ageSec": 2.4
+        }
+      ],
+      "chunkMismatches": 0
+    }
+  ],
+  "sloChecks": {
+    "completeness": {
+      "passed": true
+    },
+    "extraWsLiveness": {
+      "passed": true,
+      "total": 48,
+      "stillOpenAtEnd": 48,
+      "disconnectedCount": 0,
+      "zeroFrameClients": 0,
+      "totalFrames": 288024,
+      "minFrames": 2401,
+      "medianFrames": 9600,
+      "maxFrames": 9600,
+      "totalLeaks": 0
+    },
+    "scheduleLag": {
+      "passed": true,
+      "targetP95Ms": 250,
+      "actualP95Ms": 15
+    },
+    "serverPersistLatency": {
+      "passed": true,
+      "targetP95Ms": 500,
+      "actualA": 115,
+      "actualB": 145
+    },
+    "wsDeliveryLatency": {
+      "passed": true,
+      "targetP95Ms": 2000,
+      "targetP99Ms": 5000,
+      "actualP95A": 210,
+      "actualP95B": 250,
+      "actualP99A": 350,
+      "actualP99B": 420
+    },
+    "browserDom": {
+      "status": "PASS",
+      "measured": true,
+      "passed": true,
+      "failures": [],
+      "targetP95Ms": 2000,
+      "targetP99Ms": 5000,
+      "actual": {
+        "deviceId": "90b69760-272b-4fe1-a963-5095b458a87e",
+        "bootId": "load-20261223-my09g4mu",
+        "domDeadlineMs": 5000,
+        "counts": {
+          "sent": 120,
+          "accepted": 120,
+          "persisted": 120,
+          "wsArrived": 120,
+          "domObserved": 118,
+          "provenCoalesced": 2,
+          "timedOut": 0,
+          "unexplainedMissing": 0
+        },
+        "accountingInvariantHolds": true,
+        "directDomObservedPct": 98.33,
+        "accountedCoveragePct": 100,
+        "serverReceivedToDomMs": {
+          "count": 118,
+          "min": 198,
+          "p50": 315,
+          "p95": 340,
+          "p99": 355,
+          "max": 1147,
+          "mean": 314.67
+        },
+        "clientSentToDomMs": {
+          "count": 118,
+          "min": 374,
+          "p50": 410,
+          "p95": 425,
+          "p99": 430,
+          "max": 1398,
+          "mean": 415.35
+        },
+        "wsToDomMs": {
+          "count": 118,
+          "min": 36,
+          "p50": 210,
+          "p95": 260,
+          "p99": 270,
+          "max": 976,
+          "mean": 200.47
+        },
+        "newestValueAgePerSecMs": {
+          "count": 118,
+          "min": 999,
+          "p50": 1025,
+          "p95": 1075,
+          "p99": 2075,
+          "max": 2132,
+          "mean": 1043.84
+        },
+        "newestValueAgeSampleCount": 120,
+        "clockSkewMs": {
+          "samples": 500,
+          "min": -26,
+          "median": 0,
+          "max": 17
+        },
+        "provenCoalescedSamples": [
+          {
+            "supersededEventId": "evt-27dd0a97-2157-42e8-97be-c7cf63944ba3",
+            "supersededSeq": 1,
+            "byEventId": "evt-aabe7ce1-fb3d-4f7b-bffe-9a205a2c8044",
+            "bySeq": 2,
+            "hops": 1
+          },
+          {
+            "supersededEventId": "evt-009677a6-0e46-496d-b960-7d569138c85a",
+            "supersededSeq": 9,
+            "byEventId": "evt-f49cf39a-ed11-4ae9-8929-7dbcbbec4c31",
+            "bySeq": 10,
+            "hops": 1
+          }
+        ],
+        "timedOutSamples": [],
+        "unexplainedMissingSamples": []
+      }
+    },
+    "alertLatency": {
+      "passed": true,
+      "targetMs": 2000,
+      "actualMs": 325
+    }
+  },
+  "serverMetricsSnapshot": {
+    "ingest": {
+      "accepted": 39870,
+      "duplicates": 2,
+      "conflicts": 1,
+      "rejected": 0,
+      "rateLimited": 0,
+      "outboxIntegrityErrors": 0,
+      "latencyMs": {
+        "p50": 69,
+        "p95": 116,
+        "p99": 121,
+        "samples": 500
+      },
+      "txLatencyMs": {
+        "p50": 69,
+        "p95": 116,
+        "p99": 121,
+        "samples": 500
+      }
+    },
+    "pgPool": {
+      "workerPool": {
+        "total": 48,
+        "idle": 48,
+        "waiting": 0,
+        "waitMsP50": 1,
+        "waitMsP95": 76,
+        "waitMsP99": 96
+      },
+      "appPool": {
+        "total": 0,
+        "idle": 0,
+        "waiting": 0
+      }
+    },
+    "outbox": {
+      "pending": 0,
+      "published": 48818,
+      "dead_letter": 0,
+      "oldest_pending_sec": 0,
+      "relay": {
+        "publishedTotal": 39870,
+        "failedBatches": 0,
+        "lastBatchSize": 4,
+        "lastRunAt": 1798038205052
+      }
+    },
+    "wsClients": 52,
+    "kafka": {
+      "consumer": true,
+      "producer": true
+    },
+    "timestamp": "2026-12-23T15:03:30.153Z"
+  },
+  "recordedAt": "2026-12-23T15:03:30.687Z"
+}

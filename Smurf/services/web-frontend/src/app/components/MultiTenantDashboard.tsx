@@ -34,8 +34,12 @@ interface LatestDeviceV2 {
   staleThresholdSec?: number;
   isStale?: boolean;
   connectivity: "WAITING_FIRST_SAMPLE" | "ONLINE" | "LAGGING" | "OFFLINE" | "PAUSED";
+  eventId?: string | null;
+  bootId?: string | null;
   eventTime: string | null;
   receivedAt?: string | null;
+  renderedAtMs?: number | null;
+  recentCoalesced?: string;
   ageSec: number | null;
   seq: number | null;
   metrics: Record<string, number>;
@@ -52,6 +56,8 @@ interface LatestDeviceV2 {
 interface AlertV2 {
   alert_id: string;
   dedup_key?: string;
+  device_id?: string | null;
+  zone_id?: string | null;
   signal_type: string;
   severity: string;
   status: string;
@@ -130,13 +136,15 @@ export default function MultiTenantDashboard({
     };
   }, []);
 
-  // 1-second batch buffer for WebSocket TELEMETRY_V2 (PR15: strictly bound to deviceId + selectionToken!)
+  // 1-second batch buffer for WebSocket TELEMETRY_V2 (PR15/PR29: strictly bound to deviceId + selectionToken,
+  // with exact coalescing provenance so DOM observers distinguish proven coalesced frames from missing samples)
   const selectedIdRef = useRef<string>("");
   const selectionTokenRef = useRef<number>(0);
   const pendingUpdatesRef = useRef<Map<string, any>>(new Map());
+  const pendingCoalescedRef = useRef<Map<string, string[]>>(new Map());
   const pendingHistoryRef = useRef<{ deviceId: string; selectionToken: number; point: any }[]>([]);
   const prevConnectedRef = useRef<boolean>(false);
-  const alertRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const alertRefreshTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
   const [ackingId, setAckingId] = useState<string | null>(null);
 
   const refreshAlerts = useCallback(() => {
@@ -147,7 +155,8 @@ export default function MultiTenantDashboard({
 
   useEffect(() => {
     return () => {
-      if (alertRefreshTimerRef.current) clearTimeout(alertRefreshTimerRef.current);
+      for (const t of alertRefreshTimersRef.current) clearTimeout(t);
+      alertRefreshTimersRef.current = [];
     };
   }, []);
 
@@ -187,9 +196,50 @@ export default function MultiTenantDashboard({
     try {
       const [latestResp, alertResp] = await Promise.all([
         readApiV2<{ data: LatestDeviceV2[] }>("/telemetry/latest?source=live"),
-        readApiV2<{ data: AlertV2[] }>("/alerts?source=live&limit=20"),
+        readApiV2<{ data: AlertV2[] }>("/alerts?source=live&limit=30"),
       ]);
-      setDevices(latestResp.data || []);
+      const nowMs = Date.now();
+      setDevices(prev => {
+        const prevById = new Map(prev.map(d => [d.deviceId, d]));
+        return (latestResp.data || []).map(item => {
+          const old = prevById.get(item.deviceId);
+          if (old && old.eventTime && item.eventTime) {
+            const oldEvMs = Date.parse(old.eventTime);
+            const newEvMs = Date.parse(item.eventTime);
+            const oldStrictlyNewer =
+              oldEvMs > newEvMs ||
+              (oldEvMs === newEvMs &&
+                old.bootId &&
+                item.bootId &&
+                old.bootId === item.bootId &&
+                old.seq != null &&
+                item.seq != null &&
+                old.seq > item.seq);
+            if (oldStrictlyNewer && old.eventId !== item.eventId) {
+              return {
+                ...item,
+                eventId: old.eventId,
+                bootId: old.bootId,
+                seq: old.seq,
+                eventTime: old.eventTime,
+                receivedAt: old.receivedAt,
+                metrics: old.metrics,
+                connectivity: old.connectivity,
+                ageSec: old.ageSec,
+                isStale: old.isStale,
+                renderedAtMs: old.renderedAtMs ?? nowMs,
+                recentCoalesced: old.recentCoalesced || "",
+              };
+            }
+          }
+          const sameEvent = Boolean(old && old.eventId && item.eventId && old.eventId === item.eventId);
+          return {
+            ...item,
+            renderedAtMs: sameEvent ? (old?.renderedAtMs ?? nowMs) : item.eventId ? nowMs : null,
+            recentCoalesced: old?.recentCoalesced || "",
+          };
+        });
+      });
       setAlerts(alertResp.data || []);
       setError(null);
       if (latestResp.data.length) {
@@ -235,16 +285,44 @@ export default function MultiTenantDashboard({
       }
       if (ev.type === "ALERT_V2") {
         refreshAlerts();
-        if (alertRefreshTimerRef.current) clearTimeout(alertRefreshTimerRef.current);
-        // Follow-up sync after saver_v2 finishes PG transaction (prevents WS-ahead-of-PG race)
-        alertRefreshTimerRef.current = setTimeout(() => {
-          refreshAlerts();
-        }, 350);
+        for (const t of alertRefreshTimersRef.current) clearTimeout(t);
+        // Follow-up syncs after saver_v2 finishes PG transaction (prevents WS-ahead-of-PG race while keeping DOM crisp)
+        alertRefreshTimersRef.current = [
+          setTimeout(() => refreshAlerts(), 120),
+          setTimeout(() => refreshAlerts(), 450),
+        ];
         return;
       }
       if (ev.type === "TELEMETRY_V2" && ev.data?.device_id) {
         const devId = String(ev.data.device_id);
-        pendingUpdatesRef.current.set(devId, ev.data);
+        const prevPending = pendingUpdatesRef.current.get(devId);
+        const incomingMs = ev.data.event_time ? Date.parse(ev.data.event_time) : NaN;
+        const prevMs = prevPending?.event_time ? Date.parse(prevPending.event_time) : NaN;
+        const shouldReplacePending =
+          !prevPending ||
+          !Number.isFinite(prevMs) ||
+          !Number.isFinite(incomingMs) ||
+          incomingMs > prevMs ||
+          (incomingMs === prevMs &&
+            (ev.data.boot_id !== prevPending.boot_id ||
+              prevPending.seq == null ||
+              ev.data.seq == null ||
+              Number(ev.data.seq) >= Number(prevPending.seq)));
+
+        if (shouldReplacePending) {
+          if (
+            prevPending &&
+            prevPending.event_id &&
+            ev.data.event_id &&
+            prevPending.event_id !== ev.data.event_id
+          ) {
+            const arr = pendingCoalescedRef.current.get(devId) || [];
+            arr.push(`${prevPending.event_id}->${ev.data.event_id}`);
+            if (arr.length > 20) arr.shift();
+            pendingCoalescedRef.current.set(devId, arr);
+          }
+          pendingUpdatesRef.current.set(devId, ev.data);
+        }
         if (devId === selectedIdRef.current) {
           pendingHistoryRef.current.push({
             deviceId: devId,
@@ -280,25 +358,50 @@ export default function MultiTenantDashboard({
       const nowMs = Date.now();
       const batch = pendingUpdatesRef.current.size > 0 ? new Map(pendingUpdatesRef.current) : null;
       if (batch) pendingUpdatesRef.current.clear();
+      const coalescedBatch =
+        pendingCoalescedRef.current.size > 0 ? new Map(pendingCoalescedRef.current) : null;
+      if (coalescedBatch) pendingCoalescedRef.current.clear();
 
       setDevices(prev =>
         prev.map(dev => {
           const incoming = batch?.get(dev.deviceId);
+          const newlyCoalesced = coalescedBatch?.get(dev.deviceId) || [];
           if (incoming) {
-            if (!dev.eventTime || Date.parse(incoming.event_time) >= Date.parse(dev.eventTime)) {
-              const evMs = Date.parse(incoming.event_time);
-              const ageSec = Number.isFinite(evMs) ? Math.max(0, Math.floor((nowMs - evMs) / 1000)) : 0;
+            const incMs = incoming.event_time ? Date.parse(incoming.event_time) : NaN;
+            const curMs = dev.eventTime ? Date.parse(dev.eventTime) : NaN;
+            const acceptIncoming =
+              !dev.eventTime ||
+              !Number.isFinite(curMs) ||
+              !Number.isFinite(incMs) ||
+              incMs > curMs ||
+              (incMs === curMs &&
+                (incoming.boot_id !== dev.bootId ||
+                  dev.seq == null ||
+                  incoming.seq == null ||
+                  Number(incoming.seq) >= Number(dev.seq)));
+            if (acceptIncoming) {
+              const evMs = Number.isFinite(incMs) ? incMs : nowMs;
+              const ageSec = Math.max(0, Math.floor((nowMs - evMs) / 1000));
               const intervalSec = Math.max(1, Number(dev.sampleIntervalSec || 1));
               const staleThreshold = Math.max(300, intervalSec * 10);
+              const existingPairs = dev.recentCoalesced ? dev.recentCoalesced.split(",").filter(Boolean) : [];
+              const mergedPairs = newlyCoalesced.length
+                ? [...existingPairs, ...newlyCoalesced].slice(-12)
+                : existingPairs;
+              const sameEvt = Boolean(dev.eventId && incoming.event_id && dev.eventId === incoming.event_id);
               return {
                 ...dev,
                 connectivity: ageSec <= Math.max(5, intervalSec * 3) ? "ONLINE" : ageSec <= Math.max(15, intervalSec * 10) ? "LAGGING" : "OFFLINE",
+                eventId: incoming.event_id || dev.eventId || null,
+                bootId: incoming.boot_id || dev.bootId || null,
                 eventTime: incoming.event_time,
                 receivedAt: incoming.received_at || dev.receivedAt || null,
+                renderedAtMs: sameEvt ? (dev.renderedAtMs ?? nowMs) : nowMs,
+                recentCoalesced: mergedPairs.join(","),
                 ageSec,
                 staleThresholdSec: staleThreshold,
                 isStale: ageSec > staleThreshold,
-                seq: incoming.seq,
+                seq: incoming.seq ?? dev.seq,
                 metrics: incoming.metrics || dev.metrics,
               };
             }
@@ -563,6 +666,13 @@ export default function MultiTenantDashboard({
                       key={dev.deviceId}
                       data-testid={`device-card-${dev.deviceId}`}
                       data-connectivity={dev.connectivity}
+                      data-event-id={dev.eventId || ""}
+                      data-boot-id={dev.bootId || ""}
+                      data-seq={dev.seq != null ? String(dev.seq) : ""}
+                      data-received-at={dev.receivedAt || ""}
+                      data-event-time={dev.eventTime || ""}
+                      data-rendered-at-ms={dev.renderedAtMs != null ? String(dev.renderedAtMs) : ""}
+                      data-coalesced-ids={dev.recentCoalesced || ""}
                       onClick={() => selectDevice(dev.deviceId)}
                       className={`clean-card p-4 cursor-pointer space-y-2.5 ${
                         selected ? "border-emerald-600 ring-2 ring-emerald-500/20 bg-emerald-50/20" : "hover:border-emerald-300"
@@ -692,6 +802,14 @@ export default function MultiTenantDashboard({
                         <div
                           key={a.alert_id}
                           data-testid={`alert-open-${a.signal_type}`}
+                          data-alert-id={a.alert_id}
+                          data-alert-signal={a.signal_type}
+                          data-alert-status={a.status}
+                          data-alert-device={a.device_id || ""}
+                          data-alert-ack-at={a.ack_at || ""}
+                          data-alert-close-reason={String(a.evidence_json?.close_reason || "")}
+                          data-alert-last-seen={a.last_seen_at || ""}
+                          data-alert-resolved-at={a.resolved_at || ""}
                           className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-xs space-y-1.5"
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -741,6 +859,14 @@ export default function MultiTenantDashboard({
                           <div
                             key={a.alert_id}
                             data-testid={`alert-closed-${a.signal_type}`}
+                            data-alert-id={a.alert_id}
+                            data-alert-signal={a.signal_type}
+                            data-alert-status={a.status}
+                            data-alert-device={a.device_id || ""}
+                            data-alert-ack-at={a.ack_at || ""}
+                            data-alert-close-reason={reasonCode}
+                            data-alert-last-seen={a.last_seen_at || ""}
+                            data-alert-resolved-at={a.resolved_at || ""}
                             className="rounded-xl border border-slate-200 bg-slate-50/80 p-2.5 text-xs text-slate-700"
                           >
                             <div className="flex flex-wrap items-center justify-between gap-2">

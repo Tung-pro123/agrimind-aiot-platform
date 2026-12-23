@@ -1,33 +1,39 @@
 /**
- * PR09 / PR17 / PR19 / PR20 / PR26 Constant-RAM Monotonic 1 Hz Load Benchmark & Paginated Reconciler.
+ * PR09 / PR17 / PR19 / PR20 / PR26 / PR29 Constant-RAM Monotonic 1 Hz Load Benchmark,
+ * Exact-ID Chrome DOM Accountant & Paginated Keyset Reconciler.
  *
- * PR26 Upgrades:
- * - Replaces 64 MiB single-query `json_agg` with keyset-paginated chunked SQL reconciliation
- *   by `(tenant_id, boot_id, seq_range)` (`LIMIT pageSize`, default 5,000 rows/page).
- * - Constant-RAM execution: self-cleaning in-flight Promise Set, `LatencyHistogram` for all
- *   latency distributions, rolling interval stats, bounded mismatch sample log (`max=50`),
- *   durable checkpoint/resume marker, and immediate RAM eviction of reconciled chunks.
- * - Reconciles missing, extra, and duplicate IDs across ingest_receipts, telemetry_raw, outbox,
- *   and WebSocket while separating legitimate HTTP idempotent retries from business duplicates.
- * - Strictly separates raw WebSocket latency (`wsEndToEndLatencyMs`) from real headless Chrome
- *   DOM render latency (`browserDomLatencyMs`, when `MEASURE_DOM=1`), and reports concurrent WS
- *   subscribers vs real Chrome pages transparently.
- * - Captures PostgreSQL storage growth (MB/min & projected MB/hr), outbox backlog, and Python
- *   stream engine checkpoint freshness/lag across intervals.
- * - Strict mode (`STRICT_ACCEPTANCE=1`) enforces completeness, scheduleLag (p95 <= 250ms),
- *   serverPersist (p95 <= 500ms), wsDelivery (p95 <= 2s, p99 <= 5s), browserDom (p95 <= 2s, p99 <= 5s),
- *   and alert latency (<= 2s).
+ * PR29 Upgrades:
+ * - Replaces fragile decimal-text matching ("70,10%" vs "70,1%", 99s wraparound) with exact
+ *   `(event_id, boot_id, seq)` + `data-coalesced-ids` tracking via an in-page Chrome MutationObserver
+ *   and `DomObservationAccountant`:
+ *     `domObserved + provenCoalesced + timedOut + unexplainedMissing === accepted`
+ * - Measures per-second newest-value age and browser-vs-Node clock skew.
+ * - Strict DOM acceptance gate: fails non-zero when `unexplainedMissing > 0` or `timedOut > 0`;
+ *   explicitly reports `status: "NOT_MEASURED"` when `MEASURE_DOM=0` (never conflating skipped
+ *   DOM measurement with packet loss; rejects PASS if `REQUIRE_DOM_MEASUREMENT=1`).
+ * - Fixes chunk settlement races: waits for chunk-scoped in-flight HTTP promises before reconciling,
+ *   tracks >5s slow HTTP settlements explicitly, tracks post-`takeChunk` late WS frames via
+ *   `ChunkedWsTracker` (zero memory leak), and verifies per-client liveness of all auxiliary WS sessions.
+ * - Supports true subprocess checkpoint pause/resume (`LOAD_STOP_AFTER_SEC` + `LOAD_RESUME_FROM_CHECKPOINT=1`
+ *   + `LOAD_CHECKPOINT_FILE` + `LOAD_RESUME_STATE_FILE`).
  */
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
+
+const execFileAsync = promisify(execFile);
 import {
   BoundedMismatchLog,
+  ChunkedWsTracker,
+  DomObservationAccountant,
   LatencyHistogram,
   createEmptyTenantTotals,
+  evaluateDomAcceptance,
+  loadCheckpointMarker,
   mergeChunkIntoTotals,
   reconcileChunk,
   saveCheckpointMarker,
@@ -44,15 +50,21 @@ const PG_CONTAINER = process.env.V2_PG_CONTAINER || "agrimind_v2_test-postgres-v
 
 const DEVICE_COUNT = Number(process.env.LOAD_DEVICES || 100);
 const DURATION_SEC = Number(process.env.LOAD_DURATION_SEC || 20);
-const CHUNK_SEQ_SIZE = Math.max(10, Number(process.env.CHUNK_SEQ_SIZE || 60));
+const CHUNK_SEQ_SIZE = Math.max(5, Number(process.env.CHUNK_SEQ_SIZE || 60));
 const PAGE_SIZE = Math.max(500, Number(process.env.RECONCILE_PAGE_SIZE || 5000));
 const EXTRA_WS_SESSIONS = Math.max(0, Number(process.env.EXTRA_WS_SESSIONS || 0));
 const MEASURE_DOM = process.env.MEASURE_DOM === "1";
+const REQUIRE_DOM_MEASUREMENT = process.env.REQUIRE_DOM_MEASUREMENT === "1";
+const DOM_SIMULATE_FREEZE_AFTER_N = Number(process.env.DOM_SIMULATE_FREEZE_AFTER_N || 0);
 const SEED = Number(process.env.LOAD_SEED || 20261223);
 const ORDER_MODE = (process.env.ORDER_MODE || "a_first").toLowerCase(); // a_first | reverse | interleaved
 const STRICT_ACCEPTANCE = process.env.STRICT_ACCEPTANCE === "1";
 const OUT_FILE = process.env.LOAD_OUT_FILE || "";
 const CHECKPOINT_FILE = process.env.LOAD_CHECKPOINT_FILE || "";
+const RESUME_STATE_FILE = process.env.LOAD_RESUME_STATE_FILE || "";
+const RESUME_FROM_CHECKPOINT = process.env.LOAD_RESUME_FROM_CHECKPOINT === "1";
+const STOP_AFTER_SEC = Number(process.env.LOAD_STOP_AFTER_SEC || 0);
+const SKIP_ALERT_PROBE = process.env.SKIP_ALERT_PROBE === "1";
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -69,15 +81,16 @@ async function api(urlPath, { method = "GET", cookie, headers = {}, body } = {})
   return { status: res.status, headers: res.headers, json };
 }
 
-function psqlQuery(sql) {
-  return execFileSync(
+async function psqlQuery(sql) {
+  const { stdout } = await execFileAsync(
     "docker",
     ["exec", PG_CONTAINER, "psql", "-U", "agrimind_migrator", "-d", "agrimind_v2", "-t", "-A", "-F", "\t", "-c", sql],
     { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
-  ).trim();
+  );
+  return stdout.trim();
 }
 
-function queryStorageAndLagSnapshot() {
+async function queryStorageAndLagSnapshot() {
   const sql = `
     SELECT json_build_object(
       'dbBytes', pg_database_size('agrimind_v2'),
@@ -98,16 +111,12 @@ function queryStorageAndLagSnapshot() {
     )::text;
   `;
   try {
-    return JSON.parse(psqlQuery(sql));
+    return JSON.parse(await psqlQuery(sql));
   } catch {
     return null;
   }
 }
 
-/**
- * Keyset-paginated PostgreSQL fetcher per `(tableName, tenantId, bootId, [seqStart, seqEnd))`.
- * Never uses `json_agg` across an entire run — bounded per-page memory (<1 MB/page)!
- */
 async function* fetchPgTablePages(tableName, tenantId, bootId, seqStart, seqEnd, pageSize = PAGE_SIZE) {
   const t = tenantId.replace(/'/g, "");
   const b = bootId.replace(/'/g, "");
@@ -140,7 +149,6 @@ async function* fetchPgTablePages(tableName, tenantId, bootId, seqStart, seqEnd,
         LIMIT ${pageSize};
       `;
     } else if (tableName === "outbox") {
-      // Keyset paginate by outbox.id for indexed scan, filtering payload_json->>'boot_id' & seq range
       const idCursor = lastSeq >= 0 ? `AND id > ${lastSeq}` : "";
       sql = `
         SELECT id, payload_json->>'device_id', (payload_json->>'seq')::int, event_id
@@ -157,7 +165,7 @@ async function* fetchPgTablePages(tableName, tenantId, bootId, seqStart, seqEnd,
       throw new Error(`Unsupported tableName=${tableName}`);
     }
 
-    const rawOut = psqlQuery(sql);
+    const rawOut = await psqlQuery(sql);
     if (!rawOut) break;
     const lines = rawOut.split(/\r?\n/).filter(Boolean);
     if (!lines.length) break;
@@ -211,77 +219,94 @@ async function setupUser(name, email, password, count) {
   return { email, password, cookie, tenantId, devices };
 }
 
-function openChunkedWs(cookie, expectedTenant, bootId, chunkSize) {
+async function refreshUserCookie(savedUser) {
+  const r = await api("/api/v1/auth/login", {
+    method: "POST",
+    body: { email: savedUser.email, password: savedUser.password },
+  });
+  const cookie = r.headers.get("set-cookie")?.split(";")[0];
+  if (!cookie) throw new Error(`Resume login failed for ${savedUser.email} (status=${r.status})`);
+  return { ...savedUser, cookie };
+}
+
+function openChunkedWs(cookie, expectedTenant, bootId, chunkSize, mismatchLog, onTelemetryEvent = null) {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(WS_URL, { headers: { Cookie: cookie } });
-    // Chunked map: chunkIdx -> Set<event_id> (evicted immediately after each chunk is reconciled!)
-    const chunkSeen = new Map();
-    const chunkDups = new Map();
-    const latencyHist = new LatencyHistogram();
-    const alertArrivals = [];
-    let crossTenantLeaks = 0;
+    const tracker = new ChunkedWsTracker({
+      expectedTenant,
+      bootId,
+      chunkSize,
+      mismatchLog,
+      onTelemetryEvent,
+    });
+    let closedEarly = false;
+    let closeCode = null;
+    let intentionallyClosing = false;
 
     ws.on("open", () => {
       ws.send(JSON.stringify({ action: "subscribe", sources: ["live"] }));
       resolve({
         ws,
-        latencyHist,
-        alertArrivals,
-        getLeaks: () => crossTenantLeaks,
-        getChunkCount: idx => (chunkSeen.get(idx) ? chunkSeen.get(idx).size : 0),
-        takeChunk: idx => {
-          const seen = chunkSeen.get(idx) || new Set();
-          const dups = chunkDups.get(idx) || 0;
-          chunkSeen.delete(idx);
-          chunkDups.delete(idx);
-          return { seen, dups };
+        tracker,
+        latencyHist: tracker.latencyHist,
+        alertArrivals: tracker.alertArrivals,
+        getLeaks: () => tracker.crossTenantLeaks,
+        getChunkCount: idx => tracker.getChunkCount(idx),
+        takeChunk: idx => tracker.takeChunk(idx),
+        getLateStats: () => tracker.getLateStats(),
+        wasClosedEarly: () => closedEarly,
+        getCloseCode: () => closeCode,
+        closeCleanly: () => {
+          intentionallyClosing = true;
+          ws.close();
         },
       });
     });
 
     ws.on("message", raw => {
-      const now = Date.now();
       try {
-        const msg = JSON.parse(String(raw));
-        if (msg.type === "TELEMETRY_V2") {
-          if (msg.tenant_id !== expectedTenant) crossTenantLeaks++;
-          const d = msg.data;
-          if (d?.boot_id === bootId && d?.event_id && Number.isInteger(d?.seq)) {
-            const cIdx = Math.floor(d.seq / chunkSize);
-            let set = chunkSeen.get(cIdx);
-            if (!set) {
-              set = new Set();
-              chunkSeen.set(cIdx, set);
-            }
-            if (set.has(d.event_id)) chunkDups.set(cIdx, (chunkDups.get(cIdx) || 0) + 1);
-            else set.add(d.event_id);
-            if (d.received_at) {
-              latencyHist.record(Math.max(0, now - Date.parse(d.received_at)));
-            }
-          }
-        } else if (msg.type === "ALERT_V2") {
-          if (msg.tenant_id !== expectedTenant) crossTenantLeaks++;
-          alertArrivals.push({
-            now,
-            signal_type: msg.data?.signal_type,
-            action: msg.data?.action,
-            device_id: msg.data?.device_id,
-          });
-        }
+        tracker.handleMessage(JSON.parse(String(raw)), Date.now());
       } catch {}
+    });
+    ws.on("close", code => {
+      closeCode = code;
+      if (!intentionallyClosing) closedEarly = true;
     });
     ws.on("error", reject);
   });
 }
 
-function openLightweightSubscriberWs(cookie, expectedTenant) {
+function openLightweightSubscriberWs(cookie, expectedTenant, idx) {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(WS_URL, { headers: { Cookie: cookie } });
     let leaks = 0;
     let frames = 0;
+    let errorCount = 0;
+    let disconnectedAtMs = null;
+    let closeCode = null;
+    let intentionallyClosing = false;
+
     ws.on("open", () => {
       ws.send(JSON.stringify({ action: "subscribe", sources: ["live"] }));
-      resolve({ ws, getLeaks: () => leaks, getFrames: () => frames });
+      resolve({
+        idx,
+        ws,
+        getStats: () => ({
+          idx,
+          tenantId: expectedTenant,
+          frames,
+          leaks,
+          errorCount,
+          stillOpenAtEnd: ws.readyState === WebSocket.OPEN,
+          disconnectedUnexpectedly: disconnectedAtMs !== null,
+          disconnectedAtMs,
+          closeCode,
+        }),
+        closeCleanly: () => {
+          intentionallyClosing = true;
+          ws.close();
+        },
+      });
     });
     ws.on("message", raw => {
       try {
@@ -292,14 +317,25 @@ function openLightweightSubscriberWs(cookie, expectedTenant) {
         }
       } catch {}
     });
-    ws.on("error", reject);
+    ws.on("close", code => {
+      closeCode = code;
+      if (!intentionallyClosing) disconnectedAtMs = Date.now();
+    });
+    ws.on("error", err => {
+      errorCount += 1;
+      if (ws.readyState === WebSocket.CONNECTING) reject(err);
+    });
   });
 }
 
-/** Optional real headless Chrome Dashboard observer measuring actual browser DOM render latency on Tenant B! */
-async function startChromeDomObserver(email, password, probeDeviceId) {
-  const port = 9370 + Math.floor(Math.random() * 20);
-  const userDataDir = path.join(os.tmpdir(), `agrimind_chrome_load_${Date.now()}`);
+/**
+ * PR29 Real Headless Chrome Dashboard Exact-ID DOM Observer.
+ * Uses an in-page MutationObserver watching exact `data-event-id`, `data-boot-id`, `data-seq`,
+ * `data-received-at`, `data-event-time`, and `data-coalesced-ids` on `[data-testid="device-card-${probeDeviceId}"]`.
+ */
+async function startChromeDomObserver(email, password, probeDeviceId, probeDeviceSecret, accountant) {
+  const port = 9370 + Math.floor(Math.random() * 25);
+  const userDataDir = path.join(os.tmpdir(), `agrimind_chrome_load_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
   fs.mkdirSync(userDataDir, { recursive: true });
   const chrome = spawn(
     "C:/Program Files/Google/Chrome/Application/chrome.exe",
@@ -317,7 +353,7 @@ async function startChromeDomObserver(email, password, probeDeviceId) {
   );
 
   let target;
-  for (let i = 0; i < 30; i++) {
+  for (let i = 0; i < 35; i++) {
     try {
       const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
       target = list.find(t => t.type === "page");
@@ -363,43 +399,139 @@ async function startChromeDomObserver(email, password, probeDeviceId) {
   await send("Page.navigate", { url: `${WEB_ROOT}/` });
   await sleep(2200);
 
-  const domHist = new LatencyHistogram();
-  const observedSentTimes = new Map(); // rounded value string -> sentMs (probe encodes unique decimal moisture!)
+  // Install in-page MutationObserver recording exact sample IDs right on React DOM commit!
+  await evalJs(`(() => {
+    const targetTestId = ${JSON.stringify(`device-card-${probeDeviceId}`)};
+    window.__agrimindDomObs = [];
+    let lastSig = "";
+    const capture = (el) => {
+      if (!el) return;
+      const eventId = el.getAttribute("data-event-id") || "";
+      const bootId = el.getAttribute("data-boot-id") || "";
+      const seq = el.getAttribute("data-seq") || "";
+      const receivedAt = el.getAttribute("data-received-at") || "";
+      const eventTime = el.getAttribute("data-event-time") || "";
+      const renderedAtMs = el.getAttribute("data-rendered-at-ms") || "";
+      const coalescedIds = el.getAttribute("data-coalesced-ids") || "";
+      const sig = eventId + "|" + coalescedIds;
+      if (eventId && sig !== lastSig) {
+        lastSig = sig;
+        window.__agrimindDomObs.push({
+          eventId, bootId, seq, receivedAt, eventTime, renderedAtMs, coalescedIds,
+          observedAtBrowserMs: Date.now()
+        });
+        if (window.__agrimindDomObs.length > 2000) window.__agrimindDomObs.shift();
+      }
+    };
+    const attach = () => {
+      const el = document.querySelector('[data-testid="' + targetTestId + '"]');
+      if (el) {
+        capture(el);
+        const obs = new MutationObserver(() => capture(el));
+        obs.observe(el, { attributes: true, attributeFilter: ["data-event-id", "data-coalesced-ids", "data-seq", "data-rendered-at-ms"] });
+        window.__agrimindCardObs = obs;
+        return true;
+      }
+      return false;
+    };
+    if (!attach()) {
+      const rootObs = new MutationObserver(() => {
+        if (attach()) rootObs.disconnect();
+      });
+      rootObs.observe(document.body, { childList: true, subtree: true });
+    }
+    return true;
+  })()`);
+
+  // Security check: confirm device credential/secret NEVER appears in DOM!
+  const secretLeakInDom = Boolean(
+    probeDeviceSecret &&
+      (await evalJs(`document.documentElement.innerHTML.includes(${JSON.stringify(probeDeviceSecret)})`)),
+  );
+
   let stopped = false;
-  let lastSeenText = "";
+  let observedTotal = 0;
+  let freezeSimulated = false;
+
+  const drainOnce = async () => {
+    const tBefore = Date.now();
+    const res = await evalJs(`(() => {
+      const batch = (window.__agrimindDomObs || []).splice(0, 2000);
+      const el = document.querySelector('[data-testid="device-card-${probeDeviceId}"]');
+      const snap = el ? {
+        eventId: el.getAttribute("data-event-id") || "",
+        eventTime: el.getAttribute("data-event-time") || "",
+        receivedAt: el.getAttribute("data-received-at") || "",
+        seq: el.getAttribute("data-seq") || "",
+        connectivity: el.getAttribute("data-connectivity") || ""
+      } : null;
+      return { browserNowMs: Date.now(), batch, snap };
+    })()`);
+    const tAfter = Date.now();
+    if (!res) return null;
+    const nodeMidMs = Math.round((tBefore + tAfter) / 2);
+    if (tAfter - tBefore <= 250) {
+      accountant.recordClockSkew(res.browserNowMs, nodeMidMs);
+    }
+    const effectiveSkewMs = accountant.getMedianClockSkewMs();
+
+    if (Array.isArray(res.batch)) {
+      for (const item of res.batch) {
+        if (DOM_SIMULATE_FREEZE_AFTER_N > 0 && observedTotal >= DOM_SIMULATE_FREEZE_AFTER_N) {
+          freezeSimulated = true;
+          break;
+        }
+        observedTotal += 1;
+        accountant.recordDomMutation({
+          eventId: item.eventId,
+          bootId: item.bootId,
+          seq: item.seq,
+          receivedAtIso: item.receivedAt,
+          eventTimeIso: item.eventTime,
+          coalescedIdsStr: item.coalescedIds,
+          observedAtBrowserMs: item.observedAtBrowserMs,
+          clockSkewMs: effectiveSkewMs,
+        });
+      }
+    }
+    return { nodeMidMs, snap: res.snap };
+  };
 
   const pollLoop = (async () => {
     while (!stopped) {
       try {
-        const cardText = await evalJs(
-          `document.querySelector('[data-testid="device-card-${probeDeviceId}"]')?.textContent || ""`,
-        );
-        if (cardText && cardText !== lastSeenText) {
-          const now = Date.now();
-          lastSeenText = cardText;
-          // Match encoded probe moisture e.g. "70,12%" or "70.12%"
-          for (const [valStr, sentMs] of observedSentTimes.entries()) {
-            const viStr = valStr.replace(".", ",");
-            if (cardText.includes(`${viStr}%`) || cardText.includes(`${valStr}%`)) {
-              domHist.record(Math.max(0, now - sentMs));
-              observedSentTimes.delete(valStr);
-            }
-          }
-        }
+        await drainOnce();
       } catch {}
-      await sleep(150);
+      await sleep(200);
     }
   })();
 
   return {
-    registerProbeSample(valStr, sentMs) {
-      observedSentTimes.set(valStr, sentMs);
-      if (observedSentTimes.size > 100) {
-        const firstKey = observedSentTimes.keys().next().value;
-        observedSentTimes.delete(firstKey);
+    secretLeakInDom,
+    isFreezeSimulated: () => freezeSimulated,
+    async snapshotTickAge(sec) {
+      try {
+        const res = await drainOnce();
+        if (res?.snap) {
+          accountant.recordNewestValueAgeTick({
+            sec,
+            nowNodeMs: res.nodeMidMs,
+            cardEventId: res.snap.eventId,
+            cardEventTimeIso: res.snap.eventTime,
+            cardReceivedAtIso: res.snap.receivedAt,
+          });
+        }
+      } catch {}
+    },
+    async finalDrain(waitMs = 2000) {
+      const deadline = Date.now() + waitMs;
+      while (Date.now() < deadline) {
+        try {
+          await drainOnce();
+        } catch {}
+        await sleep(200);
       }
     },
-    getHistogram: () => domHist,
     async close() {
       stopped = true;
       await pollLoop;
@@ -428,45 +560,118 @@ function buildOrderedDevices(devA, devB, mode) {
 }
 
 async function run() {
-  const tag = Date.now().toString(36);
-  const bootId = `load-${SEED}-${tag}`;
-  const countA = Math.max(1, Math.round(DEVICE_COUNT * 0.8)); // 80% noisy-neighbor Tenant A
-  const countB = Math.max(1, DEVICE_COUNT - countA);          // 20% Tenant B
+  let bootId;
+  let userA;
+  let userB;
+  let countA;
+  let countB;
+  let startSec = 0;
+  let lastReconciledChunk = -1;
+  let totalsA = createEmptyTenantTotals();
+  let totalsB = createEmptyTenantTotals();
+  let intervalStats = [];
+  let resumedFromCheckpoint = false;
 
-  console.log(
-    `Setting up ${DEVICE_COUNT} devices (A=${countA} [80%], B=${countB} [20%], order=${ORDER_MODE}, chunkSec=${CHUNK_SEQ_SIZE}, extraWs=${EXTRA_WS_SESSIONS}, measureDom=${MEASURE_DOM}) for ${DURATION_SEC}s @ 1 Hz (boot=${bootId})...`,
-  );
-  const userA = await setupUser("A", `load_a_${tag}@test.local`, "LoadPass@123", countA);
-  const userB = await setupUser("B", `load_b_${tag}@test.local`, "LoadPass@123", countB);
+  if (RESUME_FROM_CHECKPOINT) {
+    if (!CHECKPOINT_FILE || !RESUME_STATE_FILE) {
+      throw new Error("LOAD_RESUME_FROM_CHECKPOINT=1 requires both LOAD_CHECKPOINT_FILE and LOAD_RESUME_STATE_FILE");
+    }
+    const ckpt = loadCheckpointMarker(CHECKPOINT_FILE);
+    const state = loadCheckpointMarker(RESUME_STATE_FILE);
+    if (!ckpt || !state) {
+      throw new Error(`Checkpoint or resume state not found: ckpt=${CHECKPOINT_FILE}, state=${RESUME_STATE_FILE}`);
+    }
+    bootId = ckpt.bootId;
+    userA = await refreshUserCookie(state.userA);
+    userB = await refreshUserCookie(state.userB);
+    countA = userA.devices.length;
+    countB = userB.devices.length;
+    totalsA = { ...createEmptyTenantTotals(), ...(ckpt.totalsA || {}) };
+    totalsB = { ...createEmptyTenantTotals(), ...(ckpt.totalsB || {}) };
+    intervalStats = Array.isArray(ckpt.intervalStats) ? [...ckpt.intervalStats] : [];
+    lastReconciledChunk = Number(ckpt.reconciledThroughChunk ?? -1);
+    startSec = Number(ckpt.reconciledThroughSeq ?? -1) + 1;
+    resumedFromCheckpoint = true;
+    console.log(
+      `Resuming run boot=${bootId} from seq=${startSec} (reconciledThroughChunk=${lastReconciledChunk}, previousAccepted=${totalsA.accepted + totalsB.accepted})...`,
+    );
+  } else {
+    const tag = Date.now().toString(36);
+    bootId = `load-${SEED}-${tag}`;
+    countA = Math.max(1, Math.round(DEVICE_COUNT * 0.8)); // 80% noisy-neighbor Tenant A
+    countB = Math.max(1, DEVICE_COUNT - countA);          // 20% Tenant B
 
-  const wsA = await openChunkedWs(userA.cookie, userA.tenantId, bootId, CHUNK_SEQ_SIZE);
-  const wsB = await openChunkedWs(userB.cookie, userB.tenantId, bootId, CHUNK_SEQ_SIZE);
+    console.log(
+      `Setting up ${DEVICE_COUNT} devices (A=${countA} [80%], B=${countB} [20%], order=${ORDER_MODE}, chunkSec=${CHUNK_SEQ_SIZE}, extraWs=${EXTRA_WS_SESSIONS}, measureDom=${MEASURE_DOM}) for ${DURATION_SEC}s @ 1 Hz (boot=${bootId})...`,
+    );
+    userA = await setupUser("A", `load_a_${tag}@test.local`, "LoadPass@123", countA);
+    userB = await setupUser("B", `load_b_${tag}@test.local`, "LoadPass@123", countB);
 
-  // Optional extra authenticated WS subscribers (e.g., 48 extra = 50 total concurrent WS sessions)
-  const extraWsClients = [];
-  for (let i = 0; i < EXTRA_WS_SESSIONS; i++) {
-    const owner = i % 2 === 0 ? userA : userB;
-    extraWsClients.push(await openLightweightSubscriberWs(owner.cookie, owner.tenantId));
+    if (RESUME_STATE_FILE) {
+      saveCheckpointMarker(RESUME_STATE_FILE, {
+        bootId,
+        userA: { email: userA.email, password: userA.password, tenantId: userA.tenantId, devices: userA.devices },
+        userB: { email: userB.email, password: userB.password, tenantId: userB.tenantId, devices: userB.devices },
+      });
+    }
   }
 
   const allDevices = buildOrderedDevices(userA.devices, userB.devices, ORDER_MODE);
-  const alertProbeDeviceId = userB.devices[0].deviceId;
+  const alertProbeDevice = userB.devices[0];
+  const alertProbeDeviceId = alertProbeDevice.deviceId;
+  const mismatchLog = new BoundedMismatchLog(50);
+
+  const domAccountant = new DomObservationAccountant({
+    deviceId: alertProbeDeviceId,
+    bootId,
+    domDeadlineMs: 5000,
+  });
+
+  const wsA = await openChunkedWs(userA.cookie, userA.tenantId, bootId, CHUNK_SEQ_SIZE, mismatchLog);
+  const wsB = await openChunkedWs(
+    userB.cookie,
+    userB.tenantId,
+    bootId,
+    CHUNK_SEQ_SIZE,
+    mismatchLog,
+    ev => {
+      if (ev.deviceId === alertProbeDeviceId) {
+        domAccountant.recordWsArrival({
+          eventId: ev.eventId,
+          arrivedAtMs: ev.arrivedAtMs,
+          serverReceivedAtMs: ev.receivedAtMs,
+        });
+      }
+    },
+  );
+
+  // Optional extra authenticated WS subscribers (per-client liveness + frame counts tracked!)
+  const extraWsClients = [];
+  for (let i = 0; i < EXTRA_WS_SESSIONS; i++) {
+    const owner = i % 2 === 0 ? userA : userB;
+    extraWsClients.push(await openLightweightSubscriberWs(owner.cookie, owner.tenantId, i));
+  }
+
   const domObserver = MEASURE_DOM
-    ? await startChromeDomObserver(userB.email, userB.password, alertProbeDeviceId)
+    ? await startChromeDomObserver(
+        userB.email,
+        userB.password,
+        alertProbeDeviceId,
+        alertProbeDevice.key,
+        domAccountant,
+      )
     : null;
   await sleep(300);
 
   let alert3rdSampleSentAtMs = null;
 
-  // Constant-RAM chunked tracking maps (evicted as soon as each chunk is reconciled!)
+  // Constant-RAM chunked tracking maps + chunk-scoped in-flight promises (fixes PR29 >5s HTTP race!)
   const nominalChunksA = new Map();
   const nominalChunksB = new Map();
   const acceptedChunksA = new Map();
   const acceptedChunksB = new Map();
-
-  const totalsA = createEmptyTenantTotals();
-  const totalsB = createEmptyTenantTotals();
-  const mismatchLog = new BoundedMismatchLog(50);
+  const chunkInflightPromises = new Map(); // chunkIdx -> Set<Promise>
+  const reconciledChunksSet = new Set();
 
   const clientRttA = new LatencyHistogram();
   const clientRttB = new LatencyHistogram();
@@ -477,13 +682,14 @@ async function run() {
   let failedA = 0, failedB = 0;
   let rateLimitedA = 0, rateLimitedB = 0;
   let dupResponses = 0;
+  let lateHttpSettledCount = 0;
+  let lateHttpAfterChunkCloseCount = 0;
   let missedScheduledPackets = 0;
 
   const activeInflight = new Set();
-  const intervalStats = [];
-  const storageStart = queryStorageAndLagSnapshot();
+  const storageStart = await queryStorageAndLagSnapshot();
   const startedAt = Date.now();
-  let lastReconciledChunk = -1;
+  const endSecExclusive = STOP_AFTER_SEC > 0 ? Math.min(DURATION_SEC, STOP_AFTER_SEC) : DURATION_SEC;
 
   const ensureMap = (parent, idx, ctor) => {
     let v = parent.get(idx);
@@ -495,20 +701,30 @@ async function run() {
   };
 
   const reconcileAndEvictChunk = async chunkIdx => {
+    // PR29: ALWAYS wait for all HTTP ingest requests belonging to `chunkIdx` to settle BEFORE closing the chunk!
+    const inflightSet = chunkInflightPromises.get(chunkIdx);
+    if (inflightSet && inflightSet.size > 0) {
+      while (inflightSet.size > 0) {
+        await Promise.all(Array.from(inflightSet));
+      }
+      chunkInflightPromises.delete(chunkIdx);
+    }
+
     const seqStart = chunkIdx * CHUNK_SEQ_SIZE;
-    const seqEnd = Math.min(DURATION_SEC, (chunkIdx + 1) * CHUNK_SEQ_SIZE);
+    const seqEnd = Math.min(endSecExclusive, (chunkIdx + 1) * CHUNK_SEQ_SIZE);
     const expectedA = (acceptedChunksA.get(chunkIdx) || new Map()).size;
     const expectedB = (acceptedChunksB.get(chunkIdx) || new Map()).size;
 
     // Wait briefly for outbox -> Kafka -> WS drain of this closed chunk
-    for (let i = 0; i < 30; i++) {
+    for (let i = 0; i < 40; i++) {
       if (wsA.getChunkCount(chunkIdx) >= expectedA && wsB.getChunkCount(chunkIdx) >= expectedB) break;
-      await sleep(300);
+      await sleep(250);
     }
 
     const wsDataA = wsA.takeChunk(chunkIdx);
     const wsDataB = wsB.takeChunk(chunkIdx);
 
+    const accMapB = acceptedChunksB.get(chunkIdx) || new Map();
     const resA = await reconcileChunk({
       tenantId: userA.tenantId,
       bootId,
@@ -529,15 +745,25 @@ async function run() {
       seqEnd,
       pageSize: PAGE_SIZE,
       nominalKeys: nominalChunksB.get(chunkIdx) || new Set(),
-      acceptedByBizKey: acceptedChunksB.get(chunkIdx) || new Map(),
+      acceptedByBizKey: accMapB,
       wsSeenEventIds: wsDataB.seen,
       wsDuplicateFrames: wsDataB.dups,
       fetchTablePages: fetchPgTablePages,
       mismatchLog,
     });
 
+    // Mark probe samples persisted in PostgreSQL if raw reconciled cleanly for chunk
+    if (resB.raw.missingIds === 0) {
+      for (const [bizKey, evtId] of accMapB.entries()) {
+        if (bizKey.startsWith(`${alertProbeDeviceId}|`)) {
+          domAccountant.recordPersisted(evtId);
+        }
+      }
+    }
+
     mergeChunkIntoTotals(totalsA, resA);
     mergeChunkIntoTotals(totalsB, resB);
+    reconciledChunksSet.add(chunkIdx);
 
     // Immediately evict reconciled chunk data from RAM!
     nominalChunksA.delete(chunkIdx);
@@ -546,7 +772,7 @@ async function run() {
     acceptedChunksB.delete(chunkIdx);
     lastReconciledChunk = chunkIdx;
 
-    const snap = queryStorageAndLagSnapshot();
+    const snap = await queryStorageAndLagSnapshot();
     const statEntry = {
       chunkIdx,
       seqRange: [seqStart, seqEnd],
@@ -575,8 +801,9 @@ async function run() {
 
   // True monotonic 1 Hz scheduler — constant RAM across arbitrary run duration!
   let pendingChunkReconcile = Promise.resolve();
-  for (let sec = 0; sec < DURATION_SEC; sec++) {
-    const targetMs = startedAt + sec * 1000;
+  for (let sec = startSec; sec < endSecExclusive; sec++) {
+    const relSec = sec - startSec;
+    const targetMs = startedAt + relSec * 1000;
     const nowBefore = Date.now();
     if (nowBefore < targetMs) await sleep(targetMs - nowBefore);
     const actualTickStart = Date.now();
@@ -587,6 +814,7 @@ async function run() {
     const nomB = ensureMap(nominalChunksB, chunkIdx, Set);
     const accA = ensureMap(acceptedChunksA, chunkIdx, Map);
     const accB = ensureMap(acceptedChunksB, chunkIdx, Map);
+    const cInflight = ensureMap(chunkInflightPromises, chunkIdx, Set);
 
     const measuredAt = new Date().toISOString();
     for (const dev of allDevices) {
@@ -597,11 +825,19 @@ async function run() {
       let moisture = dev.owner === "A" ? 30.0 : 70.0;
       const metrics = { moisture };
       if (dev.deviceId === alertProbeDeviceId) {
-        // Encode unique decimal on Tenant B probe so headless Chrome DOM observer detects exact tick render!
-        moisture = Number((70 + ((sec % 99) + 1) / 100).toFixed(2));
+        // Deliberately include exact .10 values (70.10%) and consecutive identical values (70.10, 70.10)
+        // AND >99s sequence — proving exact ID matching does NOT rely on decimal formatting!
+        if (sec === 1 || sec === 2) moisture = 70.1;
+        else moisture = Number((70 + ((sec % 120) / 100)).toFixed(2));
         metrics.moisture = moisture;
-        if (domObserver) domObserver.registerProbeSample(moisture.toFixed(2), Date.now());
-        if (sec >= 2 && sec <= 4) {
+        domAccountant.recordSent({
+          seq: sec,
+          bootId,
+          sentAtMs: Date.now(),
+          eventTimeIso: measuredAt,
+          metrics,
+        });
+        if (!SKIP_ALERT_PROBE && sec >= 2 && sec <= 4) {
           metrics.rain = 35.0;
           metrics.wind = 18.0;
           if (sec === 4) alert3rdSampleSentAtMs = Date.now();
@@ -617,10 +853,31 @@ async function run() {
             body: { boot_id: bootId, seq: sec, measured_at: measuredAt, metrics },
           });
           const dt = Date.now() - t0;
+          if (dt > 5000) lateHttpSettledCount += 1;
+          if (reconciledChunksSet.has(chunkIdx)) {
+            lateHttpAfterChunkCloseCount += 1;
+            mismatchLog.add({
+              kind: "HTTP_SETTLED_AFTER_CHUNK_CLOSE",
+              tenantId: dev.tenantId,
+              bizKey,
+              chunkIdx,
+              elapsedMs: dt,
+            });
+          }
           if ((r.status === 202 || r.status === 200) && r.json?.event_id) {
             if (r.json?.duplicate) dupResponses++;
             const srvId = r.json.event_id;
             const srvMs = typeof r.json?.server_processing_ms === "number" ? r.json.server_processing_ms : dt;
+            const srvRxMs = r.json?.received_at ? Date.parse(r.json.received_at) : Date.now();
+            if (dev.deviceId === alertProbeDeviceId) {
+              domAccountant.recordAccepted({
+                seq: sec,
+                bootId,
+                eventId: srvId,
+                serverReceivedAtMs: srvRxMs,
+                eventTimeIso: measuredAt,
+              });
+            }
             if (dev.owner === "A") {
               accA.set(bizKey, srvId);
               clientRttA.record(dt);
@@ -643,10 +900,18 @@ async function run() {
         }
       })();
       activeInflight.add(p);
-      p.finally(() => activeInflight.delete(p));
+      cInflight.add(p);
+      p.finally(() => {
+        activeInflight.delete(p);
+        cInflight.delete(p);
+      });
     }
 
-    // Reconcile & evict chunk (chunkIdx - 1) once we are 5s into the next chunk so RAM stays O(1)!
+    if (domObserver) {
+      void domObserver.snapshotTickAge(sec);
+    }
+
+    // Reconcile & evict chunk (lastReconciledChunk + 1) once 5s into next chunk (and AFTER its in-flight HTTP settles!)
     if (chunkIdx > lastReconciledChunk + 1 && sec % CHUNK_SEQ_SIZE === 5) {
       const chunkToClose = lastReconciledChunk + 1;
       pendingChunkReconcile = pendingChunkReconcile.then(() => reconcileAndEvictChunk(chunkToClose));
@@ -660,21 +925,43 @@ async function run() {
   const totalRunMs = Date.now() - startedAt;
   await pendingChunkReconcile;
 
-  const totalChunks = Math.ceil(DURATION_SEC / CHUNK_SEQ_SIZE);
-  for (let c = lastReconciledChunk + 1; c < totalChunks; c++) {
+  const endChunkCount = Math.ceil(endSecExclusive / CHUNK_SEQ_SIZE);
+  for (let c = lastReconciledChunk + 1; c < endChunkCount; c++) {
     await reconcileAndEvictChunk(c);
   }
 
+  if (domObserver) {
+    await domObserver.finalDrain(2200);
+  }
+
   const metricsResp = (await api("/api/v2/metrics", { cookie: userA.cookie })).json;
-  const storageEnd = queryStorageAndLagSnapshot();
-  const domSummary = domObserver ? domObserver.getHistogram().summary() : null;
+  const storageEnd = await queryStorageAndLagSnapshot();
+  const domSummary = MEASURE_DOM ? domAccountant.summarize() : null;
+  const domSecretLeak = domObserver ? domObserver.secretLeakInDom : false;
   if (domObserver) await domObserver.close();
 
-  const extraWsLeaks = extraWsClients.reduce((s, c) => s + c.getLeaks(), 0);
-  const extraWsFrames = extraWsClients.reduce((s, c) => s + c.getFrames(), 0);
-  wsA.ws.close();
-  wsB.ws.close();
-  for (const c of extraWsClients) c.ws.close();
+  const extraWsStats = extraWsClients.map(c => c.getStats());
+  const extraWsFramesArr = extraWsStats.map(s => s.frames).sort((a, b) => a - b);
+  const extraWsHealth = {
+    total: extraWsStats.length,
+    stillOpenAtEnd: extraWsStats.filter(s => s.stillOpenAtEnd).length,
+    disconnectedCount: extraWsStats.filter(s => s.disconnectedUnexpectedly).length,
+    zeroFrameClients: extraWsStats.filter(s => s.frames === 0).length,
+    totalFrames: extraWsStats.reduce((s, c) => s + c.frames, 0),
+    minFrames: extraWsFramesArr.length ? extraWsFramesArr[0] : 0,
+    medianFrames: extraWsFramesArr.length ? extraWsFramesArr[Math.floor(extraWsFramesArr.length / 2)] : 0,
+    maxFrames: extraWsFramesArr.length ? extraWsFramesArr[extraWsFramesArr.length - 1] : 0,
+    totalLeaks: extraWsStats.reduce((s, c) => s + c.leaks, 0),
+  };
+
+  wsA.closeCleanly();
+  wsB.closeCleanly();
+  for (const c of extraWsClients) c.closeCleanly();
+
+  const lateWsStats = {
+    tenantA: wsA.getLateStats(),
+    tenantB: wsB.getLateStats(),
+  };
 
   const stormArrival = wsB.alertArrivals.find(
     a => a.device_id === alertProbeDeviceId && a.signal_type === "STORM" && a.action === "OPEN",
@@ -683,14 +970,19 @@ async function run() {
     stormArrival && alert3rdSampleSentAtMs ? Math.max(0, stormArrival.now - alert3rdSampleSentAtMs) : null;
 
   const totalAccepted = totalsA.accepted + totalsB.accepted;
-  const actualPacketsPerSec = Number((totalAccepted / Math.max(0.001, totalRunMs / 1000)).toFixed(2));
+  const actualPacketsPerSec = Number(
+    (((endSecExclusive - startSec) * DEVICE_COUNT) / Math.max(0.001, totalRunMs / 1000)).toFixed(2),
+  );
   const isTls = API_ROOT.startsWith("https://") && WS_URL.startsWith("wss://");
-  const totalLeaks = wsA.getLeaks() + wsB.getLeaks() + extraWsLeaks;
+  const totalLeaks = wsA.getLeaks() + wsB.getLeaks() + extraWsHealth.totalLeaks;
 
   const completenessPass =
     totalLeaks === 0 &&
+    !domSecretLeak &&
     totalsA.serverEventIdCollisions + totalsB.serverEventIdCollisions === 0 &&
     failedA + failedB === 0 &&
+    lateHttpAfterChunkCloseCount === 0 &&
+    lateWsStats.tenantA.lateAfterTakeChunkCount + lateWsStats.tenantB.lateAfterTakeChunkCount === 0 &&
     totalsA.unacceptedNominalCount + totalsB.unacceptedNominalCount === 0 &&
     totalsA.missingInReceiptsCount + totalsB.missingInReceiptsCount +
       totalsA.extraInReceiptsCount + totalsB.extraInReceiptsCount +
@@ -704,6 +996,13 @@ async function run() {
     totalsA.missingInWsCount + totalsB.missingInWsCount +
       totalsA.extraInWsCount + totalsB.extraInWsCount === 0;
 
+  const extraWsLivenessPass =
+    extraWsHealth.total === 0 ||
+    (extraWsHealth.disconnectedCount === 0 &&
+      extraWsHealth.zeroFrameClients === 0 &&
+      extraWsHealth.totalLeaks === 0 &&
+      extraWsHealth.stillOpenAtEnd === extraWsHealth.total);
+
   const schedSum = scheduleLagHist.summary();
   const srvSumA = serverPersistA.summary();
   const srvSumB = serverPersistB.summary();
@@ -715,9 +1014,20 @@ async function run() {
   const scheduleLagPass = schedSum.p95 <= 250;
   const serverPersistLatencyPass = srvSumA.p95 <= 500 && srvSumB.p95 <= 500;
   const wsDeliveryLatencyPass = wsSumA.p95 <= 2000 && wsSumB.p95 <= 2000 && wsSumA.p99 <= 5000 && wsSumB.p99 <= 5000;
-  const browserDomLatencyPass =
-    !MEASURE_DOM || (domSummary !== null && domSummary.count > 0 && domSummary.p95 <= 2000 && domSummary.p99 <= 5000);
-  const alertLatencyPass = alertConfirmToWsMs !== null && alertConfirmToWsMs <= 2000;
+  const domAcceptance = evaluateDomAcceptance({
+    measureDom: MEASURE_DOM,
+    summary: domSummary,
+    requireDomMeasurement: REQUIRE_DOM_MEASUREMENT,
+    minDirectObservedRatio: 0.5,
+    targetP95Ms: 2000,
+    targetP99Ms: 5000,
+  });
+  const browserDomPass = domAcceptance.status === "PASS" || (!REQUIRE_DOM_MEASUREMENT && domAcceptance.status === "NOT_MEASURED");
+  const alertLatencyPass =
+    SKIP_ALERT_PROBE ||
+    resumedFromCheckpoint ||
+    (STOP_AFTER_SEC > 0 && STOP_AFTER_SEC < 6) ||
+    (alertConfirmToWsMs !== null && alertConfirmToWsMs <= 2000);
 
   const dbDeltaBytes =
     storageStart && storageEnd ? Math.max(0, Number(storageEnd.dbBytes) - Number(storageStart.dbBytes)) : null;
@@ -725,29 +1035,41 @@ async function run() {
     dbDeltaBytes !== null ? Number(((dbDeltaBytes / (1024 * 1024)) / Math.max(0.01, totalRunMs / 60000)).toFixed(3)) : null;
   const projectedDbGrowthMbPerHour = dbGrowthMbPerMin !== null ? Number((dbGrowthMbPerMin * 60).toFixed(2)) : null;
 
+  const pausedAtCheckpoint = STOP_AFTER_SEC > 0 && endSecExclusive < DURATION_SEC;
+
   const report = {
+    status: pausedAtCheckpoint ? "PAUSED_AT_CHECKPOINT" : "COMPLETED",
+    resumedFromCheckpoint,
+    seqWindowExecuted: [startSec, endSecExclusive],
     seed: SEED,
     bootId,
     orderMode: ORDER_MODE,
     transportMode: isTls ? "https_wss_tls" : "http_ws_loopback_NOT_TLS",
-    reconcilerMode: "paginated_keyset_chunked_constant_ram",
+    reconcilerMode: "paginated_keyset_chunked_constant_ram_pr29_exact_dom",
     chunkSeqSize: CHUNK_SEQ_SIZE,
     reconcilePageSize: PAGE_SIZE,
-    devicesTotal: DEVICE_COUNT,
+    devicesTotal: countA + countB,
     devicesA: countA,
     devicesB: countB,
     durationSec: DURATION_SEC,
     totalWallMs: totalRunMs,
     sessionsObserved: {
-      concurrentWsSubscribers: 2 + extraWsClients.length,
-      extraWsFramesReceived: extraWsFrames,
-      realChromeBrowserPages: domObserver ? 1 : 0,
+      concurrentWsSubscribers: 2 + extraWsHealth.total,
+      primaryWsClosedEarly: { tenantA: wsA.wasClosedEarly(), tenantB: wsB.wasClosedEarly() },
+      extraWsHealth,
+      realChromeBrowserPages: MEASURE_DOM ? 1 : 0,
+      domSecretLeakDetected: domSecretLeak,
     },
     monotonicScheduler: {
-      nominalPacketsPerSec: DEVICE_COUNT,
+      nominalPacketsPerSec: countA + countB,
       actualPacketsPerSec,
       missedScheduledPackets,
       scheduleLagMs: schedSum,
+    },
+    lateEventAccounting: {
+      lateHttpSettledOver5s: lateHttpSettledCount,
+      lateHttpAfterChunkClose: lateHttpAfterChunkCloseCount,
+      lateWsAfterTakeChunk: lateWsStats,
     },
     serverEventIdCollisions: totalsA.serverEventIdCollisions + totalsB.serverEventIdCollisions,
     reconciliation: {
@@ -762,7 +1084,7 @@ async function run() {
     clientHttpRttMs: { tenantA: rttSumA, tenantB: rttSumB },
     serverPersistMs: { tenantA: srvSumA, tenantB: srvSumB },
     wsEndToEndLatencyMs: { tenantA: wsSumA, tenantB: wsSumB },
-    browserDomLatencyMs: domSummary,
+    browserDomExactAccounting: MEASURE_DOM ? domSummary : { status: "NOT_MEASURED" },
     alertConfirmToWsMs,
     storageAndBacklog: {
       dbDeltaBytes,
@@ -774,6 +1096,7 @@ async function run() {
     intervalStats,
     sloChecks: {
       completeness: { passed: completenessPass },
+      extraWsLiveness: { passed: extraWsLivenessPass, ...extraWsHealth },
       scheduleLag: { passed: scheduleLagPass, targetP95Ms: 250, actualP95Ms: schedSum.p95 },
       serverPersistLatency: { passed: serverPersistLatencyPass, targetP95Ms: 500, actualA: srvSumA.p95, actualB: srvSumB.p95 },
       wsDeliveryLatency: {
@@ -785,13 +1108,7 @@ async function run() {
         actualP99A: wsSumA.p99,
         actualP99B: wsSumB.p99,
       },
-      browserDomLatency: {
-        measured: MEASURE_DOM,
-        passed: browserDomLatencyPass,
-        targetP95Ms: 2000,
-        targetP99Ms: 5000,
-        actual: domSummary,
-      },
+      browserDom: domAcceptance,
       alertLatency: { passed: alertLatencyPass, targetMs: 2000, actualMs: alertConfirmToWsMs },
     },
     serverMetricsSnapshot: metricsResp,
@@ -806,11 +1123,16 @@ async function run() {
   fs.writeFileSync(targetFile, JSON.stringify(report, null, 2));
 
   if (!completenessPass) {
-    throw new Error(`FAIL: Completeness or isolation check failed! mismatches=${JSON.stringify(mismatchLog.toJSON())}`);
+    throw new Error(`FAIL: Completeness, secret-safety, or isolation check failed! mismatches=${JSON.stringify(mismatchLog.toJSON())}`);
   }
   if (
     STRICT_ACCEPTANCE &&
-    (!scheduleLagPass || !serverPersistLatencyPass || !wsDeliveryLatencyPass || !browserDomLatencyPass || !alertLatencyPass)
+    (!scheduleLagPass ||
+      !serverPersistLatencyPass ||
+      !wsDeliveryLatencyPass ||
+      !browserDomPass ||
+      !alertLatencyPass ||
+      !extraWsLivenessPass)
   ) {
     throw new Error(`FAIL (STRICT_ACCEPTANCE): SLO missed! ${JSON.stringify(report.sloChecks)}`);
   }

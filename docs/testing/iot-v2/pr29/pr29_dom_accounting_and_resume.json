@@ -1,0 +1,97 @@
+{
+  "passed": true,
+  "verifiedAt": "2026-12-23T15:05:00.918Z",
+  "unitAccountingAndEdgeCases": {
+    "over99sAndIdentical7010": {
+      "passed": true,
+      "accepted": 125,
+      "domObserved": 125
+    },
+    "provenVsUnprovenCoalescing": {
+      "passed": true,
+      "domObserved": 1,
+      "provenCoalesced": 2,
+      "unexplainedMissing": 2,
+      "gateRejected": true
+    },
+    "frozenTabAndNotMeasuredAndLate": {
+      "passed": true,
+      "frozenTabMissing": 119,
+      "frozenTabGateStatus": "FAIL",
+      "skippedOptionalStatus": "NOT_MEASURED",
+      "skippedRequiredRejected": true,
+      "lateRenderTimedOut": 1
+    },
+    "chunkedWsLateAndDup": {
+      "passed": true,
+      "chunkUnique": 1,
+      "chunkDups": 1,
+      "lateAfterTakeChunk": 1,
+      "activeChunkMapSizeAfterLate": 0,
+      "crossTenantDetected": 1
+    }
+  },
+  "lateHttpAndSecondaryWsDisconnect": {
+    "passed": true,
+    "slowHttpAwaitedBeforeChunkClose": true,
+    "secondaryWsDisconnectDetected": true
+  },
+  "liveChromeReloadAndReconnect": {
+    "passed": true,
+    "initialRestMatched7010": true,
+    "identicalConsecutive7010MatchedByExactId": true,
+    "reloadKeptExactId": true,
+    "offlineReconnectCaughtUpExactId": true,
+    "domSecretLeakDetected": false,
+    "eventIds": [
+      "evt-1be37ce2-ec6c-481f-8dc5-d8095390feb5",
+      "evt-e6933e87-336e-4975-9ed9-fb1bbb3e9b66",
+      "evt-e3e9f6da-902c-401c-a4c6-860b15f509bd"
+    ]
+  },
+  "cliNegativeAndSubprocessResume": {
+    "negativeFrozenTabCli": {
+      "passed": true,
+      "exitCode": 1,
+      "domStatus": "FAIL",
+      "counts": {
+        "sent": 12,
+        "accepted": 12,
+        "persisted": 12,
+        "wsArrived": 12,
+        "domObserved": 1,
+        "provenCoalesced": 0,
+        "timedOut": 0,
+        "unexplainedMissing": 11
+      },
+      "failures": [
+        "UNEXPLAINED_MISSING_DOM:11",
+        "LOW_DIRECT_DOM_COVERAGE:8.33%<50%"
+      ]
+    },
+    "negativeSkippedDomCli": {
+      "passed": true,
+      "exitCode": 1,
+      "domStatus": "NOT_MEASURED",
+      "completenessPgPct": 100,
+      "completenessWsPct": 100
+    },
+    "realSubprocessCheckpointResume": {
+      "passed": true,
+      "bootId": "load-20261223-my09kdnb",
+      "part1Window": [
+        0,
+        10
+      ],
+      "part1Accepted": 100,
+      "part2Window": [
+        10,
+        20
+      ],
+      "cumulativeAccepted": 200,
+      "cumulativePersistedPg": 200,
+      "cumulativeWsDelivered": 200,
+      "chunksReconciledTotal": 2
+    }
+  }
+}

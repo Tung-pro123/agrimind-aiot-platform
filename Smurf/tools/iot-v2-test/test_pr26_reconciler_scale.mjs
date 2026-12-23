@@ -191,9 +191,10 @@ async function main() {
     histogram250kSummary: hSum,
   };
 
-  fs.mkdirSync("docs/testing/iot-v2/pr26", { recursive: true });
-  fs.writeFileSync("docs/testing/iot-v2/pr26/reconciler_250k_scale_test.json", JSON.stringify(report, null, 2));
-  console.log("✓ [PR26 Paginated Reconciler 250k Scale Test] PASS:");
+  const outFile = process.env.SCALE_OUT_FILE || "docs/testing/iot-v2/pr26/reconciler_250k_scale_test.json";
+  fs.mkdirSync(path.dirname(outFile), { recursive: true });
+  fs.writeFileSync(outFile, JSON.stringify(report, null, 2));
+  console.log(`✓ [PR26 Paginated Reconciler 250k Scale Test] PASS (saved -> ${outFile}):`);
   console.log(JSON.stringify(report, null, 2));
 }
 
