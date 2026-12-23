@@ -49,14 +49,29 @@ async function api(urlPath, { method = "GET", cookie, headers = {}, body } = {})
   return { status: res.status, headers: res.headers, json };
 }
 
-function queryPgEventIds(tenantId, bootId) {
-  const sql = `SELECT event_id FROM telemetry_raw WHERE tenant_id = '${tenantId.replace(/'/g, "")}' AND boot_id = '${bootId.replace(/'/g, "")}';`;
+function queryPgIdsForBoot(tenantId, bootId) {
+  const t = tenantId.replace(/'/g, "");
+  const b = bootId.replace(/'/g, "");
+  const sql = `
+    SELECT json_build_object(
+      'raw', COALESCE((SELECT json_agg(event_id) FROM telemetry_raw WHERE tenant_id = '${t}' AND boot_id = '${b}'), '[]'::json),
+      'receipts', COALESCE((SELECT json_agg(event_id) FROM ingest_receipts WHERE tenant_id = '${t}' AND boot_id = '${b}'), '[]'::json),
+      'outbox', COALESCE((SELECT json_agg(event_id) FROM outbox WHERE tenant_id = '${t}' AND payload_json->>'boot_id' = '${b}'), '[]'::json)
+    )::text;
+  `;
   const out = execFileSync(
     "docker",
     ["exec", PG_CONTAINER, "psql", "-U", "agrimind_migrator", "-d", "agrimind_v2", "-t", "-A", "-c", sql],
-    { encoding: "utf8" },
-  );
-  return new Set(out.split(/\r?\n/).map(s => s.trim()).filter(Boolean));
+    { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+  ).trim();
+  const parsed = JSON.parse(out);
+  return {
+    raw: new Set(parsed.raw || []),
+    receipts: new Set(parsed.receipts || []),
+    outbox: new Set(parsed.outbox || []),
+    rawTotal: (parsed.raw || []).length,
+    outboxTotal: (parsed.outbox || []).length,
+  };
 }
 
 function diffSets(expected, actual) {
@@ -147,15 +162,21 @@ async function run() {
   await sleep(300);
 
   const allDevices = [...userA.devices, ...userB.devices];
-  const nominalA = new Set();
-  const nominalB = new Set();
-  const acceptedA = new Set();
-  const acceptedB = new Set();
+  // PR19: Key nominal inputs by full business identity (tenant|source|device_uuid|boot|seq), NEVER client-truncated IDs!
+  const nominalKeysA = new Set();
+  const nominalKeysB = new Set();
+  const acceptedByKeyA = new Map();
+  const acceptedByKeyB = new Map();
+  const acceptedIdsA = new Set();
+  const acceptedIdsB = new Set();
   const ingestLatA = [];
   const ingestLatB = [];
+  const serverProcA = [];
+  const serverProcB = [];
   let failedA = 0, failedB = 0;
   let rateLimitedA = 0, rateLimitedB = 0;
   let dupResponses = 0;
+  let serverEventIdCollisions = 0;
 
   const startedAt = Date.now();
   for (let sec = 0; sec < DURATION_SEC; sec++) {
@@ -163,9 +184,9 @@ async function run() {
     const measuredAt = new Date().toISOString();
     await Promise.all(
       allDevices.map(async dev => {
-        const expectedEventId = `evt-${dev.deviceId.slice(0, 8)}-${bootId}-${sec}`;
-        if (dev.owner === "A") nominalA.add(expectedEventId);
-        else nominalB.add(expectedEventId);
+        const bizKey = `${dev.tenantId}|live|${dev.deviceId}|${bootId}|${sec}`;
+        if (dev.owner === "A") nominalKeysA.add(bizKey);
+        else nominalKeysB.add(bizKey);
 
         const t0 = Date.now();
         const moisture = dev.owner === "A" ? 30.0 : 70.0;
@@ -177,12 +198,20 @@ async function run() {
         const dt = Date.now() - t0;
         if ((r.status === 202 || r.status === 200) && r.json?.event_id) {
           if (r.json?.duplicate) dupResponses++;
+          const srvId = r.json.event_id;
+          const srvMs = typeof r.json?.server_processing_ms === "number" ? r.json.server_processing_ms : null;
           if (dev.owner === "A") {
-            acceptedA.add(r.json.event_id);
+            if (acceptedIdsA.has(srvId)) serverEventIdCollisions++;
+            acceptedByKeyA.set(bizKey, srvId);
+            acceptedIdsA.add(srvId);
             ingestLatA.push(dt);
+            if (srvMs !== null) serverProcA.push(srvMs);
           } else {
-            acceptedB.add(r.json.event_id);
+            if (acceptedIdsB.has(srvId)) serverEventIdCollisions++;
+            acceptedByKeyB.set(bizKey, srvId);
+            acceptedIdsB.add(srvId);
             ingestLatB.push(dt);
+            if (srvMs !== null) serverProcB.push(srvMs);
           }
         } else if (r.status === 429) {
           if (dev.owner === "A") rateLimitedA++;
@@ -200,7 +229,7 @@ async function run() {
 
   // Wait up to 15s for outbox + Kafka + WS drain
   for (let i = 0; i < 30; i++) {
-    if (wsA.receivedIds.size >= acceptedA.size && wsB.receivedIds.size >= acceptedB.size) break;
+    if (wsA.receivedIds.size >= acceptedIdsA.size && wsB.receivedIds.size >= acceptedIdsB.size) break;
     await sleep(500);
   }
 
@@ -208,16 +237,22 @@ async function run() {
   wsA.ws.close();
   wsB.ws.close();
 
-  // Exact PostgreSQL ID-set reconciliation per tenant (PR17!)
-  const pgIdsA = queryPgEventIds(userA.tenantId, bootId);
-  const pgIdsB = queryPgEventIds(userB.tenantId, bootId);
+  // Exact PostgreSQL (receipts + raw + outbox) & WS ID-set reconciliation per tenant (PR17/PR19!)
+  const pgA = queryPgIdsForBoot(userA.tenantId, bootId);
+  const pgB = queryPgIdsForBoot(userB.tenantId, bootId);
 
-  const missingPgA = diffSets(acceptedA, pgIdsA);
-  const missingPgB = diffSets(acceptedB, pgIdsB);
-  const missingWsA = diffSets(acceptedA, wsA.receivedIds);
-  const missingWsB = diffSets(acceptedB, wsB.receivedIds);
-  const unacceptedNominalA = diffSets(nominalA, acceptedA);
-  const unacceptedNominalB = diffSets(nominalB, acceptedB);
+  const missingPgA = diffSets(acceptedIdsA, pgA.raw);
+  const missingPgB = diffSets(acceptedIdsB, pgB.raw);
+  const extraPgA = diffSets(pgA.raw, acceptedIdsA);
+  const extraPgB = diffSets(pgB.raw, acceptedIdsB);
+  const missingOutboxA = diffSets(acceptedIdsA, pgA.outbox);
+  const missingOutboxB = diffSets(acceptedIdsB, pgB.outbox);
+  const missingWsA = diffSets(acceptedIdsA, wsA.receivedIds);
+  const missingWsB = diffSets(acceptedIdsB, wsB.receivedIds);
+  const extraWsA = diffSets(wsA.receivedIds, acceptedIdsA);
+  const extraWsB = diffSets(wsB.receivedIds, acceptedIdsB);
+  const unacceptedNominalA = diffSets(nominalKeysA, acceptedByKeyA);
+  const unacceptedNominalB = diffSets(nominalKeysB, acceptedByKeyB);
 
   const isTls = API_ROOT.startsWith("https://") && WS_URL.startsWith("wss://");
   const report = {
@@ -229,39 +264,54 @@ async function run() {
     devicesB: countB,
     durationSec: DURATION_SEC,
     totalWallMs: totalRunMs,
+    serverEventIdCollisions,
     reconciliation: {
       tenantA: {
-        nominal: nominalA.size,
-        accepted: acceptedA.size,
-        persistedInPg: pgIdsA.size,
+        nominal: nominalKeysA.size,
+        accepted: acceptedIdsA.size,
+        receiptsInPg: pgA.receipts.size,
+        persistedInPg: pgA.raw.size,
+        outboxInPg: pgA.outbox.size,
         wsDeliveredUnique: wsA.receivedIds.size,
         wsDuplicateFrames: wsA.getDuplicates(),
         missingInPgCount: missingPgA.length,
+        extraInPgCount: extraPgA.length,
+        missingInOutboxCount: missingOutboxA.length,
         missingInWsCount: missingWsA.length,
+        extraInWsCount: extraWsA.length,
         unacceptedNominalCount: unacceptedNominalA.length,
         rateLimited: rateLimitedA,
         failed: failedA,
       },
       tenantB: {
-        nominal: nominalB.size,
-        accepted: acceptedB.size,
-        persistedInPg: pgIdsB.size,
+        nominal: nominalKeysB.size,
+        accepted: acceptedIdsB.size,
+        receiptsInPg: pgB.receipts.size,
+        persistedInPg: pgB.raw.size,
+        outboxInPg: pgB.outbox.size,
         wsDeliveredUnique: wsB.receivedIds.size,
         wsDuplicateFrames: wsB.getDuplicates(),
         missingInPgCount: missingPgB.length,
+        extraInPgCount: extraPgB.length,
+        missingInOutboxCount: missingOutboxB.length,
         missingInWsCount: missingWsB.length,
+        extraInWsCount: extraWsB.length,
         unacceptedNominalCount: unacceptedNominalB.length,
         rateLimited: rateLimitedB,
         failed: failedB,
       },
     },
     httpDuplicateResponses: dupResponses,
-    completenessPgPct: Number((((pgIdsA.size + pgIdsB.size) / Math.max(1, acceptedA.size + acceptedB.size)) * 100).toFixed(2)),
-    completenessWsPct: Number((((wsA.receivedIds.size + wsB.receivedIds.size) / Math.max(1, acceptedA.size + acceptedB.size)) * 100).toFixed(2)),
+    completenessPgPct: Number((((pgA.raw.size + pgB.raw.size) / Math.max(1, acceptedIdsA.size + acceptedIdsB.size)) * 100).toFixed(2)),
+    completenessWsPct: Number((((wsA.receivedIds.size + wsB.receivedIds.size) / Math.max(1, acceptedIdsA.size + acceptedIdsB.size)) * 100).toFixed(2)),
     crossTenantLeaks: wsA.getLeaks() + wsB.getLeaks(),
     ingestLatencyMs: {
       tenantA: { p50: pct(ingestLatA, 0.5), p95: pct(ingestLatA, 0.95), p99: pct(ingestLatA, 0.99) },
       tenantB: { p50: pct(ingestLatB, 0.5), p95: pct(ingestLatB, 0.95), p99: pct(ingestLatB, 0.99) },
+    },
+    serverProcessingMs: {
+      tenantA: { p50: pct(serverProcA, 0.5), p95: pct(serverProcA, 0.95), p99: pct(serverProcA, 0.99) },
+      tenantB: { p50: pct(serverProcB, 0.5), p95: pct(serverProcB, 0.95), p99: pct(serverProcB, 0.99) },
     },
     wsEndToEndLatencyMs: {
       tenantA: { p50: pct(wsA.e2eLatencies, 0.5), p95: pct(wsA.e2eLatencies, 0.95), p99: pct(wsA.e2eLatencies, 0.99) },
@@ -276,14 +326,18 @@ async function run() {
   fs.mkdirSync(outDir, { recursive: true });
   fs.writeFileSync(path.join(outDir, `load_${DEVICE_COUNT}dev_${DURATION_SEC}s.json`), JSON.stringify(report, null, 2));
 
-  // Strict PR17 failure assertions — never silently pass on dropped IDs or cross-tenant leaks!
+  // Strict PR17/PR19 failure assertions — never silently pass on dropped, extra, or colliding IDs!
   if (report.crossTenantLeaks > 0) throw new Error("FAIL: Cross-tenant WS leak detected under load!");
+  if (serverEventIdCollisions > 0) throw new Error(`FAIL: ${serverEventIdCollisions} duplicate server event_ids!`);
   if (failedA + failedB > 0) throw new Error(`FAIL: ${failedA + failedB} unexpected ingest failures!`);
-  if (missingPgA.length + missingPgB.length > 0) {
-    throw new Error(`FAIL: Missing accepted IDs in PostgreSQL (A=${missingPgA.length}, B=${missingPgB.length})!`);
+  if (missingPgA.length + missingPgB.length + extraPgA.length + extraPgB.length > 0) {
+    throw new Error(`FAIL: PG raw ID mismatch (missing A=${missingPgA.length},B=${missingPgB.length}; extra A=${extraPgA.length},B=${extraPgB.length})!`);
   }
-  if (missingWsA.length + missingWsB.length > 0) {
-    throw new Error(`FAIL: Missing accepted IDs on WebSocket (A=${missingWsA.length}, B=${missingWsB.length})!`);
+  if (missingOutboxA.length + missingOutboxB.length > 0) {
+    throw new Error(`FAIL: Missing outbox rows (A=${missingOutboxA.length}, B=${missingOutboxB.length})!`);
+  }
+  if (missingWsA.length + missingWsB.length + extraWsA.length + extraWsB.length > 0) {
+    throw new Error(`FAIL: WS ID mismatch (missing A=${missingWsA.length},B=${missingWsB.length}; extra A=${extraWsA.length},B=${extraWsB.length})!`);
   }
   if (unacceptedNominalA.length + unacceptedNominalB.length > 0) {
     throw new Error(`FAIL: Unaccepted nominal packets (A=${unacceptedNominalA.length}, B=${unacceptedNominalB.length})!`);

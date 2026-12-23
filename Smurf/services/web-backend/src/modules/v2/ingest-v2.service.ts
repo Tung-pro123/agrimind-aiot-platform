@@ -51,14 +51,16 @@ export class IngestV2Service {
   private readonly deviceBuckets = new Map<string, TokenBucket>();
   private readonly tenantBuckets = new Map<string, TokenBucket>();
 
-  // Lightweight runtime telemetry metrics (PR09)
+  // Lightweight runtime telemetry metrics (PR09 / PR19 / PR20)
   readonly stats = {
     accepted: 0,
     duplicates: 0,
     conflicts: 0,
     rejected: 0,
     rateLimited: 0,
+    outboxIntegrityErrors: 0,
     ingestLatenciesMs: [] as number[],
+    txLatenciesMs: [] as number[],
   };
 
   constructor(
@@ -552,8 +554,8 @@ export class IngestV2Service {
         const resolvedZoneId = bindingRes.rows[0] ? bindingRes.rows[0].zone_id : deviceRow.zone_id;
         const resolvedBindingVer = Number(bindingRes.rows[0]?.version ?? deviceRow.binding_version ?? 1);
 
-        // Idempotent receipt check with concurrency-safe ON CONFLICT DO NOTHING
-        const eventId = `evt-${deviceRow.device_id.slice(0, 8)}-${normalized.bootId}-${normalized.seq}`;
+        // Idempotent receipt check with concurrency-safe ON CONFLICT DO NOTHING (PR19 R10: globally unique UUID event_id!)
+        const candidateEventId = `evt-${randomUUID()}`;
         const insertReceipt = await client.query(
           `INSERT INTO ingest_receipts (
              tenant_id, source, device_id, boot_id, seq, event_id, payload_hash, transport, status, event_time, received_at
@@ -566,7 +568,7 @@ export class IngestV2Service {
             deviceRow.device_id,
             normalized.bootId,
             normalized.seq,
-            eventId,
+            candidateEventId,
             payloadHash,
             opts.transport,
             normalized.eventTimeIso,
@@ -605,6 +607,7 @@ export class IngestV2Service {
         }
 
         const receiptId = insertReceipt.rows[0].receipt_id as string;
+        const eventId = insertReceipt.rows[0].event_id as string;
 
         const eventV2 = {
           schema_version: 2,
@@ -688,13 +691,26 @@ export class IngestV2Service {
           ],
         );
 
-        // Transactional Outbox row — worker publishes to Redpanda telemetry.raw.v2
-        await client.query(
-          `INSERT INTO outbox (tenant_id, topic, partition_key, event_id, payload_json, status)
-           VALUES ($1,$2,$3,$4,$5::jsonb,'PENDING')
-           ON CONFLICT (event_id) DO NOTHING`,
-          [deviceRow.tenant_id, topicRawV2, partitionKey, eventId, JSON.stringify(eventV2)],
-        );
+        // Transactional Outbox row — PR19 R10: MUST insert exactly 1 outbox row per new receipt, NEVER silently ignore!
+        let outboxRes;
+        try {
+          outboxRes = await client.query(
+            `INSERT INTO outbox (tenant_id, topic, partition_key, event_id, payload_json, status)
+             VALUES ($1,$2,$3,$4,$5::jsonb,'PENDING')
+             RETURNING id`,
+            [deviceRow.tenant_id, topicRawV2, partitionKey, eventId, JSON.stringify(eventV2)],
+          );
+        } catch (outboxErr: any) {
+          this.stats.outboxIntegrityErrors++;
+          this.logger.error(
+            `PR19 outbox integrity violation for receipt=${receiptId} event_id=${eventId}: ${outboxErr?.message}`,
+          );
+          throw outboxErr;
+        }
+        if (outboxRes.rows.length !== 1) {
+          this.stats.outboxIntegrityErrors++;
+          throw new Error(`Outbox row not created for new receipt=${receiptId} event_id=${eventId}`);
+        }
 
         if (opts.credentialId) {
           await client.query(`UPDATE device_credentials SET last_used_at = now() WHERE credential_id = $1`, [
@@ -753,6 +769,7 @@ export class IngestV2Service {
           processing_state: kafkaReady ? 'QUEUED_FOR_STREAM' : 'SAVED_PENDING_STREAM',
           received_at: receivedAtIso,
           persisted_at: txResult.persistedAt,
+          server_processing_ms: elapsed,
           event: txResult.eventV2,
         },
       };

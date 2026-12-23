@@ -1,0 +1,39 @@
+{
+  "pr": "PR19",
+  "fix": "R10",
+  "beforeFixReproduction": {
+    "command": "node Smurf/tools/iot-v2-test/test_pr19_r10_collision.mjs",
+    "result": "FAIL: Case 1a event_id collision: both=evt-3db4256b-boot01-1",
+    "historicalDbProof": {
+      "receipts_total": 3663,
+      "distinct_receipt_event_ids": 3662,
+      "raw_total": 3663,
+      "outbox_total": 3662,
+      "collidedEventIds": [
+        {
+          "event_id": "evt-3db4256b-boot01-1",
+          "receipt_rows": 2,
+          "sources": ["test:3db4256b-e68c-42c5-a2d7-8da90e858a6c", "live:3db4256b-e68c-42c5-a2d7-8da90e858a6c"],
+          "origin": "Inserted during PR19 pre-fix reproduction test on isolated test DB; 0 collisions across all prior 3661 rows"
+        }
+      ],
+      "historicalRemediationProposal": "Do NOT auto-replay into live Kafka. For any historical duplicate event_id on production, generate a new UUID event_id for the unemitted receipt in a maintenance transaction (updating ingest_receipts and telemetry_raw together), log to audit_events, and keep rollback backup via pg_dump before running."
+    }
+  },
+  "afterFixVerification": {
+    "casesPassed": [
+      "Case 1a: test -> live same (device, boot01, seq=1) => 2 distinct UUID event_ids, 2 receipts, 2 telemetry_raw, 2 outbox; live connectivity stays WAITING_FIRST_SAMPLE after web test",
+      "Case 1b: live -> test reverse order (boot02, seq=1) => 2 distinct UUID event_ids, 2 receipts, 2 telemetry_raw, 2 outbox",
+      "Case 2: two distinct devices sharing identical 8-char UUID prefix => 2 distinct UUID event_ids, 2 receipts, 2 raw, 2 outbox",
+      "Case 3: two concurrent identical requests => 1x 202 + 1x 200 returning identical UUID event_id, 1 receipt, 1 raw, 1 outbox",
+      "Case 4: HTTPS -> MQTT replay (same source=live) => 200 duplicate with identical event_id (0 new rows); different value => 409 Conflict"
+    ],
+    "e2eTwoSessions": "12/12 PASS",
+    "load10DevReconciliation": {
+      "nominalA": 120, "acceptedA": 120, "receiptsA": 120, "rawA": 120, "outboxA": 120, "wsA": 120,
+      "nominalB": 30, "acceptedB": 30, "receiptsB": 30, "rawB": 30, "outboxB": 30, "wsB": 30,
+      "serverEventIdCollisions": 0, "missingOrExtra": 0
+    }
+  },
+  "recordedAt": "2026-12-23T11:13:00Z"
+}
