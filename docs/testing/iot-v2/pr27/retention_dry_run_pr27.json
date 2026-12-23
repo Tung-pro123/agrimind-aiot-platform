@@ -1,0 +1,72 @@
+{
+  "pr": "PR22",
+  "mode": "DRY_RUN_COUNT_ONLY_READ_ONLY",
+  "autoPurgeEnabled": false,
+  "note": "No rows deleted. Retention policy requires formal approval before enabling scheduled deletion.",
+  "tables": [
+    {
+      "table": "telemetry_raw",
+      "timestampColumn": "received_at",
+      "total": 23949,
+      "lt7d": 23949,
+      "d7_to_30d": 0,
+      "d30_to_90d": 0,
+      "gt90d": 0
+    },
+    {
+      "table": "ingest_receipts",
+      "timestampColumn": "received_at",
+      "total": 23949,
+      "lt7d": 23949,
+      "d7_to_30d": 0,
+      "d30_to_90d": 0,
+      "gt90d": 0
+    },
+    {
+      "table": "outbox",
+      "timestampColumn": "created_at",
+      "total": 23948,
+      "lt7d": 23948,
+      "d7_to_30d": 0,
+      "d30_to_90d": 0,
+      "gt90d": 0
+    },
+    {
+      "table": "telemetry_windows",
+      "timestampColumn": "window_end",
+      "total": 3427,
+      "lt7d": 3427,
+      "d7_to_30d": 0,
+      "d30_to_90d": 0,
+      "gt90d": 0
+    },
+    {
+      "table": "alerts",
+      "timestampColumn": "last_seen_at",
+      "total": 28,
+      "lt7d": 28,
+      "d7_to_30d": 0,
+      "d30_to_90d": 0,
+      "gt90d": 0
+    },
+    {
+      "table": "rejected_events",
+      "timestampColumn": "created_at",
+      "total": 17,
+      "lt7d": 17,
+      "d7_to_30d": 0,
+      "d30_to_90d": 0,
+      "gt90d": 0
+    },
+    {
+      "table": "audit_events",
+      "timestampColumn": "created_at",
+      "total": 1051,
+      "lt7d": 1051,
+      "d7_to_30d": 0,
+      "d30_to_90d": 0,
+      "gt90d": 0
+    }
+  ],
+  "recordedAt": "2026-12-23T12:32:51.032Z"
+}

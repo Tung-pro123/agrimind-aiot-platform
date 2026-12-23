@@ -141,3 +141,61 @@ Mốc gốc trước đợt này: `71d96eb`. Giữ nguyên toàn bộ báo cáo 
 1. **T16 — Phần cứng ESP32 vật lý thật:** Chưa nạp firmware và thử mất Wi-Fi/mất điện trên bo mạch thật (chưa có thiết bị vật lý gắn kèm).
 2. **T18 dài hạn & quy mô lớn:** Chưa chạy giữ tải **100 thiết bị + 50 trình duyệt thật trong 30 phút (180.000 mẫu)**, **8 giờ**, và mốc khảo sát **1.000 thiết bị**.
 3. **TLS tên miền công khai Internet & Chính sách xóa tự động:** TLS mới xác minh với CA thử cục bộ; tính năng tự xóa dữ liệu cũ cố tình chưa bật khi chưa có chính sách lưu giữ được phê duyệt.
+
+---
+
+## 8. Đợt cập nhật sau PR22 (PR23–PR27 · Sửa R11–R14, AI Ollama từ trình duyệt, Bộ đối soát hằng RAM & Khôi phục hậu PR24)
+
+Mốc gốc trước đợt này: `fed5465`. Toàn bộ kiểm thử độc lập của Codex (`review_stream_cases.py`, `review_pr18_recovery.py`, `review_pr23_stream.py`, `review_pr23_alert_pg.ps1`, `review_late_pg.ps1`, `review_mqtt_ack.py`) được chạy nguyên vẹn không sửa assertion.
+
+### 8.1 Đối chứng Trước / Sau R11–R14 và Hồi quy toàn phần R01–R14
+
+| Mã / Bộ kiểm thử | Trước PR23 (`fed5465`) | Sau PR23–PR27 | Commit & Bằng chứng |
+| --- | --- | --- | --- |
+| `review_pr23_stream.py` (`R11–R14`) | **Lỗi 0/4** (`RAIN OPEN` sót, `STORM` mở trên mẫu cũ 1h, giờ đếm `251`, giờ im lặng trả `[]`) | **Đạt 4/4** (`OK` trong `0,628s`) | `1384a15`, `996bcf0`, [pr24_evidence.json](pr24/pr24_evidence.json) |
+| `review_pr23_alert_pg.ps1` (`R11` PG 16 tạm) | **Lỗi** (`[('RAIN', 'OPEN'), ('STORM', 'CLOSED')]`) | **Đạt** (`2 OPEN RAIN`, `5 CLOSE RAIN`, `5 OPEN STORM`, `7 CLOSE STORM` → `[('RAIN', 'CLOSED'), ('STORM', 'CLOSED')]`) | `1384a15`, [pr23_e2e_evidence.json](pr23/pr23_e2e_evidence.json) |
+| PR23 E2E HTTP → Stream → PG → WSS → Chrome Dashboard & AI (`test_pr23_e2e_alerts.mjs`) | Chưa có | **Đạt:** 3 mẫu bão cũ 1h báo `Dữ liệu cũ` trên Web/AI & 0 cảnh báo mở; chuỗi `RAIN → ACK (vẫn OPEN) → 2 STORM (chưa nâng) → 3 STORM (CLOSE RAIN LEVEL_CHANGED giữ ack_at + OPEN STORM) → 2 NORMAL` cho 0 cảnh báo mở trên PG, API & Chrome DOM | `1384a15`, [pr23_e2e_evidence.json](pr23/pr23_e2e_evidence.json) |
+| PR24 Checkpoint v3 (`SeqIntervalSet`) & T09 2 phân vùng sống (`test_pr18_live_2part.py`) | Checkpoint 600s = `931 KB`, toàn cục 20k khóa | **Đạt:** Checkpoint 600s giảm còn **`563 KB` (`10,82 ms`, -90% so với trước PR20)**; 100 thiết bị x 300s = `2,60 MB` / RAM `11,47 MB`; T09 2 phân vùng/2 worker đạt `60/60`, 0 cảnh báo lặp, tương thích ngược `v1/v2` | `996bcf0`, [pr24_evidence.json](pr24/pr24_evidence.json) |
+| **Hồi quy toàn bộ R01–R10 & Nền tảng** | — | **Đạt toàn bộ:** `run_t00.mjs` **12/12**, Stream `unittest discover` **29/29**, `review_stream_cases.py` **5/5**, `review_pr18_recovery.py` **3/3**, `review_late_pg.ps1` (`60/30.0`), `review_mqtt_ack.py` (`120/121/2`), `test_pr13_retry.py` **5/5**, `test_pr19_r10_collision.mjs` **4/4**, Agent-Core `pytest` **225 passed / 3 skipped**, `tsc --noEmit` 2 web = `0 lỗi`, demo cũ `8000` = `HTTP 200` | Nhật ký hồi quy PR27 |
+
+### 8.2 Kết quả PR25 — AI Ollama thật (`qwen2.5:7b`) từ trình duyệt Chrome Dashboard
+
+Cấu hình thử cô lập: `docs/engineering/compose.v2-ollama.override.yaml` (bản mặc định `compose.v2-test.yaml` giữ nguyên `LLM_PROFILE=disabled`; `fuzzy-agent` và `ai-agent` giữ tắt hoàn toàn).
+
+| Kịch bản (`test_pr25_dashboard_ollama_e2e.mjs`) | Mã tương quan | Ảnh nhanh số đo (Stage 1) | Hoàn tất LLM (Stage 2) | Trích dẫn & Cách ly | Trạng thái |
+| --- | --- | ---: | ---: | --- | --- |
+| Lượt lạnh từ Chrome Dashboard (`qwen2.5:7b` sau `keep_alive=0`) | `ui-my03izff-83l3c` | **`129 ms`** (có nút Hủy) | **`66.054 ms`** (`llm_generated_grounded`, `ACTIVE`) | `3` trích dẫn, chứa số đo `31.5%`, `0` rò rỉ B | **Đạt** |
+| Lượt nóng từ Chrome Dashboard | `ui-my03keex-04a1x` | **`260 ms`** (có nút Hủy) | **`40.206 ms`** (`llm_generated_grounded`, `ACTIVE`) | `3` trích dẫn, chứa số đo `31.5%`, `0` rò rỉ B | **Đạt** |
+| Nhấn Hủy giữa lúc chờ LLM + hỏi câu Q2 trực tiếp | — | — | `Đã hủy lượt hỏi AI` → Q2 không bị Q1 ghi đè | `staleOverwriteBlocked: true` | **Đạt** |
+| 2 người dùng hỏi đồng thời + thu hồi quyền A sau 1,5s | `conc-a-*` / `conc-b-*` | — | A nhận **`HTTP 403`**; B đạt **`HTTP 201` `llm_generated_grounded`** (`ollama_ms=87.868 ms`) | B có `3` trích dẫn, `0` rò rỉ A | **Đạt** |
+| Tắt Ollama về `LLM_PROFILE=disabled` | — | `186 ms` (`grounded_deterministic_llm_off`) | Ingest vẫn `HTTP 202`, cảnh báo & web bình thường | `llm_enabled: false` | **Đạt** |
+
+Bằng chứng đã lọc sạch nội dung tài liệu riêng: [pr25_dashboard_ollama_evidence.json](pr25/pr25_dashboard_ollama_evidence.json).
+
+### 8.3 Kết quả PR26 — Bộ đối soát phân trang hằng RAM, Tối ưu 50 WS và Chạy duy trì 120s
+
+- **Kiểm thử bộ đối soát bộ dữ liệu lớn (`test_pr26_reconciler_scale.mjs`):** **250.000 sự kiện** (50 lô x 5.000, 302 trang keyset) hoàn tất trong **`485 ms`**, phát hiện chính xác 60 thiếu raw / 3 thừa outbox / 2 trùng receipts / 5 thiếu WS / 4 thừa WS / 7 trùng frame WS, bỏ qua 100 lượt gửi lại HTTP hợp lệ (không đếm trùng nghiệp vụ), giới hạn log sai lệch đúng 50 mẫu và kiểm chứng lưu/đọc checkpoint ([reconciler_250k_scale_test.json](pr26/reconciler_250k_scale_test.json)).
+- **Đối chứng tối ưu điểm nghẽn thật (100 thiết bị @ 1 Hz + 50 WS đồng thời + 1 Chrome DOM thật):**
+  - *Trước tối ưu PR26:* `workerPool.waitMsP95 = 586 ms`, `serverPersist p95 = 1.075 / 795 ms`, `WS p95 = 2.250 / 2.475 ms`, `Chrome DOM p95 = 5.374 ms` (do `EventsGateway` gọi SQLite đồng bộ `2.600 lần/giây` trên event loop và `ingestByHttpsKey` mượn `workerPool` 2 lần/gói).
+  - *Sau tối ưu (`session.ts` cache 1s có hủy tức thì, `events.gateway.ts` chỉ mục theo tenant + khử trùng cookie/frame, `ingest-v2.service.ts` gộp 1 lần mượn `workerPool`, `PG_WORKER_POOL_MAX=48`):*
+
+| Kịch bản (`STRICT_ACCEPTANCE=1`, `http_ws_loopback_NOT_TLS`) | Mẫu đối soát | Đủ PG / WS & Rò rỉ | Lịch gửi p95 | Server Persist p95 (A / B) | WS E2E p95 (A / B) | Chrome DOM p95 / p99 | Cảnh báo | Bằng chứng |
+| --- | ---: | --- | ---: | --- | --- | --- | ---: | --- |
+| 10 thiết bị · 15s (`a_first` / `reverse`) | 150 / 150 | **100% / 0** | `28 / 49 ms` | `67/33` · `26/32 ms` | `1.675` · `1.854 ms` | `1.708` · `1.887 ms` | `89 / 70 ms` | [load_10dev_a_first.json](pr26/load_10dev_a_first.json) |
+| 100 thiết bị · 15s · **50 WS + 1 Chrome** (`a_first`) | 1.500 | **100% / 0** | `11 ms` | **`170 / 170 ms`** | **`250 / 205 ms`** | **`1.511 / 1.511 ms`** | `326 ms` | [load_100dev_15s_a_first.json](pr26/load_100dev_15s_a_first.json) |
+| 100 thiết bị · 15s · **50 WS + 1 Chrome** (`reverse`) | 1.500 | **100% / 0** | `14 ms` | **`130 / 110 ms`** | **`155 / 205 ms`** | **`429 / 429 ms`** | `171 ms` | [load_100dev_15s_reverse.json](pr26/load_100dev_15s_reverse.json) |
+| **100 thiết bị · 120s duy trì** (2 lô 60s, **50 WS + 1 Chrome**) | **12.000** | **100% / 0** | **`14 ms`** | **`125 / 145 ms`** | **`195 / 200 ms`** (`p99 265/250`) | **`565 / 575 ms`** (108 mẫu) | **`339 ms`** | [load_100dev_120s_sustained.json](pr26/load_100dev_120s_sustained.json) |
+
+- **Tài nguyên & Dung lượng đo thực tế trên bài 120s (100 thiết bị @ 1 Hz):** `outboxPending = 0` suốt 2 lô, Python stream checkpoint age = `0,32s–1,32s` (`offset 11.947 → 23.947`), tốc độ tăng PostgreSQL = **`32,71 MB/phút` ≈ `1,96 GB/giờ` ≈ `15,3 GB / 8 giờ`** (tính cả hàng `outbox` trạng thái `PUBLISHED`, `telemetry_raw`, `ingest_receipts` và chỉ mục).
+
+### 8.4 Kết quả PR27 — Khôi phục hậu PR24, Lưu giữ chỉ đọc & Tách biệt TLS
+
+- **Khôi phục hậu PR24 vs Luồng liên tục (`test_pr27_restore_parity.mjs`):** `pg_dump` **`40,68 MB`** (`1.622 ms`) → khôi phục trên PostgreSQL 16 sạch (`4.251 ms`) khớp 10/10 bảng (`23.949` `telemetry_raw`/`ingest_receipts`, `23.948` `outbox`, `3.327` `telemetry_windows`, `28` `alerts`, `0` nhóm cảnh báo mở mâu thuẫn), RLS `agrimind_app` = `0` rò rỉ. Nạp checkpoint **v3** (`offset=23947`) từ DB khôi phục và đối chiếu song song với luồng liên tục đạt **100% khớp** chuỗi cảnh báo (`OPEN RAIN → CLOSE RAIN LEVEL_CHANGED → OPEN STORM → CLOSE STORM RECOVERED`), cửa sổ phút (`60`) và cửa sổ giờ im lặng (`66`), kèm chèn tiếp `receipts`/`raw`/`outbox` sau khôi phục ([t20_post_pr24_restore_parity.json](pr27/t20_post_pr24_restore_parity.json)).
+- **Chính sách lưu giữ chỉ đọc (`retention_dry_run.mjs`):** `autoPurgeEnabled=false`, 0 hàng bị xóa ([retention_dry_run_pr27.json](pr27/retention_dry_run_pr27.json)).
+- **Tách riêng TLS cục bộ vs Internet:** TLS 1.3 trên CA thử cục bộ (`127.0.0.1:18443`, `TLS_AES_256_GCM_SHA384`) **Đạt**; TLS tên miền Internet công khai **Chưa chạy** (không tự mở cổng công khai).
+
+### 8.5 Danh mục CHƯA KIỂM CHỨNG sau PR27 (trung thực giữ nguyên trạng thái mở)
+
+1. **T16 — Phần cứng ESP32 vật lý thật:** Chưa có bo mạch vật lý gắn kèm nên **CHƯA CHẠY**.
+2. **T18 bài chạy dài & quy mô lớn:** Chưa chạy đủ tường đồng hồ **30 phút (180.000 mẫu)**, **8 giờ (2.880.000 mẫu, dự kiến ~15,3 GB đĩa PG)**, **50 tiến trình trình duyệt Chrome thật đồng thời** (đã chạy 50 WS xác thực + 1 Chrome DOM thật) và mốc khảo sát **1.000 thiết bị**.
+3. **TLS Internet công khai & Tự xóa dữ liệu hết hạn:** Chưa triển khai chứng chỉ tên miền công khai và chưa bật auto-purge khi chưa có quyết định phê duyệt chính sách lưu giữ.
