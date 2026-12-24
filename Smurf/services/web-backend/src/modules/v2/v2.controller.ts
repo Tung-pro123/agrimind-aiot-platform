@@ -841,7 +841,7 @@ export class V2Controller {
     // Build strictly tenant-scoped live snapshot from PostgreSQL RLS (NEVER shared FarmStateStore!)
     const context = await this.pg.withTenant(tenantId, async client => {
       const latest = await client.query(
-        `SELECT d.device_id, d.display_code, d.name, d.device_type, d.sample_interval_sec,
+        `SELECT d.device_id, d.zone_id, d.display_code, d.name, d.device_type, d.sample_interval_sec,
                 f.name AS farm_name, z.name AS zone_name,
                 lt.event_time, lt.received_at, lt.metrics_json,
                 cp.crop_name, cp.stage, cp.soil_min, cp.soil_max, cp.air_temp_min, cp.air_temp_max,
@@ -928,6 +928,7 @@ export class V2Controller {
           user_id: String(user.id),
           perm_version: permVersion,
           question,
+          zone_id: typeof body?.zoneId === 'string' && body.zoneId.trim() ? body.zoneId.trim() : null,
           fast_only: fastOnly,
           correlation_id: correlationId,
           llm_timeout_sec: agentLlmSec,

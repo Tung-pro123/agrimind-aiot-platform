@@ -47,6 +47,7 @@ class AskV2Request(BaseModel):
     user_id: str = Field(..., min_length=1, max_length=64)
     perm_version: int = Field(default=1, ge=1)
     question: str = Field(..., min_length=2, max_length=1500)
+    zone_id: str | None = Field(default=None, max_length=64)
     fast_only: bool = False
     correlation_id: str | None = Field(default=None, max_length=96)
     llm_timeout_sec: float | None = Field(default=None, ge=1.0, le=180.0)
@@ -108,6 +109,71 @@ def _require_internal_token(token: str | None) -> None:
         raise HTTPException(status_code=401, detail="Invalid internal service token")
 
 
+_METRIC_LABELS_VI: dict[str, tuple[str, str]] = {
+    "soil_moisture_pct": ("Độ ẩm đất", "%"),
+    "soil_temperature_c": ("Nhiệt độ đất", "°C"),
+    "air_temperature_c": ("Nhiệt độ không khí", "°C"),
+    "air_humidity_pct": ("Độ ẩm không khí", "%"),
+    "rainfall_mm_h": ("Lượng mưa", " mm/h"),
+    "wind_speed_m_s": ("Tốc độ gió", " m/s"),
+    "flow_rate_l_m": ("Lưu lượng", " L/phút"),
+    "power_w": ("Công suất", " W"),
+    "ph": ("Độ pH", ""),
+    "tank_level_pct": ("Mực nước bồn", "%"),
+    "lux": ("Cường độ ánh sáng", " lux"),
+}
+
+
+def _format_metrics_vi(metrics: dict[str, Any]) -> str:
+    if not metrics:
+        return "Chưa có số đo thực (thiếu dữ liệu từ cảm biến)"
+    parts: list[str] = []
+    for k, v in metrics.items():
+        lbl, unit = _METRIC_LABELS_VI.get(k, (k, ""))
+        parts.append(f"{lbl} {v}{unit} ({k}={v})")
+    return ", ".join(parts)
+
+
+def _detect_ambiguous_zone(
+    question: str,
+    evidence_devices: list[dict[str, Any]],
+    selected_zone_id: str | None,
+) -> tuple[bool, list[str]]:
+    if selected_zone_id:
+        return False, []
+    distinct_zones: list[str] = []
+    for d in evidence_devices:
+        z = (d.get("zone_name") or "").strip()
+        if z and z != "Chưa gán khu" and z not in distinct_zones:
+            distinct_zones.append(z)
+    if len(distinct_zones) < 2:
+        return False, []
+    q_low = (question or "").lower()
+    # Check if user explicitly named one of the zones (prefer longer zone names first to avoid "Khu A" matching "Khu A2")
+    sorted_zones = sorted(distinct_zones, key=len, reverse=True)
+    matched_zones: list[str] = []
+    remaining_q = q_low
+    for z in sorted_zones:
+        zl = z.lower()
+        if zl in remaining_q:
+            matched_zones.append(z)
+            remaining_q = remaining_q.replace(zl, " ")
+    if len(matched_zones) == 1:
+        return False, []
+    ambiguous_markers = (
+        "khu này",
+        "khu vực này",
+        "vườn này",
+        "ở đây",
+        "cần kiểm tra",
+        "vì sao khu",
+        "tại sao khu",
+    )
+    if any(m in q_low for m in ambiguous_markers):
+        return True, distinct_zones
+    return False, []
+
+
 def _build_device_evidence(farm_snapshot: dict[str, Any]) -> tuple[list[str], list[dict[str, Any]]]:
     lines: list[str] = []
     evidence_devices: list[dict[str, Any]] = []
@@ -128,7 +194,9 @@ def _build_device_evidence(farm_snapshot: dict[str, Any]) -> tuple[list[str], li
                 verdict = f" → CAO hơn ngưỡng {d['crop_name']} ({lo}–{hi}%)"
             else:
                 verdict = f" → TRONG KHOẢNG ngưỡng {d['crop_name']} ({lo}–{hi}%)"
-        metric_str = ", ".join(f"{k}={v}" for k, v in metrics.items()) if metrics else "Chưa có số đo"
+        elif soil is not None and not d.get("crop_name"):
+            verdict = " → Chưa có hồ sơ cây trồng (chưa đủ ngưỡng để đánh giá cao/thấp; giữ nguyên số đo trực tiếp)"
+        metric_str = _format_metrics_vi(metrics)
         age_sec = d.get("age_sec")
         is_stale = bool(d.get("is_stale"))
         if age_sec is None and isinstance(ev_time, str) and ev_time and ev_time != "chưa có mẫu":
@@ -151,6 +219,7 @@ def _build_device_evidence(farm_snapshot: dict[str, Any]) -> tuple[list[str], li
         )
         evidence_devices.append({
             "device_id": d.get("device_id"),
+            "zone_id": d.get("zone_id"),
             "display_code": display,
             "zone_name": zone_name,
             "farm_name": farm_name,
@@ -237,15 +306,25 @@ def build_rag_v2_router(
 
             dev_lines, evidence_devices = _build_device_evidence(body.farm_snapshot)
             open_alerts = body.farm_snapshot.get("openAlerts") or []
+            needs_zone_clarification, ambiguous_zones = _detect_ambiguous_zone(
+                body.question, evidence_devices, body.zone_id
+            )
             llm_profile = os.getenv("LLM_PROFILE", "disabled").strip().lower()
             llm_disabled = llm_profile in ("disabled", "none", "off") or llm_client is None
 
             # Always prepare deterministic grounded assembly as baseline & safe fallback
             deterministic_parts: list[str] = []
+            if needs_zone_clarification:
+                zones_joined = ", ".join(ambiguous_zones)
+                deterministic_parts.append(
+                    f"Cần làm rõ khu trồng trước khi kết luận: Không gian của bạn hiện có {len(ambiguous_zones)} khu "
+                    f"({zones_joined}) với dữ liệu/ngưỡng riêng. Vui lòng nêu rõ tên khu bạn muốn hỏi; "
+                    f"tóm tắt từng khu bên dưới (AgriMind chỉ khuyến nghị kiểm tra, không tự điều khiển tưới):"
+                )
             if dev_lines:
                 deterministic_parts.append("Dữ liệu cảm biến trực tiếp trong không gian của bạn:\n" + "\n".join(dev_lines))
             else:
-                deterministic_parts.append("Không gian của bạn chưa có thiết bị cảm biến nào có dữ liệu trực tiếp.")
+                deterministic_parts.append("Không gian của bạn chưa có thiết bị cảm biến nào có dữ liệu trực tiếp (thiếu dữ liệu, không tự suy đoán).")
 
             if open_alerts:
                 alert_lines = [
@@ -293,10 +372,19 @@ def build_rag_v2_router(
             )
 
             if not llm_disabled and not body.fast_only:
+                clarify_rule = (
+                    f" BẮT BUỘC hỏi làm rõ người dùng muốn xem khu nào trong danh sách ({', '.join(ambiguous_zones)}) "
+                    "trước khi kết luận cuối cùng, đồng thời tóm tắt số đo và khoảng ngưỡng riêng của từng khu."
+                    if needs_zone_clarification
+                    else ""
+                )
                 system_prompt = (
                     "Bạn là trợ lý nông nghiệp AgriMind v2. CHỈ trả lời bằng tiếng Việt dựa trên dữ liệu cảm biến, "
                     "cảnh báo và trích dẫn tài liệu được cung cấp bên dưới cho đúng chủ trang trại này. "
-                    "KHÔNG bịa số đo, KHÔNG suy đoán dữ liệu ngoài ngữ cảnh, luôn ghi rõ giá trị, thời điểm đo và khu trồng."
+                    "KHÔNG bịa số đo, KHÔNG suy đoán dữ liệu ngoài ngữ cảnh; luôn ghi rõ tên khu, giá trị kèm đơn vị (%, °C...), "
+                    "giờ đo và khoảng áp dụng của hồ sơ cây (hoặc nêu rõ nếu chưa gắn hồ sơ / dữ liệu cũ / thiếu mẫu). "
+                    "KHÔNG tự động điều khiển tưới hay máy bơm — chỉ khuyến nghị người quản lý kiểm tra."
+                    + clarify_rule
                 )
                 user_prompt = (
                     f"Câu hỏi: {body.question}\n\n"
@@ -395,6 +483,9 @@ def build_rag_v2_router(
                 "llm_status": llm_status,
                 "llm": llm_meta or None,
                 "confidence": confidence,
+                "needs_zone_clarification": needs_zone_clarification,
+                "ambiguous_zones": ambiguous_zones,
+                "auto_irrigation_triggered": False,
                 "answer_vi": final_answer,
                 "citations": citations,
                 "evidence": {
