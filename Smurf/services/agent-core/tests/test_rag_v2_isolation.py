@@ -220,6 +220,112 @@ class RagV2PR16Tests(unittest.TestCase):
             )
             self.assertEqual(ok_b.status_code, 200)
 
+    def test_6_pr37_ambiguous_multi_zone_missing_profile_and_stale_data(self):
+        """PR37: Ambiguous 'khu này' asks clarification across 2 zones, includes units, handles missing profile & 1-hour stale data."""
+        snapshot_two_zones = {
+            "devices": [
+                {
+                    "device_id": "dev-A1",
+                    "zone_id": "z-a1",
+                    "display_code": "Độ ẩm 01",
+                    "zone_name": "Khu A",
+                    "farm_name": "Vườn A",
+                    "event_time": "2026-12-24T08:00:00Z",
+                    "age_sec": 5,
+                    "is_stale": False,
+                    "metrics_json": {"soil_moisture_pct": 30.0},
+                    "crop_name": "Cà chua",
+                    "soil_min": 45.0,
+                    "soil_max": 65.0,
+                },
+                {
+                    "device_id": "dev-A2",
+                    "zone_id": "z-a2",
+                    "display_code": "Độ ẩm 02",
+                    "zone_name": "Khu A2",
+                    "farm_name": "Vườn A",
+                    "event_time": "2026-12-24T08:00:00Z",
+                    "age_sec": 5,
+                    "is_stale": False,
+                    "metrics_json": {"soil_moisture_pct": 30.0},
+                    "crop_name": "Nha đam",
+                    "soil_min": 20.0,
+                    "soil_max": 40.0,
+                },
+            ],
+            "openAlerts": [],
+        }
+        with patch.dict(os.environ, {"INTERNAL_SERVICE_TOKEN": TOKEN, "LLM_PROFILE": "disabled"}):
+            c = self._client()
+            # 1. Ambiguous question "Vì sao khu này cần kiểm tra?" must ask clarification
+            r_amb = c.post(
+                "/api/v2/rag/ask",
+                headers={"X-Internal-Service-Token": TOKEN},
+                json={
+                    "tenant_id": "tenant-A",
+                    "user_id": "1",
+                    "question": "Vì sao khu này cần kiểm tra?",
+                    "farm_snapshot": snapshot_two_zones,
+                },
+            )
+            self.assertEqual(r_amb.status_code, 200)
+            b_amb = r_amb.json()
+            self.assertTrue(b_amb["needs_zone_clarification"])
+            self.assertEqual(b_amb["ambiguous_zones"], ["Khu A", "Khu A2"])
+            self.assertFalse(b_amb["auto_irrigation_triggered"])
+            self.assertIn("Cần làm rõ khu trồng", b_amb["answer_vi"])
+            self.assertIn("Độ ẩm đất 30.0%", b_amb["answer_vi"])
+            self.assertIn("45.0–65.0%", b_amb["answer_vi"])
+            self.assertIn("20.0–40.0%", b_amb["answer_vi"])
+
+            # 2. Specific question naming "Khu A2" must NOT trigger ambiguity
+            r_spec = c.post(
+                "/api/v2/rag/ask",
+                headers={"X-Internal-Service-Token": TOKEN},
+                json={
+                    "tenant_id": "tenant-A",
+                    "user_id": "1",
+                    "question": "Vì sao Khu A2 có độ ẩm 30% vẫn ổn?",
+                    "farm_snapshot": snapshot_two_zones,
+                },
+            )
+            self.assertEqual(r_spec.status_code, 200)
+            self.assertFalse(r_spec.json()["needs_zone_clarification"])
+
+            # 3. Missing crop profile + 1-hour stale reading preserves sensor value & states limitations
+            snap_edge = {
+                "devices": [{
+                    "device_id": "dev-edge",
+                    "zone_id": "z-edge",
+                    "display_code": "Độ ẩm 01",
+                    "zone_name": "Khu Mới",
+                    "farm_name": "Vườn A",
+                    "event_time": "2026-12-24T07:00:00Z",
+                    "age_sec": 3600,
+                    "is_stale": True,
+                    "metrics_json": {"soil_moisture_pct": 30.0},
+                    "crop_name": None,
+                    "soil_min": None,
+                    "soil_max": None,
+                }],
+                "openAlerts": [],
+            }
+            r_edge = c.post(
+                "/api/v2/rag/ask",
+                headers={"X-Internal-Service-Token": TOKEN},
+                json={
+                    "tenant_id": "tenant-A",
+                    "user_id": "1",
+                    "question": "Đánh giá độ ẩm đất Khu Mới giúp tôi",
+                    "farm_snapshot": snap_edge,
+                },
+            )
+            self.assertEqual(r_edge.status_code, 200)
+            ans_edge = r_edge.json()["answer_vi"]
+            self.assertIn("Độ ẩm đất 30.0%", ans_edge)
+            self.assertIn("Chưa có hồ sơ cây trồng", ans_edge)
+            self.assertIn("DỮ LIỆU CŨ", ans_edge)
+
 
 if __name__ == "__main__":
     unittest.main()
