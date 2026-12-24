@@ -71,6 +71,15 @@ interface AlertV2 {
   evidence_json?: Record<string, any> | null;
 }
 
+interface ZoneOptionV2 {
+  zoneId: string;
+  zoneName: string;
+  farmId: string;
+  farmName: string;
+  cropName?: string | null;
+  soilRange?: [number, number] | null;
+}
+
 const CLOSE_REASON_LABELS: Record<string, string> = {
   RECOVERED: "Đã hồi phục",
   LEVEL_CHANGED: "Chuyển mức cảnh báo",
@@ -100,22 +109,26 @@ export default function MultiTenantDashboard({
 }) {
   const { user } = useAuth();
   const [devices, setDevices] = useState<LatestDeviceV2[]>([]);
+  const [zonesCatalog, setZonesCatalog] = useState<ZoneOptionV2[]>([]);
   const [alerts, setAlerts] = useState<AlertV2[]>([]);
   const [selectedId, setSelectedId] = useState<string>("");
   const [history, setHistory] = useState<any[]>([]);
   const [error, setError] = useState<string | null>(null);
 
-  // Scoped AI Q&A state (PR25: two-stage immediate sensor snapshot -> optional LLM explain, cancel, stale guard)
+  // Scoped AI Q&A state (PR25/PR38/PR39: explicit zone scoping, two-stage immediate sensor snapshot -> optional LLM explain, cancel, stale guard)
+  const [selectedAiZoneId, setSelectedAiZoneId] = useState<string>("");
   const [aiQuestion, setAiQuestion] = useState("Độ ẩm đất hiện tại của tôi là bao nhiêu, đo khi nào, ở khu nào?");
   const [aiAnswer, setAiAnswer] = useState<any>(null);
+  const [aiSampleDriftNote, setAiSampleDriftNote] = useState<string | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiStage, setAiStage] = useState<"idle" | "fetching_snapshot" | "waiting_llm" | "cancelled" | "timeout_fallback" | "done" | "error">("idle");
   const [aiCorrelationId, setAiCorrelationId] = useState<string>("");
   const aiAbortRef = useRef<AbortController | null>(null);
   const aiReqTokenRef = useRef<number>(0);
   const activeTenantRef = useRef<string | null>(null);
+  const activeAiZoneRef = useRef<string>("");
 
-  // Cancel any in-flight AI request & purge ALL previous tenant state immediately on account switch/logout (PR25/PR30)!
+  // Cancel any in-flight AI request & purge ALL previous tenant state immediately on account switch/logout (PR25/PR30/PR38)!
   useEffect(() => {
     const nextTenant = user?.tenantId || null;
     if (activeTenantRef.current !== null && activeTenantRef.current !== nextTenant) {
@@ -123,9 +136,13 @@ export default function MultiTenantDashboard({
       aiAbortRef.current?.abort();
       aiAbortRef.current = null;
       setAiAnswer(null);
+      setAiSampleDriftNote(null);
       setAiLoading(false);
       setAiStage("idle");
       setAiCorrelationId("");
+      setSelectedAiZoneId("");
+      activeAiZoneRef.current = "";
+      setZonesCatalog([]);
       setDevices([]);
       setAlerts([]);
       setHistory([]);
@@ -202,10 +219,32 @@ export default function MultiTenantDashboard({
 
   const loadSnapshot = useCallback(async () => {
     try {
-      const [latestResp, alertResp] = await Promise.all([
+      const [latestResp, alertResp, farmsResp] = await Promise.all([
         readApiV2<{ data: LatestDeviceV2[] }>("/telemetry/latest?source=live"),
         readApiV2<{ data: AlertV2[] }>("/alerts?source=live&limit=30"),
+        readApiV2<{ data: any[] }>("/farms").catch(() => ({ data: [] })),
       ]);
+      const parsedZones: ZoneOptionV2[] = [];
+      for (const farm of farmsResp.data || []) {
+        for (const z of farm.zones || []) {
+          parsedZones.push({
+            zoneId: z.zoneId,
+            zoneName: z.name,
+            farmId: farm.farmId,
+            farmName: farm.name,
+            cropName: z.activeProfile?.cropName ?? null,
+            soilRange: Array.isArray(z.activeProfile?.soil) ? z.activeProfile.soil : null,
+          });
+        }
+      }
+      setZonesCatalog(parsedZones);
+      setSelectedAiZoneId(prev => {
+        if (prev && !parsedZones.some(z => z.zoneId === prev)) {
+          activeAiZoneRef.current = "";
+          return "";
+        }
+        return prev;
+      });
       const nowMs = Date.now();
       setDevices(prev => {
         const prevById = new Map(prev.map(d => [d.deviceId, d]));
@@ -473,6 +512,26 @@ export default function MultiTenantDashboard({
     });
   }, [selectedDevice]);
 
+  const selectedAiZone = useMemo(
+    () => zonesCatalog.find(z => z.zoneId === selectedAiZoneId) ?? null,
+    [zonesCatalog, selectedAiZoneId],
+  );
+
+  function handleSelectAiZone(nextZoneId: string) {
+    if (nextZoneId === activeAiZoneRef.current) return;
+    activeAiZoneRef.current = nextZoneId;
+    setSelectedAiZoneId(nextZoneId);
+    setAiSampleDriftNote(null);
+    // PR38 (GS06): Switching zone while an AI response is in flight MUST abort/discard the stale request!
+    if (aiAbortRef.current || aiLoading) {
+      aiReqTokenRef.current += 1;
+      aiAbortRef.current?.abort();
+      aiAbortRef.current = null;
+      setAiLoading(false);
+      setAiStage("cancelled");
+    }
+  }
+
   function handleCancelAi() {
     aiReqTokenRef.current += 1;
     aiAbortRef.current?.abort();
@@ -490,8 +549,10 @@ export default function MultiTenantDashboard({
     aiAbortRef.current?.abort();
     const myToken = ++aiReqTokenRef.current;
     const myTenant = user?.tenantId || null;
+    const myZoneId = selectedAiZoneId.trim() || null;
     const corrId = `ui-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
     setAiCorrelationId(corrId);
+    setAiSampleDriftNote(null);
     setAiLoading(true);
     setAiStage("fetching_snapshot");
 
@@ -502,15 +563,26 @@ export default function MultiTenantDashboard({
 
     let snapshotRes: any = null;
     try {
-      // Stage 1: Immediate verified sensor + alerts + citations snapshot (~100 ms)
+      // Stage 1: Immediate verified sensor + alerts + citations snapshot (~100 ms) — SAME zoneId as Stage 2!
       snapshotRes = await readApiV2<any>("/ai/ask", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Correlation-Id": corrId },
-        body: JSON.stringify({ question: trimmed, fastOnly: true, correlationId: corrId }),
+        body: JSON.stringify({
+          question: trimmed,
+          zoneId: myZoneId,
+          fastOnly: true,
+          correlationId: corrId,
+        }),
         signal: fastCtrl.signal,
       });
       clearTimeout(fastTimer);
-      if (myToken !== aiReqTokenRef.current || activeTenantRef.current !== myTenant) return;
+      if (
+        myToken !== aiReqTokenRef.current ||
+        activeTenantRef.current !== myTenant ||
+        (activeAiZoneRef.current.trim() || null) !== myZoneId
+      ) {
+        return;
+      }
       setAiAnswer(snapshotRes);
     } catch (err: any) {
       clearTimeout(fastTimer);
@@ -535,16 +607,15 @@ export default function MultiTenantDashboard({
       return;
     }
 
-    // If caller asked for direct data only OR LLM is disabled on server, stop here cleanly!
-    if (opts?.directOnly || snapshotRes?.llm_enabled === false) {
+    // If caller asked for direct data only, LLM is disabled, OR clarification is required -> stop here cleanly!
+    if (opts?.directOnly || snapshotRes?.llm_enabled === false || snapshotRes?.needs_zone_clarification === true) {
       setAiStage("done");
       setAiLoading(false);
       return;
     }
 
     // Stage 2: Request full grounded LLM explanation while immediate live sensor data is ALREADY visible!
-    // PR30: Dynamically adopt server-advertised monotonic client budget (default 75s, Ollama override 115s)
-    // so Frontend is ALWAYS strictly outside NestJS (+10s) and Agent Core (+25s)!
+    // PR30/PR38: Pass the EXACT SAME zoneId as Stage 1!
     setAiStage("waiting_llm");
     const llmCtrl = new AbortController();
     aiAbortRef.current = llmCtrl;
@@ -560,11 +631,28 @@ export default function MultiTenantDashboard({
       const llmRes = await readApiV2<any>("/ai/ask", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Correlation-Id": corrId },
-        body: JSON.stringify({ question: trimmed, fastOnly: false, correlationId: corrId }),
+        body: JSON.stringify({
+          question: trimmed,
+          zoneId: myZoneId,
+          fastOnly: false,
+          correlationId: corrId,
+        }),
         signal: llmCtrl.signal,
       });
       clearTimeout(llmTimer);
-      if (myToken !== aiReqTokenRef.current || activeTenantRef.current !== myTenant) return;
+      if (
+        myToken !== aiReqTokenRef.current ||
+        activeTenantRef.current !== myTenant ||
+        (activeAiZoneRef.current.trim() || null) !== myZoneId
+      ) {
+        return;
+      }
+      // PR39: Detect if sensor sample timestamp/value drifted between Stage 1 and Stage 2 and surface clearly!
+      const s1Times = (snapshotRes?.evidence?.devices || []).map((d: any) => `${d.device_id}:${d.event_time}:${JSON.stringify(d.metrics)}`).join("|");
+      const s2Times = (llmRes?.evidence?.devices || []).map((d: any) => `${d.device_id}:${d.event_time}:${JSON.stringify(d.metrics)}`).join("|");
+      if (s1Times && s2Times && s1Times !== s2Times) {
+        setAiSampleDriftNote("Lưu ý: Số liệu cảm biến đã cập nhật mẫu mới hơn trong lúc AI đang giải thích; thẻ bằng chứng bên dưới phản ánh mẫu mới nhất.");
+      }
       setAiAnswer(llmRes);
       setAiStage(
         llmRes?.mode === "llm_fallback_deterministic" || llmRes?.mode === "rule_fallback_llm_offline"
@@ -573,7 +661,13 @@ export default function MultiTenantDashboard({
       );
     } catch (err: any) {
       clearTimeout(llmTimer);
-      if (myToken !== aiReqTokenRef.current || activeTenantRef.current !== myTenant) return;
+      if (
+        myToken !== aiReqTokenRef.current ||
+        activeTenantRef.current !== myTenant ||
+        (activeAiZoneRef.current.trim() || null) !== myZoneId
+      ) {
+        return;
+      }
       if (err?.name === "AbortError") {
         if (timedOutLocally) {
           // Keep immediate sensor snapshot on screen and report timeout fallback clearly
@@ -953,6 +1047,41 @@ export default function MultiTenantDashboard({
                       </span>
                     )}
                   </div>
+                  {/* PR38 (GS06): Explicit Farm & Zone Scope selector + badge */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label htmlFor="ai-zone-select" className="font-semibold text-slate-700">
+                        Phạm vi khu hỏi:
+                      </label>
+                      <select
+                        id="ai-zone-select"
+                        data-testid="ai-zone-select"
+                        value={selectedAiZoneId}
+                        onChange={e => handleSelectAiZone(e.target.value)}
+                        className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-800"
+                      >
+                        <option value="">Tự nhận theo tên khu trong câu hỏi</option>
+                        {zonesCatalog.map(z => (
+                          <option key={z.zoneId} value={z.zoneId}>
+                            {z.farmName} · {z.zoneName}
+                            {z.cropName ? ` (${z.cropName})` : ""}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <span
+                      data-testid="ai-scope-badge"
+                      data-zone-id={selectedAiZone?.zoneId || ""}
+                      data-zone-name={selectedAiZone?.zoneName || ""}
+                      data-farm-name={selectedAiZone?.farmName || ""}
+                      className="rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800"
+                    >
+                      {selectedAiZone
+                        ? `Đang hỏi: ${selectedAiZone.farmName} · ${selectedAiZone.zoneName}`
+                        : "Đang hỏi: Tự nhận theo câu hỏi"}
+                    </span>
+                  </div>
+
                   <form onSubmit={e => void handleAskAi(e)} className="flex flex-wrap gap-2">
                     <input
                       data-testid="ai-question-input"
@@ -994,8 +1123,10 @@ export default function MultiTenantDashboard({
                       data-testid="ai-answer-box"
                       data-mode={aiAnswer.mode || ""}
                       data-llm-status={aiAnswer.llm_status || ""}
+                      data-zone-scope-status={aiAnswer.zone_scope_status || ""}
+                      data-resolved-zones={Array.isArray(aiAnswer.resolved_zone_ids) ? aiAnswer.resolved_zone_ids.join(",") : ""}
                       data-correlation-id={aiAnswer.correlation_id || aiCorrelationId}
-                      className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 text-xs space-y-2 whitespace-pre-wrap"
+                      className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 text-xs space-y-2.5 whitespace-pre-wrap"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
                         <span>
@@ -1008,6 +1139,55 @@ export default function MultiTenantDashboard({
                           {aiAnswer.timings_ms?.nest_total_ms != null ? ` · ${aiAnswer.timings_ms.nest_total_ms} ms` : ""}
                         </span>
                       </div>
+                      {aiSampleDriftNote && (
+                        <p data-testid="ai-sample-drift-note" className="rounded-lg bg-amber-50 border border-amber-200 px-2.5 py-1.5 text-[11px] text-amber-900">
+                          {aiSampleDriftNote}
+                        </p>
+                      )}
+                      {Array.isArray(aiAnswer.evidence?.devices) && aiAnswer.evidence.devices.length > 0 && (
+                        <div
+                          data-testid="ai-verified-evidence"
+                          className="rounded-lg bg-white border border-emerald-200 p-2.5 space-y-1.5"
+                        >
+                          <p className="text-[11px] font-semibold text-emerald-900">
+                            Bằng chứng số liệu đã xác thực ({aiAnswer.evidence.devices.length} thiết bị · {Number(aiAnswer.evidence.open_alerts_count || 0)} cảnh báo mở trong phạm vi)
+                          </p>
+                          {aiAnswer.evidence.devices.map((ed: any, idx: number) => {
+                            const soil = ed.metrics?.soil_moisture_pct;
+                            const rng = Array.isArray(ed.soil_range) && ed.soil_range.length === 2 ? ed.soil_range : null;
+                            let vLabel = ed.crop_name ? "" : "Chưa có hồ sơ cây";
+                            if (typeof soil === "number" && rng) {
+                              vLabel =
+                                soil < rng[0]
+                                  ? `Thấp hơn ngưỡng (${rng[0]}–${rng[1]}%)`
+                                  : soil > rng[1]
+                                    ? `Cao hơn ngưỡng (${rng[0]}–${rng[1]}%)`
+                                    : `Trong khoảng (${rng[0]}–${rng[1]}%)`;
+                            }
+                            return (
+                              <div
+                                key={`${ed.device_id || idx}`}
+                                data-testid={`ai-evidence-dev-${ed.device_id || idx}`}
+                                data-zone-id={ed.zone_id || ""}
+                                data-event-time={ed.event_time || ""}
+                                className="flex flex-wrap items-center justify-between gap-2 text-[11px] border-t border-slate-100 pt-1"
+                              >
+                                <span className="text-slate-800">
+                                  <strong>{ed.display_code}</strong> ({ed.zone_name || "Chưa gán khu"}
+                                  {ed.farm_name ? ` · ${ed.farm_name}` : ""})
+                                  {typeof soil === "number" ? ` · Độ ẩm đất: ${soil}%` : ""}
+                                  {ed.crop_name ? ` · ${ed.crop_name}` : ""}
+                                  {vLabel ? ` · ${vLabel}` : ""}
+                                </span>
+                                <span className="font-mono text-[10px] text-slate-500">
+                                  Đo lúc: {ed.event_time ? displayTime(ed.event_time) : "chưa có mẫu"}
+                                  {ed.is_stale ? " · DỮ LIỆU CŨ" : ""}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
                       <p data-testid="ai-answer-text" className="text-slate-800 leading-relaxed">{aiAnswer.answer_vi}</p>
                       {Array.isArray(aiAnswer.citations) && aiAnswer.citations.length > 0 && (
                         <div data-testid="ai-citations" className="pt-2 border-t border-slate-200 space-y-1">

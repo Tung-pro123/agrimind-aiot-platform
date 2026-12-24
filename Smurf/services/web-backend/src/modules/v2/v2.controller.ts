@@ -33,6 +33,7 @@ import { EventsGateway } from '../websocket/events.gateway';
 import { IngestV2Service } from './ingest-v2.service';
 import { OutboxRelayService } from './outbox-relay.service';
 import { MqttAclService } from './mqtt-acl.service';
+import { resolveZoneScope, type ResolvedZoneScope, type ZoneCatalogEntry } from './zone-scope.util';
 
 interface TenantRequestContext {
   user: SessionUser;
@@ -838,29 +839,158 @@ export class V2Controller {
       `ai-${randomUUID().slice(0, 12)}`
     ).slice(0, 96);
 
-    // Build strictly tenant-scoped live snapshot from PostgreSQL RLS (NEVER shared FarmStateStore!)
-    const context = await this.pg.withTenant(tenantId, async client => {
-      const latest = await client.query(
-        `SELECT d.device_id, d.zone_id, d.display_code, d.name, d.device_type, d.sample_interval_sec,
-                f.name AS farm_name, z.name AS zone_name,
-                lt.event_time, lt.received_at, lt.metrics_json,
-                cp.crop_name, cp.stage, cp.soil_min, cp.soil_max, cp.air_temp_min, cp.air_temp_max,
-                cp.air_hum_min, cp.air_hum_max, cp.version AS profile_version
-         FROM devices d
-         JOIN farms f ON f.farm_id = d.farm_id
-         LEFT JOIN zones z ON z.zone_id = d.zone_id
-         LEFT JOIN latest_telemetry lt ON lt.device_id = d.device_id AND lt.source = 'live'
+    const requestedZoneId =
+      typeof body?.zoneId === 'string' && body.zoneId.trim()
+        ? assertUuid(body.zoneId.trim(), 'Mã khu trồng')
+        : null;
+
+    // Build strictly tenant-scoped & zone-scoped live snapshot from PostgreSQL RLS (NEVER shared FarmStateStore!)
+    // PR38 (GS06): Validate zoneId belongs to tenant RLS, load full zone catalog (including empty zones),
+    // resolve scope, and filter alerts BEFORE LIMIT 10 so >10 alerts in Zone A never hide 1 alert in Zone B!
+    const { context, scope } = await this.pg.withTenant(tenantId, async client => {
+      const zonesRes = await client.query(
+        `SELECT z.zone_id, z.name AS zone_name, z.farm_id, f.name AS farm_name,
+                cp.crop_name, cp.stage, cp.soil_min, cp.soil_max
+         FROM zones z
+         JOIN farms f ON f.farm_id = z.farm_id
          LEFT JOIN LATERAL (
-           SELECT * FROM crop_profiles cp2
-           WHERE cp2.zone_id = d.zone_id AND cp2.effective_to IS NULL
+           SELECT crop_name, stage, soil_min, soil_max FROM crop_profiles cp2
+           WHERE cp2.zone_id = z.zone_id AND cp2.effective_to IS NULL
            ORDER BY cp2.version DESC LIMIT 1
          ) cp ON true
-         WHERE d.status = 'ACTIVE'`,
+         ORDER BY f.created_at ASC, z.created_at ASC`,
       );
-      const openAlerts = await client.query(
-        `SELECT alert_id, signal_type, severity, status, title, message_vi, started_at, last_seen_at, ack_at
-         FROM alerts WHERE source = 'live' AND status IN ('OPEN', 'ACKED') ORDER BY last_seen_at DESC LIMIT 10`,
-      );
+      const allZones: ZoneCatalogEntry[] = zonesRes.rows.map(r => ({
+        zone_id: r.zone_id,
+        zone_name: r.zone_name,
+        farm_id: r.farm_id,
+        farm_name: r.farm_name,
+        crop_name: r.crop_name ?? null,
+        stage: r.stage ?? null,
+        soil_min: r.soil_min != null ? Number(r.soil_min) : null,
+        soil_max: r.soil_max != null ? Number(r.soil_max) : null,
+      }));
+
+      if (requestedZoneId && !allZones.some(z => z.zone_id === requestedZoneId)) {
+        throw new NotFoundException('Không tìm thấy khu trồng đã chọn trong phạm vi tài khoản của bạn.');
+      }
+
+      const resolvedScope = resolveZoneScope(question, allZones, requestedZoneId);
+      const isClarifyNoData =
+        resolvedScope.status === 'UNKNOWN_ZONE' ||
+        resolvedScope.status === 'ZONE_CONFLICT' ||
+        resolvedScope.status === 'AMBIGUOUS_DUPLICATE_ZONE_NAME';
+
+      if (isClarifyNoData) {
+        return {
+          scope: resolvedScope,
+          context: { zones: allZones, devices: [], openAlerts: [] },
+        };
+      }
+
+      const filterByZones =
+        (resolvedScope.status === 'SINGLE_ZONE' || resolvedScope.status === 'MULTI_ZONE_COMPARE') &&
+        resolvedScope.targetZoneIds.length > 0;
+
+      const latest = filterByZones
+        ? await client.query(
+            `SELECT d.device_id, d.farm_id, d.zone_id, d.display_code, d.name, d.device_type, d.sample_interval_sec,
+                    f.name AS farm_name, z.name AS zone_name,
+                    lt.event_time, lt.received_at, lt.metrics_json,
+                    cp.crop_name, cp.stage, cp.soil_min, cp.soil_max, cp.air_temp_min, cp.air_temp_max,
+                    cp.air_hum_min, cp.air_hum_max, cp.version AS profile_version
+             FROM devices d
+             JOIN farms f ON f.farm_id = d.farm_id
+             LEFT JOIN zones z ON z.zone_id = d.zone_id
+             LEFT JOIN latest_telemetry lt ON lt.device_id = d.device_id AND lt.source = 'live'
+             LEFT JOIN LATERAL (
+               SELECT * FROM crop_profiles cp2
+               WHERE cp2.zone_id = d.zone_id AND cp2.effective_to IS NULL
+               ORDER BY cp2.version DESC LIMIT 1
+             ) cp ON true
+             WHERE d.status = 'ACTIVE' AND d.zone_id = ANY($1::uuid[])`,
+            [resolvedScope.targetZoneIds],
+          )
+        : await client.query(
+            `SELECT d.device_id, d.farm_id, d.zone_id, d.display_code, d.name, d.device_type, d.sample_interval_sec,
+                    f.name AS farm_name, z.name AS zone_name,
+                    lt.event_time, lt.received_at, lt.metrics_json,
+                    cp.crop_name, cp.stage, cp.soil_min, cp.soil_max, cp.air_temp_min, cp.air_temp_max,
+                    cp.air_hum_min, cp.air_hum_max, cp.version AS profile_version
+             FROM devices d
+             JOIN farms f ON f.farm_id = d.farm_id
+             LEFT JOIN zones z ON z.zone_id = d.zone_id
+             LEFT JOIN latest_telemetry lt ON lt.device_id = d.device_id AND lt.source = 'live'
+             LEFT JOIN LATERAL (
+               SELECT * FROM crop_profiles cp2
+               WHERE cp2.zone_id = d.zone_id AND cp2.effective_to IS NULL
+               ORDER BY cp2.version DESC LIMIT 1
+             ) cp ON true
+             WHERE d.status = 'ACTIVE'`,
+          );
+
+      const scopedDeviceIds = latest.rows.map(r => r.device_id).filter(Boolean);
+      let openAlertsRows: any[] = [];
+      if (resolvedScope.status === 'SINGLE_ZONE' && resolvedScope.targetZoneIds.length > 0) {
+        // Filter strictly by target zone/devices BEFORE LIMIT 10 (GS06)
+        const openAlerts = await client.query(
+          `SELECT a.alert_id, a.zone_id, a.device_id, z.name AS zone_name,
+                  a.signal_type, a.severity, a.status, a.title, a.message_vi,
+                  a.started_at, a.last_seen_at, a.ack_at
+           FROM alerts a
+           LEFT JOIN zones z ON z.zone_id = a.zone_id
+           WHERE a.source = 'live'
+             AND a.status IN ('OPEN', 'ACKED')
+             AND (a.zone_id = ANY($1::uuid[]) OR (a.zone_id IS NULL AND a.device_id = ANY($2::uuid[])))
+           ORDER BY a.last_seen_at DESC
+           LIMIT 10`,
+          [resolvedScope.targetZoneIds, scopedDeviceIds],
+        );
+        openAlertsRows = openAlerts.rows;
+      } else if (resolvedScope.status === 'MULTI_ZONE_COMPARE' && resolvedScope.targetZoneIds.length > 0) {
+        // Keep up to 10 most recent alerts PER compared zone so >10 alerts in Zone A never hide Zone B's alert
+        const openAlerts = await client.query(
+          `WITH ranked AS (
+             SELECT a.alert_id, a.zone_id, a.device_id, z.name AS zone_name,
+                    a.signal_type, a.severity, a.status, a.title, a.message_vi,
+                    a.started_at, a.last_seen_at, a.ack_at,
+                    ROW_NUMBER() OVER (PARTITION BY COALESCE(a.zone_id::text, a.device_id::text) ORDER BY a.last_seen_at DESC) AS rn
+             FROM alerts a
+             LEFT JOIN zones z ON z.zone_id = a.zone_id
+             WHERE a.source = 'live'
+               AND a.status IN ('OPEN', 'ACKED')
+               AND (a.zone_id = ANY($1::uuid[]) OR (a.zone_id IS NULL AND a.device_id = ANY($2::uuid[])))
+           )
+           SELECT alert_id, zone_id, device_id, zone_name, signal_type, severity, status,
+                  title, message_vi, started_at, last_seen_at, ack_at
+           FROM ranked
+           WHERE rn <= 10
+           ORDER BY last_seen_at DESC
+           LIMIT 30`,
+          [resolvedScope.targetZoneIds, scopedDeviceIds],
+        );
+        openAlertsRows = openAlerts.rows;
+      } else {
+        const openAlerts = await client.query(
+          `WITH ranked AS (
+             SELECT a.alert_id, a.zone_id, a.device_id, z.name AS zone_name,
+                    a.signal_type, a.severity, a.status, a.title, a.message_vi,
+                    a.started_at, a.last_seen_at, a.ack_at,
+                    ROW_NUMBER() OVER (PARTITION BY COALESCE(a.zone_id::text, a.device_id::text) ORDER BY a.last_seen_at DESC) AS rn
+             FROM alerts a
+             LEFT JOIN zones z ON z.zone_id = a.zone_id
+             WHERE a.source = 'live' AND a.status IN ('OPEN', 'ACKED')
+           )
+           SELECT alert_id, zone_id, device_id, zone_name, signal_type, severity, status,
+                  title, message_vi, started_at, last_seen_at, ack_at
+           FROM ranked
+           WHERE rn <= 5
+           ORDER BY last_seen_at DESC
+           LIMIT 20`,
+        );
+        openAlertsRows = openAlerts.rows;
+      }
+
       const nowMs = Date.now();
       const enrichedDevices = latest.rows.map(r => {
         const interval = Number(r.sample_interval_sec || 1);
@@ -875,7 +1005,10 @@ export class V2Controller {
           is_stale: ageSec !== null && ageSec > staleThresholdSec,
         };
       });
-      return { devices: enrichedDevices, openAlerts: openAlerts.rows };
+      return {
+        scope: resolvedScope,
+        context: { zones: allZones, devices: enrichedDevices, openAlerts: openAlertsRows },
+      };
     });
 
     // PR30: Enforce strict monotonic timeout hierarchy ONLY on /api/v2/ai/ask:
@@ -928,7 +1061,7 @@ export class V2Controller {
           user_id: String(user.id),
           perm_version: permVersion,
           question,
-          zone_id: typeof body?.zoneId === 'string' && body.zoneId.trim() ? body.zoneId.trim() : null,
+          zone_id: requestedZoneId,
           fast_only: fastOnly,
           correlation_id: correlationId,
           llm_timeout_sec: agentLlmSec,
@@ -997,8 +1130,8 @@ export class V2Controller {
       throw new ForbiddenException('Quyền truy cập hoặc phiên đăng nhập đã thay đổi trong lúc AI đang xử lý.');
     }
 
-    // Deterministic grounded fallback when agent-core or LLM is offline/timed out (satisfies README + T17 + PR25 + PR30!)
-    return this.buildLocalGroundedAnswer(tenantId, question, context, {
+    // Deterministic grounded fallback when agent-core or LLM is offline/timed out (satisfies README + T17 + PR25 + PR30 + PR38!)
+    return this.buildLocalGroundedAnswer(tenantId, question, context, scope, {
       correlationId,
       fallbackReason,
       totalMs: Date.now() - reqStartedMs,
@@ -1091,50 +1224,109 @@ export class V2Controller {
   private buildLocalGroundedAnswer(
     tenantId: string,
     question: string,
-    context: { devices: any[]; openAlerts: any[] },
+    context: { zones?: ZoneCatalogEntry[]; devices: any[]; openAlerts: any[] },
+    scope: ResolvedZoneScope,
     meta?: { correlationId?: string; fallbackReason?: string | null; totalMs?: number; timeoutBudgetMs?: Record<string, number> },
   ) {
     const lines: string[] = [];
-    if (!context.devices.length) {
-      lines.push('Hiện không gian của bạn chưa có thiết bị cảm biến nào hoạt động để trích xuất số đo.');
-    } else {
-      lines.push('Số đo trực tiếp thuộc không gian của bạn (chế độ quy tắc/dữ liệu trực tiếp khi LLM tạm tắt):');
-      for (const d of context.devices) {
-        const m = d.metrics_json || {};
-        const pairs = Object.entries(m)
-          .map(([k, v]) => `${k}=${v}`)
-          .join(', ');
-        const cropNote = d.crop_name
-          ? ` | Hồ sơ ${d.crop_name} (${d.stage}, đất ${d.soil_min}–${d.soil_max}%)`
-          : ' | Chưa gán hồ sơ cây';
-        const staleNote = d.is_stale
-          ? ` | [DỮ LIỆU CŨ · cách đây ${Math.round((d.age_sec || 0) / 60)} phút, không dùng kích hoạt cảnh báo tức thời]`
-          : '';
+    if (scope.needsClarification && scope.clarificationMessage) {
+      lines.push(scope.clarificationMessage);
+    }
+
+    const isClarifyNoData =
+      scope.status === 'UNKNOWN_ZONE' ||
+      scope.status === 'ZONE_CONFLICT' ||
+      scope.status === 'AMBIGUOUS_DUPLICATE_ZONE_NAME';
+
+    if (!isClarifyNoData) {
+      if (!context.devices.length) {
+        if (scope.status === 'SINGLE_ZONE' && scope.targetZoneLabels.length) {
+          lines.push(
+            `Khu "${scope.targetZoneLabels[0]}" hiện chưa có thiết bị cảm biến nào được gắn hoặc chưa có dữ liệu trực tiếp (thiếu dữ liệu, không tự suy đoán từ khu khác).`,
+          );
+        } else if (!scope.needsClarification) {
+          lines.push('Hiện không gian của bạn chưa có thiết bị cảm biến nào hoạt động để trích xuất số đo.');
+        }
+      } else {
+        const header =
+          scope.status === 'SINGLE_ZONE' && scope.targetZoneLabels.length
+            ? `Dữ liệu cảm biến trực tiếp của ${scope.targetZoneLabels[0]} (chế độ dự phòng cục bộ):`
+            : scope.status === 'MULTI_ZONE_COMPARE'
+              ? `Dữ liệu cảm biến tách riêng từng khu (${scope.targetZoneLabels.join(', ')}) (chế độ dự phòng cục bộ):`
+              : 'Số đo trực tiếp thuộc không gian của bạn (chế độ dự phòng cục bộ khi Agent Core tạm gián đoạn):';
+        lines.push(header);
+        for (const d of context.devices) {
+          const m = d.metrics_json || {};
+          const pairs = Object.entries(m)
+            .map(([k, v]) => (k === 'soil_moisture_pct' ? `Độ ẩm đất ${v}% (${k}=${v})` : `${k}=${v}`))
+            .join(', ');
+          const soilVal = typeof m.soil_moisture_pct === 'number' ? m.soil_moisture_pct : null;
+          let verdictNote = '';
+          if (soilVal !== null && d.crop_name && d.soil_min != null && d.soil_max != null) {
+            const lo = Number(d.soil_min);
+            const hi = Number(d.soil_max);
+            verdictNote =
+              soilVal < lo
+                ? ` → THẤP hơn ngưỡng ${d.crop_name} (${lo}–${hi}%)`
+                : soilVal > hi
+                  ? ` → CAO hơn ngưỡng ${d.crop_name} (${lo}–${hi}%)`
+                  : ` → TRONG KHOẢNG ngưỡng ${d.crop_name} (${lo}–${hi}%)`;
+          } else if (soilVal !== null && !d.crop_name) {
+            verdictNote = ' → Chưa có hồ sơ cây trồng (chưa đủ ngưỡng để đánh giá cao/thấp)';
+          }
+          const staleNote = d.is_stale
+            ? ` | [DỮ LIỆU CŨ · cách đây ${Math.max(1, Math.round((d.age_sec || 0) / 60))} phút, kiểm tra nguồn/mạng trước khi kết luận hiện trạng]`
+            : '';
+          lines.push(
+            `• Thiết bị "${d.display_code}" (${d.zone_name || 'Chưa gán khu'} · ${d.farm_name}): ${
+              pairs || 'Chưa có mẫu đo'
+            } | Đo lúc: ${d.event_time || 'chưa rõ'}${verdictNote}${staleNote}`,
+          );
+        }
+        if (scope.status === 'MULTI_ZONE_COMPARE' && Array.isArray(context.zones)) {
+          const withDevs = new Set(context.devices.map(d => d.zone_id));
+          for (const z of context.zones) {
+            if (scope.targetZoneIds.includes(z.zone_id) && !withDevs.has(z.zone_id)) {
+              lines.push(
+                `• Khu "${z.zone_name}" (${z.farm_name}): Chưa có thiết bị cảm biến nào được gắn hoặc chưa có dữ liệu trực tiếp.`,
+              );
+            }
+          }
+        }
+      }
+      if (context.openAlerts.length) {
         lines.push(
-          `• Thiết bị "${d.display_code}" (${d.zone_name || 'Chưa gán khu'} · ${d.farm_name}): ${
-            pairs || 'Chưa có mẫu đo'
-          } · Đo lúc: ${d.event_time || 'chưa rõ'}${cropNote}${staleNote}`,
+          `Cảnh báo đang mở trong phạm vi hỏi (${context.openAlerts.length}): ` +
+            context.openAlerts
+              .map(
+                a =>
+                  `[${a.zone_name ? `${a.zone_name} · ` : ''}${a.severity}] ${a.title}: ${a.message_vi}${
+                    a.ack_at ? ' (đã xác nhận đọc)' : ' (chưa xác nhận)'
+                  }`,
+              )
+              .join(' ; '),
         );
       }
-    }
-    if (context.openAlerts.length) {
-      lines.push(
-        `Cảnh báo đang mở (${context.openAlerts.length}): ` +
-          context.openAlerts
-            .map(a => `${a.message_vi}${a.ack_at ? ' (đã xác nhận đọc)' : ' (chưa xác nhận)'}`)
-            .join(' ; '),
-      );
     }
     return {
       correlation_id: meta?.correlationId || `ai-fb-${randomUUID().slice(0, 8)}`,
       tenant_id: tenantId,
       question,
-      mode: 'rule_fallback_llm_offline',
+      mode: scope.needsClarification ? 'clarification_required' : 'rule_fallback_llm_offline',
       llm_enabled: false,
-      llm_status: meta?.fallbackReason === 'NEST_ROUTE_TIMEOUT' ? 'TIMEOUT_FALLBACK' : 'DISABLED_OR_OFFLINE',
+      llm_status: scope.needsClarification
+        ? 'SKIPPED_CLARIFICATION'
+        : meta?.fallbackReason === 'NEST_ROUTE_TIMEOUT'
+          ? 'TIMEOUT_FALLBACK'
+          : 'DISABLED_OR_OFFLINE',
       fallback_reason: meta?.fallbackReason || 'DISABLED_OR_OFFLINE',
       timeout_budget_ms: meta?.timeoutBudgetMs || null,
-      confidence: context.devices.length ? 'HIGH' : 'LOW',
+      confidence: scope.needsClarification || !context.devices.length ? 'LOW' : 'HIGH',
+      zone_scope_status: scope.status,
+      resolved_zone_ids: scope.targetZoneIds,
+      needs_zone_clarification: scope.needsClarification,
+      ambiguous_zones: scope.ambiguousZones,
+      auto_irrigation_triggered: false,
       answer_vi: lines.join('\n'),
       citations: [],
       timings_ms: {
@@ -1146,12 +1338,24 @@ export class V2Controller {
       evidence: {
         devices: context.devices.map(d => ({
           device_id: d.device_id,
+          zone_id: d.zone_id,
           display_code: d.display_code,
           zone_name: d.zone_name,
+          farm_name: d.farm_name,
           event_time: d.event_time,
           age_sec: d.age_sec ?? null,
           is_stale: Boolean(d.is_stale),
           metrics: d.metrics_json || {},
+          crop_name: d.crop_name ?? null,
+          soil_range: d.soil_min != null && d.soil_max != null ? [Number(d.soil_min), Number(d.soil_max)] : null,
+        })),
+        open_alerts_count: context.openAlerts.length,
+        alerts: context.openAlerts.map(a => ({
+          alert_id: a.alert_id,
+          zone_id: a.zone_id,
+          device_id: a.device_id,
+          severity: a.severity,
+          title: a.title,
         })),
       },
     };
