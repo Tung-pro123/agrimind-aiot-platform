@@ -1,0 +1,28 @@
+{
+  "capturedAt": "2026-12-24T13:37:10Z",
+  "baselineCommit": "ee10737",
+  "results": {
+    "review_after_pr41_py": {
+      "exitCode": 1,
+      "passed": ["test_correct", "wrong value"],
+      "failed": ["wrong time (19:42 UTC accepted)", "wrong metric (Độ ẩm không khí accepted)", "wrong verdict (thấp hơn khoảng 20–40% accepted)"]
+    },
+    "review_pr41_grader_mjs": {
+      "exitCode": 1,
+      "passed": ["valid"],
+      "failed": ["wrong hour", "conflicting times", "wrong metric", "negated verdict", "reversed range", "negative moisture"]
+    },
+    "review_pr41_audit_mjs": {
+      "exitCode": 1,
+      "reason": "audit_boot_reconciliation read PR36 completeness schema instead of PR41 accounting schema (clientAttempted=0, clientConfirmed=0, notSent=12000, savedButClientTimedOut=12000, wsDelivered=0, accountingEquationCheck=false)"
+    },
+    "review_after_pr37_py": {
+      "exitCode": 0,
+      "summary": "5/5 OK"
+    },
+    "review_pr37_grader_mjs": {
+      "exitCode": 0,
+      "summary": "5/5 OK"
+    }
+  }
+}

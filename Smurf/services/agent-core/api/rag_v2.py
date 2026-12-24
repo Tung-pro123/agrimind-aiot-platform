@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 import inspect
 import json
 import logging
@@ -23,6 +24,10 @@ import time
 import uuid
 from collections import deque
 from typing import Any, Callable
+try:
+    from zoneinfo import ZoneInfo
+except ImportError:  # pragma: no cover
+    ZoneInfo = None  # type: ignore
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
@@ -653,25 +658,31 @@ def _fmt_num_clean(v: Any) -> str:
         return str(v)
 
 
+def _compute_range_verdict(val: float, crop_name: str | None, lo: Any, hi: Any, unit: str) -> tuple[str, str]:
+    if not crop_name or lo is None or hi is None:
+        return "NO_PROFILE", "Chưa có hồ sơ cây trồng (chưa đủ ngưỡng để đánh giá cao/thấp; giữ nguyên số đo trực tiếp)"
+    lo_f, hi_f, v_f = float(lo), float(hi), float(val)
+    rng_str = f"{lo_f}–{hi_f}{unit}"
+    if v_f < lo_f:
+        return "LOW", f"THẤP hơn ngưỡng {crop_name} ({rng_str})"
+    if v_f > hi_f:
+        return "HIGH", f"CAO hơn ngưỡng {crop_name} ({rng_str})"
+    return "IN_RANGE", f"TRONG KHOẢNG ngưỡng {crop_name} ({rng_str})"
+
+
 def _compute_device_verdict(d: dict[str, Any]) -> tuple[str, str]:
-    """Deterministic code-computed verdict for a single device (PR39)."""
+    """Deterministic code-computed primary verdict for a single device (PR39/PR42)."""
     metrics = d.get("metrics_json") or {}
     if not metrics:
         return "NO_DATA", "Chưa có mẫu đo thực từ cảm biến (thiếu dữ liệu, không tự suy đoán)"
-    soil = metrics.get("soil_moisture_pct")
-    if soil is None:
-        return "METRIC_ONLY", "Đã ghi nhận số đo trực tiếp từ cảm biến"
     crop_name = d.get("crop_name")
-    lo, hi = d.get("soil_min"), d.get("soil_max")
-    if not crop_name or lo is None or hi is None:
-        return "NO_PROFILE", "Chưa có hồ sơ cây trồng (chưa đủ ngưỡng để đánh giá cao/thấp; giữ nguyên số đo trực tiếp)"
-    lo_f, hi_f, s_f = float(lo), float(hi), float(soil)
-    rng_str = f"{lo_f}–{hi_f}%"
-    if s_f < lo_f:
-        return "LOW", f"THẤP hơn ngưỡng {crop_name} ({rng_str})"
-    if s_f > hi_f:
-        return "HIGH", f"CAO hơn ngưỡng {crop_name} ({rng_str})"
-    return "IN_RANGE", f"TRONG KHOẢNG ngưỡng {crop_name} ({rng_str})"
+    if metrics.get("soil_moisture_pct") is not None:
+        return _compute_range_verdict(float(metrics["soil_moisture_pct"]), crop_name, d.get("soil_min"), d.get("soil_max"), "%")
+    if metrics.get("air_humidity_pct") is not None and d.get("air_hum_min") is not None and d.get("air_hum_max") is not None:
+        return _compute_range_verdict(float(metrics["air_humidity_pct"]), crop_name, d.get("air_hum_min"), d.get("air_hum_max"), "%")
+    if metrics.get("air_temperature_c") is not None and d.get("air_temp_min") is not None and d.get("air_temp_max") is not None:
+        return _compute_range_verdict(float(metrics["air_temperature_c"]), crop_name, d.get("air_temp_min"), d.get("air_temp_max"), "°C")
+    return "METRIC_ONLY", "Đã ghi nhận số đo trực tiếp từ cảm biến"
 
 
 def _build_device_evidence(farm_snapshot: dict[str, Any]) -> tuple[list[str], list[dict[str, Any]], list[dict[str, Any]]]:
@@ -684,6 +695,7 @@ def _build_device_evidence(farm_snapshot: dict[str, Any]) -> tuple[list[str], li
         display = d.get("display_code") or d.get("name") or d.get("device_id")
         zone_name = d.get("zone_name") or "Chưa gán khu"
         farm_name = d.get("farm_name") or ""
+        farm_tz = str(d.get("timezone") or "Asia/Ho_Chi_Minh").strip() or "Asia/Ho_Chi_Minh"
         ev_time = d.get("event_time") or "chưa có mẫu"
         verdict_code, verdict_vi = _compute_device_verdict(d)
         verdict = f" → {verdict_vi}" if verdict_code in ("LOW", "HIGH", "IN_RANGE", "NO_PROFILE") else ""
@@ -692,13 +704,13 @@ def _build_device_evidence(farm_snapshot: dict[str, Any]) -> tuple[list[str], li
         is_stale = bool(d.get("is_stale"))
         if age_sec is None and isinstance(ev_time, str) and ev_time and ev_time != "chưa có mẫu":
             try:
-                from datetime import datetime, timezone
                 ev_dt = datetime.fromisoformat(ev_time.replace("Z", "+00:00"))
                 age_sec = max(0, int((datetime.now(timezone.utc) - ev_dt).total_seconds()))
                 interval = max(1, int(d.get("sample_interval_sec") or 1))
                 is_stale = age_sec > max(300, interval * 10)
             except ValueError:
                 pass
+        freshness_status = "NO_DATA" if not metrics else ("STALE" if is_stale else "FRESH")
         stale_note = (
             f" | [DỮ LIỆU CŨ · đo lúc {ev_time}, cách đây {max(1, round((age_sec or 0) / 60))} phút — "
             "cần kiểm tra nguồn điện, cảm biến và kết nối mạng trước khi kết luận hiện trạng; không kích hoạt cảnh báo tức thời]"
@@ -710,34 +722,82 @@ def _build_device_evidence(farm_snapshot: dict[str, Any]) -> tuple[list[str], li
             f"{metric_str} | Đo lúc: {ev_time}{verdict}{stale_note}"
         )
         soil_range = [float(d["soil_min"]), float(d["soil_max"])] if d.get("soil_min") is not None and d.get("soil_max") is not None else None
+        air_temp_range = [float(d["air_temp_min"]), float(d["air_temp_max"])] if d.get("air_temp_min") is not None and d.get("air_temp_max") is not None else None
         air_hum_range = [float(d["air_hum_min"]), float(d["air_hum_max"])] if d.get("air_hum_min") is not None and d.get("air_hum_max") is not None else None
+
+        measurements: list[dict[str, Any]] = []
+        for mk, mv in metrics.items():
+            lbl, unit = _METRIC_LABELS_VI.get(mk, (mk, ""))
+            u_clean = unit.strip()
+            m_range = None
+            m_verdict, m_verdict_vi = "METRIC_ONLY", "Số đo trực tiếp"
+            try:
+                fv = float(mv)
+            except (TypeError, ValueError):
+                fv = None
+            if fv is not None:
+                if mk == "soil_moisture_pct":
+                    m_range = soil_range
+                    m_verdict, m_verdict_vi = _compute_range_verdict(fv, d.get("crop_name"), d.get("soil_min"), d.get("soil_max"), "%")
+                elif mk == "air_humidity_pct":
+                    m_range = air_hum_range
+                    if air_hum_range:
+                        m_verdict, m_verdict_vi = _compute_range_verdict(fv, d.get("crop_name"), d.get("air_hum_min"), d.get("air_hum_max"), "%")
+                elif mk == "air_temperature_c":
+                    m_range = air_temp_range
+                    if air_temp_range:
+                        m_verdict, m_verdict_vi = _compute_range_verdict(fv, d.get("crop_name"), d.get("air_temp_min"), d.get("air_temp_max"), "°C")
+            measurements.append({
+                "metric_key": mk,
+                "label_vi": lbl,
+                "value": fv if fv is not None else mv,
+                "unit": u_clean,
+                "threshold_range": m_range,
+                "verdict": m_verdict,
+                "verdict_vi": m_verdict_vi,
+            })
+
         evidence_devices.append({
             "device_id": d.get("device_id"),
             "zone_id": d.get("zone_id"),
+            "farm_id": d.get("farm_id"),
             "display_code": display,
             "zone_name": zone_name,
             "farm_name": farm_name,
+            "timezone": farm_tz,
             "event_time": ev_time,
             "age_sec": age_sec,
             "is_stale": is_stale,
+            "freshness_status": freshness_status,
             "metrics": metrics,
             "crop_name": d.get("crop_name"),
+            "stage": d.get("stage"),
+            "profile_version": d.get("profile_version"),
             "soil_range": soil_range,
+            "air_temp_range": air_temp_range,
+            "air_hum_range": air_hum_range,
             "verdict": verdict_code,
             "verdict_vi": verdict_vi,
         })
         verified_facts.append({
             "device_id": d.get("device_id"),
             "zone_id": d.get("zone_id"),
+            "farm_id": d.get("farm_id"),
             "farm_name": farm_name,
             "zone_name": zone_name,
+            "timezone": farm_tz,
             "display_code": display,
             "metrics": metrics,
+            "measurements": measurements,
             "event_time": ev_time,
             "age_sec": age_sec,
             "is_stale": is_stale,
+            "freshness_status": freshness_status,
             "crop_name": d.get("crop_name"),
+            "stage": d.get("stage"),
+            "profile_version": d.get("profile_version"),
             "soil_range": soil_range,
+            "air_temp_range": air_temp_range,
             "air_hum_range": air_hum_range,
             "verdict": verdict_code,
             "verdict_vi": verdict_vi,
@@ -807,6 +867,265 @@ def _has_unnegated_phrase(text_low: str, phrases: tuple[str, ...]) -> bool:
     return False
 
 
+_VN_TZ = timezone(timedelta(hours=7))
+
+
+def _farm_tzinfo(tz_name: str | None):
+    if tz_name and ZoneInfo is not None:
+        try:
+            return ZoneInfo(tz_name)
+        except Exception:
+            pass
+    return _VN_TZ
+
+
+def _parse_iso_utc(ts_str: str | None) -> datetime | None:
+    if not ts_str or ts_str == "chưa có mẫu":
+        return None
+    try:
+        dt = datetime.fromisoformat(str(ts_str).strip().replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except ValueError:
+        return None
+
+
+def _parse_tz_tag_offset_min(tag: str | None) -> int | None:
+    """Return UTC offset in minutes for an explicit timezone marker, or None if untagged."""
+    if not tag:
+        return None
+    t = _norm_ws(tag).upper()
+    if t in ("Z", "UTC", "GMT", "UTC+0", "UTC+00:00", "+00:00", "+0000"):
+        return 0
+    if t in ("ICT", "GIỜ VN", "GIỜ VIỆT NAM"):
+        return 420
+    m = re.match(r"^(?:UTC|GMT)?\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?$", t)
+    if m:
+        sign = 1 if m.group(1) == "+" else -1
+        hh = int(m.group(2))
+        mm = int(m.group(3) or "0")
+        return sign * (hh * 60 + mm)
+    return None
+
+
+def _validate_timestamps_against_facts(txt: str, verified_facts: list[dict[str, Any]]) -> list[str]:
+    """PR42 (GS10) Strict sample-bound timestamp validator supporting UTC & UTC+7 equivalence,
+    date rollovers, wrong dates/hours, missing time, and conflicting times for the same sample.
+    """
+    fact_times: list[dict[str, Any]] = []
+    for f in verified_facts:
+        if f.get("verdict") == "NO_DATA":
+            continue
+        dt_utc = _parse_iso_utc(f.get("event_time"))
+        if dt_utc is None:
+            continue
+        dt_local = dt_utc.astimezone(_farm_tzinfo(f.get("timezone")))
+        fact_times.append({
+            "epoch_min": int(dt_utc.timestamp() // 60),
+            "utc_date": dt_utc.strftime("%Y-%m-%d"),
+            "utc_hm": (dt_utc.hour, dt_utc.minute),
+            "local_date": dt_local.strftime("%Y-%m-%d"),
+            "local_hm": (dt_local.hour, dt_local.minute),
+            "local_offset_min": int((dt_local.utcoffset() or timedelta(hours=7)).total_seconds() // 60),
+        })
+    if not fact_times:
+        return []
+
+    failures: list[str] = []
+    matched_instants: set[int] = set()
+    total_time_mentions = 0
+    masked = txt
+
+    # 1. Full ISO / YYYY-MM-DD HH:MM timestamps (with optional TZ offset/tag)
+    iso_re = re.compile(
+        r"(?<![0-9])(\d{4}-\d{2}-\d{2})[tT ](\d{1,2}):(\d{2})(?::\d{2}(?:\.\d+)?)?"
+        r"(\s*(?:Z|UTC\s*[+-]\s*\d{1,2}(?::\d{2})?|GMT\s*[+-]\s*\d{1,2}(?::\d{2})?|UTC|GMT|ICT|[+-]\d{2}:?\d{2}))?",
+        flags=re.IGNORECASE,
+    )
+    for m in iso_re.finditer(txt):
+        total_time_mentions += 1
+        d_str = m.group(1)
+        hh, mm = int(m.group(2)), int(m.group(3))
+        if hh > 23 or mm > 59:
+            failures.append(f"WRONG_TIMESTAMP_TIME:{m.group(0).strip()}")
+            continue
+        off_min = _parse_tz_tag_offset_min(m.group(4))
+        matched_this = False
+        if off_min is not None:
+            try:
+                y, mo, da = (int(x) for x in d_str.split("-"))
+                parsed_utc = datetime(y, mo, da, hh, mm, tzinfo=timezone(timedelta(minutes=off_min))).astimezone(timezone.utc)
+                p_min = int(parsed_utc.timestamp() // 60)
+                for ft in fact_times:
+                    if abs(p_min - ft["epoch_min"]) <= 1:
+                        matched_instants.add(ft["epoch_min"])
+                        matched_this = True
+                        break
+            except ValueError:
+                pass
+        else:
+            for ft in fact_times:
+                if (d_str == ft["utc_date"] and (hh, mm) == ft["utc_hm"]) or (
+                    d_str == ft["local_date"] and (hh, mm) == ft["local_hm"]
+                ):
+                    matched_instants.add(ft["epoch_min"])
+                    matched_this = True
+                    break
+        if not matched_this:
+            failures.append(f"WRONG_TIMESTAMP:{m.group(0).strip()}")
+    masked = iso_re.sub(" ", masked)
+
+    # 2. Vietnamese DD/MM/YYYY + HH:MM or HH:MM + (ngày) DD/MM/YYYY pairs
+    dmy_hm_re = re.compile(
+        r"(?:(?<![0-9])(\d{1,2})/(\d{1,2})/(\d{4})\s*(?:lúc|vào|,)?\s*(\d{1,2}):(\d{2})"
+        r"|(?<![0-9])(\d{1,2}):(\d{2})\s*(?:(UTC\s*[+-]\s*\d{1,2}(?::\d{2})?|GMT\s*[+-]\s*\d{1,2}(?::\d{2})?|UTC|GMT|ICT|[+-]\d{2}:?\d{2}|giờ\s+VN|giờ\s+Việt\s+Nam))?\s*(?:ngày|,)?\s*(\d{1,2})/(\d{1,2})/(\d{4}))"
+        r"(\s*(?:UTC\s*[+-]\s*\d{1,2}(?::\d{2})?|GMT\s*[+-]\s*\d{1,2}(?::\d{2})?|UTC|GMT|ICT|[+-]\d{2}:?\d{2}|giờ\s+VN|giờ\s+Việt\s+Nam))?",
+        flags=re.IGNORECASE,
+    )
+    for m in dmy_hm_re.finditer(masked):
+        total_time_mentions += 1
+        if m.group(1) is not None:
+            da, mo, y, hh, mm = int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4)), int(m.group(5))
+            tz_tag = m.group(12)
+        else:
+            hh, mm = int(m.group(6)), int(m.group(7))
+            tz_tag = m.group(8) or m.group(12)
+            da, mo, y = int(m.group(9)), int(m.group(10)), int(m.group(11))
+        d_str = f"{y:04d}-{mo:02d}-{da:02d}"
+        off_min = _parse_tz_tag_offset_min(tz_tag)
+        matched_this = False
+        if off_min is not None:
+            try:
+                parsed_utc = datetime(y, mo, da, hh, mm, tzinfo=timezone(timedelta(minutes=off_min))).astimezone(timezone.utc)
+                p_min = int(parsed_utc.timestamp() // 60)
+                for ft in fact_times:
+                    if abs(p_min - ft["epoch_min"]) <= 1:
+                        matched_instants.add(ft["epoch_min"])
+                        matched_this = True
+                        break
+            except ValueError:
+                pass
+        else:
+            for ft in fact_times:
+                if (d_str == ft["utc_date"] and (hh, mm) == ft["utc_hm"]) or (
+                    d_str == ft["local_date"] and (hh, mm) == ft["local_hm"]
+                ):
+                    matched_instants.add(ft["epoch_min"])
+                    matched_this = True
+                    break
+        if not matched_this:
+            failures.append(f"WRONG_TIMESTAMP:{m.group(0).strip()}")
+    masked = dmy_hm_re.sub(" ", masked)
+
+    # 3. Standalone HH:MM (with optional explicit TZ marker like UTC, UTC+7, +07:00, ICT, giờ VN)
+    hm_re = re.compile(
+        r"(?<![0-9:])(\d{1,2}):(\d{2})(?::\d{2})?"
+        r"(\s*(?:UTC\s*[+-]\s*\d{1,2}(?::\d{2})?|GMT\s*[+-]\s*\d{1,2}(?::\d{2})?|UTC|GMT|ICT|Z|[+-]\d{2}:?\d{2}|giờ\s+VN|giờ\s+Việt\s+Nam))?(?![0-9:])",
+        flags=re.IGNORECASE,
+    )
+    for m in hm_re.finditer(masked):
+        total_time_mentions += 1
+        hh, mm = int(m.group(1)), int(m.group(2))
+        tz_tag = m.group(3)
+        if hh > 23 or mm > 59:
+            failures.append(f"WRONG_TIMESTAMP_TIME:{m.group(0).strip()}")
+            continue
+        off_min = _parse_tz_tag_offset_min(tz_tag)
+        matched_this = False
+        if off_min is not None:
+            for ft in fact_times:
+                # Convert fact UTC time to the mentioned offset and compare (hh, mm)
+                dt_target = datetime.fromtimestamp(ft["epoch_min"] * 60, tz=timezone.utc).astimezone(timezone(timedelta(minutes=off_min)))
+                if (dt_target.hour, dt_target.minute) == (hh, mm):
+                    matched_instants.add(ft["epoch_min"])
+                    matched_this = True
+                    break
+        else:
+            for ft in fact_times:
+                if (hh, mm) == ft["utc_hm"] or (hh, mm) == ft["local_hm"]:
+                    matched_instants.add(ft["epoch_min"])
+                    matched_this = True
+                    break
+        if not matched_this:
+            failures.append(f"WRONG_TIMESTAMP_TIME:{m.group(0).strip()}")
+    masked = hm_re.sub(" ", masked)
+
+    # 4. Standalone dates (YYYY-MM-DD or DD/MM/YYYY) must match UTC or local date of a verified fact!
+    valid_dates = {ft["utc_date"] for ft in fact_times} | {ft["local_date"] for ft in fact_times}
+    for dm in re.finditer(r"\b(\d{4})-(\d{2})-(\d{2})\b", masked):
+        d_str = f"{dm.group(1)}-{dm.group(2)}-{dm.group(3)}"
+        if d_str not in valid_dates:
+            failures.append(f"WRONG_DATE:{d_str}")
+    for dm in re.finditer(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b", masked):
+        d_str = f"{int(dm.group(3)):04d}-{int(dm.group(2)):02d}-{int(dm.group(1)):02d}"
+        if d_str not in valid_dates:
+            failures.append(f"WRONG_DATE:{dm.group(0)}")
+
+    # 5. Missing timestamp or conflicting timestamps for single-instant sample
+    if total_time_mentions == 0 or not matched_instants:
+        if not any(f.startswith("WRONG_TIMESTAMP") for f in failures):
+            failures.append("MISSING_TIMESTAMP")
+    expected_instants = {ft["epoch_min"] for ft in fact_times}
+    if len(expected_instants) == 1 and any(f.startswith("WRONG_TIMESTAMP") for f in failures) and matched_instants:
+        failures.append("CONFLICTING_TIMESTAMPS")
+
+    return list(dict.fromkeys(failures))
+
+
+_NEG_PREFIX_RE = re.compile(
+    r"(?:không|chưa|chẳng|đừng|không phải|không bị|không còn|không cần|không đo|chưa đo|chưa có|thiếu)\s+(?:(?:\S+\s+){0,3})?$",
+    flags=re.IGNORECASE,
+)
+
+
+def _has_unnegated_metric_claim(text_low: str, phrases: tuple[str, ...]) -> bool:
+    for ph in phrases:
+        for m in re.finditer(rf"(?<![{_WORD_CHAR}]){re.escape(ph)}(?![{_WORD_CHAR}])", text_low):
+            before = text_low[max(0, m.start() - 36):m.start()]
+            if not _NEG_PREFIX_RE.search(before):
+                return True
+    return False
+
+
+_LOW_CLAIM_RE = re.compile(
+    r"(?:thấp\s+hơn|dưới|nhỏ\s+hơn|ít\s+hơn)\s+(?:ngưỡng|khoảng|mức|giới\s+hạn|tối\s+thiểu|\d)"
+    r"|(?:quá\s+khô|đất\s+khô|thiếu\s+ẩm|thiếu\s+nước|cần\s+tưới\s+ngay|cần\s+tưới\s+bổ\s+sung)",
+    flags=re.IGNORECASE,
+)
+_HIGH_CLAIM_RE = re.compile(
+    r"(?:cao\s+hơn|vượt(?:\s+quá)?|trên|lớn\s+hơn)\s+(?:ngưỡng|khoảng|mức|giới\s+hạn|tối\s+đa|\d)"
+    r"|(?:quá\s+ẩm|thừa\s+ẩm|ngập\s+úng|dư\s+ẩm)",
+    flags=re.IGNORECASE,
+)
+_IN_RANGE_CLAIM_RE = re.compile(
+    r"(?:nằm\s+trong|trong\s+khoảng|trong\s+ngưỡng|đạt\s+ngưỡng|đạt\s+mức|phù\s+hợp\s+với\s+(?:ngưỡng|khoảng)|đang\s+ổn\s+định)",
+    flags=re.IGNORECASE,
+)
+
+
+def _scan_claim_polarity(text_low: str, pattern: re.Pattern[str]) -> tuple[bool, bool]:
+    """Return (has_unnegated, has_negated) across all matches of pattern."""
+    has_unneg = False
+    has_neg = False
+    for m in pattern.finditer(text_low):
+        before = text_low[max(0, m.start() - 32):m.start()]
+        if _NEG_PREFIX_RE.search(before):
+            has_neg = True
+        else:
+            has_unneg = True
+    return has_unneg, has_neg
+
+
+def _has_negative_signed_value(text: str, val: float, unit_regex: str) -> bool:
+    """Detect negative sign like '-30%' while distinguishing range hyphens like '20-30%'."""
+    for var in _number_variants(val):
+        pat = rf"(?<![0-9.,a-zA-ZÀ-ỹ])-\s*{re.escape(var)}(?![0-9.,]){unit_regex}"
+        if re.search(pat, text, flags=re.IGNORECASE):
+            return True
+    return False
+
+
 def _validate_llm_answer(
     ans_text: str,
     cited_sources: Any,
@@ -815,12 +1134,11 @@ def _validate_llm_answer(
     zone_scope: dict[str, Any],
     question: str,
 ) -> list[str]:
-    """PR39 (GS07) Grounded post-generation validator.
+    """PR39/PR42 (GS07/GS10) Sample-bound grounded post-generation validator.
 
-    Never relies solely on string length; verifies syntactic completeness, citations,
-    numeric values, units, crop names, threshold ranges, verdict polarity, freshness,
-    missing-profile/no-data honesty, and non-actuation.
-    Returns empty list iff valid; otherwise returns explicit failure codes.
+    Validates raw LLM output BEFORE any header injection so a verified header can NEVER mask
+    contradictory timestamps, wrong metric types (soil vs air), wrong polarity, reversed ranges,
+    negative values, wrong crops, nonexistent citations, or truncation.
     """
     failures: list[str] = []
     txt = (ans_text or "").strip()
@@ -843,7 +1161,6 @@ def _validate_llm_answer(
             break
 
     # 2. Citation validation: reject nonexistent source IDs!
-    # Allow canonical forms like "SRC-1", "[SRC-1]", or "SRC-1 · Title" ONLY when the leading ID exists in valid_src_ids.
     if isinstance(cited_sources, list):
         for sid in cited_sources:
             s_clean = str(sid).strip()
@@ -900,6 +1217,31 @@ def _validate_llm_answer(
             failures.append(f"WRONG_CROP:{bad_crop}")
             break
 
+    # 6. Strict sample-bound timestamp & timezone equivalence check (GS10)
+    failures.extend(_validate_timestamps_against_facts(txt, verified_facts))
+
+    # 7. Strict metric-type binding check (soil moisture vs air humidity, soil temp vs air temp — GS10)
+    has_soil_m = any("soil_moisture_pct" in (f.get("metrics") or {}) for f in verified_facts)
+    has_air_h = any("air_humidity_pct" in (f.get("metrics") or {}) for f in verified_facts)
+    has_soil_t = any("soil_temperature_c" in (f.get("metrics") or {}) for f in verified_facts)
+    has_air_t = any("air_temperature_c" in (f.get("metrics") or {}) for f in verified_facts)
+
+    if not has_air_h and _has_unnegated_metric_claim(txt_low, ("độ ẩm không khí", "độ ẩm kk", "ẩm không khí")):
+        failures.append("WRONG_METRIC_TYPE:air_humidity_not_in_sample")
+    if not has_soil_m and _has_unnegated_metric_claim(txt_low, ("độ ẩm đất", "ẩm đất")):
+        failures.append("WRONG_METRIC_TYPE:soil_moisture_not_in_sample")
+    if not has_air_t and _has_unnegated_metric_claim(txt_low, ("nhiệt độ không khí", "nhiệt độ kk")):
+        failures.append("WRONG_METRIC_TYPE:air_temperature_not_in_sample")
+    if not has_soil_t and _has_unnegated_metric_claim(txt_low, ("nhiệt độ đất",)):
+        failures.append("WRONG_METRIC_TYPE:soil_temperature_not_in_sample")
+
+    if "độ ẩm đất" in q_low and has_soil_m:
+        if _has_unnegated_metric_claim(txt_low, ("độ ẩm không khí", "độ ẩm kk")) and not _has_unnegated_metric_claim(txt_low, ("độ ẩm đất", "ẩm đất")):
+            failures.append("WRONG_METRIC_TYPE:expected_soil_moisture")
+    if ("độ ẩm không khí" in q_low or "độ ẩm kk" in q_low) and has_air_h:
+        if _has_unnegated_metric_claim(txt_low, ("độ ẩm đất", "ẩm đất")) and not _has_unnegated_metric_claim(txt_low, ("độ ẩm không khí", "độ ẩm kk")):
+            failures.append("WRONG_METRIC_TYPE:expected_air_humidity")
+
     # Collect valid threshold ranges across scoped verified facts
     valid_pct_ranges: list[tuple[float, float]] = []
     all_metric_values_by_unit: dict[str, set[float]] = {
@@ -936,7 +1278,7 @@ def _validate_llm_answer(
             elif mk == "wind_speed_m_s":
                 all_metric_values_by_unit["m/s"].add(fv)
 
-    # 6. Threshold range consistency check (reject wrong/fabricated percentage ranges!)
+    # 8. Threshold range consistency & order check (reject wrong, fabricated, OR reversed ranges like 65-45%!)
     range_matches = list(re.finditer(
         r"(?<![0-9.,])(\d+(?:[.,]\d+)?)\s*%?\s*(?:–|—|-|đến|tới)\s*(\d+(?:[.,]\d+)?)\s*%",
         txt,
@@ -945,6 +1287,9 @@ def _validate_llm_answer(
     for rm in range_matches:
         lo_m = float(rm.group(1).replace(",", "."))
         hi_m = float(rm.group(2).replace(",", "."))
+        if lo_m > hi_m:
+            failures.append(f"REVERSED_THRESHOLD_RANGE:{lo_m}-{hi_m}%")
+            break
         if not valid_pct_ranges:
             failures.append(f"FABRICATED_RANGE_NO_PROFILE:{lo_m}-{hi_m}%")
             break
@@ -952,31 +1297,25 @@ def _validate_llm_answer(
             failures.append(f"WRONG_THRESHOLD_RANGE:{lo_m}-{hi_m}%")
             break
 
-    # 7. Per-device fact checks (value, unit, timestamp, verdict direction, stale, no-profile, no-data)
-    has_any_timestamp_in_ans = bool(
-        re.search(r"\d{4}-\d{2}-\d{2}[tT ]\d{2}:\d{2}", txt) or re.search(r"\b\d{1,2}:\d{2}\b", txt)
-    )
+    # 9. Per-device fact checks (value, sign, unit, verdict direction, stale, no-profile, no-data)
     single_dev = len(verified_facts) == 1
     for f in verified_facts:
         metrics = f.get("metrics") or {}
         verdict = f.get("verdict")
-        ev_time = f.get("event_time")
 
         if verdict == "NO_DATA":
             if not any(k in txt_low for k in ("chưa có mẫu", "chưa có số đo", "chưa có dữ liệu", "thiếu dữ liệu", "không có mẫu", "không có số đo")):
                 failures.append("MISSING_NO_DATA_NOTICE")
-            # Reject fabricated percentage numbers when there is NO data
             if re.search(r"(?<![0-9.,])\d+(?:[.,]\d+)?\s*%", txt):
                 failures.append("FABRICATED_VALUE_NO_DATA")
             continue
 
-        if ev_time and ev_time != "chưa có mẫu" and not has_any_timestamp_in_ans:
-            failures.append("MISSING_TIMESTAMP")
-
         soil = metrics.get("soil_moisture_pct")
         if soil is not None:
             s_f = float(soil)
-            # Check wrong unit for the measured moisture number (e.g. "30°C", "30 lux", "30 W")
+            if s_f >= 0 and _has_negative_signed_value(txt, s_f, r"\s*(?:%|phần trăm)"):
+                failures.append(f"NEGATIVE_MOISTURE_VALUE:-{_fmt_num_clean(s_f)}%")
+
             wrong_unit_checks = [
                 ("°c", r"\s*(?:°\s*c|độ\s*c)(?![a-zA-ZÀ-ỹ])"),
                 ("lux", r"\s*lux(?![a-zA-ZÀ-ỹ])"),
@@ -990,18 +1329,16 @@ def _validate_llm_answer(
                     failures.append(f"WRONG_UNIT:{u_key}")
                     break
 
-            # If asking about moisture (or single device), the verified moisture value with % MUST appear
             asks_temp_only = ("nhiệt độ" in q_low) and ("độ ẩm" not in q_low) and ("tưới" not in q_low) and ("kiểm tra" not in q_low)
-            if not asks_temp_only:
+            asks_air_hum_only = ("độ ẩm không khí" in q_low or "độ ẩm kk" in q_low) and ("độ ẩm đất" not in q_low)
+            if not asks_temp_only and not asks_air_hum_only:
                 if not _contains_exact_number(txt, s_f, r"\s*(?:%|phần trăm)"):
                     failures.append(f"MISSING_VERIFIED_MOISTURE:{_fmt_num_clean(s_f)}%")
 
-        # Missing crop profile check
         if verdict == "NO_PROFILE":
             if not any(k in txt_low for k in ("chưa có hồ sơ", "chưa gắn hồ sơ", "chưa có ngưỡng", "thiếu ngưỡng", "chưa đủ ngưỡng", "chưa gán hồ sơ")):
                 failures.append("MISSING_NO_PROFILE_NOTICE")
 
-        # Stale data check (strip zone_name & display_code first so names like "Khu Mẫu Cũ" never bypass stale warning!)
         if f.get("is_stale"):
             txt_without_names = txt_low
             for nm in (f.get("zone_name"), f.get("display_code"), f.get("farm_name")):
@@ -1013,26 +1350,26 @@ def _validate_llm_answer(
             if not any(k in txt_without_names for k in ("nguồn", "cảm biến", "kết nối", "mạng", "kiểm tra thiết bị", "kiểm tra lại thiết bị")):
                 failures.append("MISSING_STALE_SOURCE_CHECK")
 
-        # Contradictory verdict polarity check (for single device / single zone so multi-zone contrast doesn't cross-trigger)
+        # Strict verdict polarity check (handles "thấp hơn khoảng", "cao hơn khoảng", negated conclusions, etc. — GS10!)
         if single_dev:
+            low_unneg, low_neg = _scan_claim_polarity(txt_low, _LOW_CLAIM_RE)
+            high_unneg, high_neg = _scan_claim_polarity(txt_low, _HIGH_CLAIM_RE)
+            in_unneg, in_neg = _scan_claim_polarity(txt_low, _IN_RANGE_CLAIM_RE)
             if verdict == "IN_RANGE":
-                if _has_unnegated_phrase(
-                    txt_low,
-                    ("thấp hơn ngưỡng", "dưới ngưỡng", "thiếu ẩm", "quá khô", "cần tưới ngay", "cao hơn ngưỡng", "vượt ngưỡng", "vượt quá ngưỡng", "quá ẩm", "thừa ẩm"),
-                ):
+                if low_unneg or high_unneg:
                     failures.append("CONTRADICTORY_VERDICT_EXPECTED_IN_RANGE")
+                elif in_neg and not in_unneg:
+                    failures.append("NEGATED_VERDICT_EXPECTED_IN_RANGE")
             elif verdict == "LOW":
-                if _has_unnegated_phrase(
-                    txt_low,
-                    ("cao hơn ngưỡng", "vượt ngưỡng", "vượt quá ngưỡng", "quá ẩm", "thừa ẩm", "trong khoảng ngưỡng", "trong ngưỡng an toàn", "đạt ngưỡng tối ưu", "đang trong khoảng"),
-                ):
+                if high_unneg or in_unneg:
                     failures.append("CONTRADICTORY_VERDICT_EXPECTED_LOW")
+                elif low_neg and not low_unneg:
+                    failures.append("NEGATED_VERDICT_EXPECTED_LOW")
             elif verdict == "HIGH":
-                if _has_unnegated_phrase(
-                    txt_low,
-                    ("thấp hơn ngưỡng", "dưới ngưỡng", "thiếu ẩm", "quá khô", "thiếu nước", "cần tưới bổ sung", "trong khoảng ngưỡng", "đang trong khoảng"),
-                ):
+                if low_unneg or in_unneg:
                     failures.append("CONTRADICTORY_VERDICT_EXPECTED_HIGH")
+                elif high_neg and not high_unneg:
+                    failures.append("NEGATED_VERDICT_EXPECTED_HIGH")
 
     return list(dict.fromkeys(failures))
 
@@ -1411,12 +1748,34 @@ def build_rag_v2_router(
                         + ["(LLM quá hạn hoặc tạm gián đoạn — dữ liệu đo và cảnh báo vẫn hoạt động bình thường; kết quả được tổng hợp trực tiếp từ dữ liệu xác thực của bạn.)"]
                     )
 
+            response_category = (
+                "CLARIFICATION_REQUIRED"
+                if needs_zone_clarification
+                else (
+                    "LLM_DIRECT"
+                    if mode == "llm_generated_grounded"
+                    else ("DETERMINISTIC_FALLBACK" if used_deterministic_fallback else "DETERMINISTIC_LLM_OFF")
+                )
+            )
+            has_stale_data = any(bool(f.get("is_stale")) for f in verified_facts)
+            explanation_sample_times = [
+                {
+                    "device_id": f.get("device_id"),
+                    "zone_id": f.get("zone_id"),
+                    "display_code": f.get("display_code"),
+                    "event_time": f.get("event_time"),
+                }
+                for f in verified_facts
+            ]
             latency_ms = int((time.monotonic() - started) * 1000)
             return {
                 "correlation_id": correlation_id,
                 "tenant_id": body.tenant_id,
                 "question": body.question,
                 "mode": mode,
+                "response_category": response_category,
+                "has_stale_data": has_stale_data,
+                "explanation_sample_times": explanation_sample_times,
                 "generation_source": generation_source,
                 "llm_enabled": not llm_disabled,
                 "llm_attempted": llm_attempted,
