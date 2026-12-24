@@ -170,98 +170,202 @@ curl -i -X POST "${ingestUrl}" \\
   }
 
   if (lang === "python") {
-    return `"""AgriMind v2 · Bộ gửi 1 Hz theo đồng hồ đơn điệu (HTTPS, hàng đợi gửi bù có giới hạn).
+    return `"""AgriMind v2 · Bộ gửi 1 Hz tách luồng lấy mẫu và luồng gửi HTTPS.
 
 Nguyên tắc:
-- Giữ nguyên (boot_id, seq, measured_at, metrics) khi gửi lại.
-- Tách lỗi tạm thời (429/5xx/mất mạng -> giữ và giãn cách) khỏi lỗi vĩnh viễn (400/401/403/422 -> ghi log, không lặp vô hạn).
-- HTTP 409 báo xung đột (SEQ_CONFLICT), TUYỆT ĐỐI không đếm như đã lưu thành công.
-- Khi hàng đợi đầy (MAX_PENDING=300), loại mẫu cũ nhất và tăng dropped_gap_count để báo khoảng trống.
+- Luồng đo (chính) dùng đồng hồ đơn điệu time.monotonic() và ghi giờ UTC đúng thời điểm đọc.
+- Luồng gửi duy nhất (1 worker thread, KHÔNG tạo luồng theo từng mẫu) gửi từ hàng đợi giới hạn MAX_PENDING=300.
+- Cố định bất biến (boot_id, seq, measured_at, metrics) trước khi đưa vào hàng đợi để gửi lại không làm đổi dữ liệu gốc.
+- Nếu tiến trình bị treo vượt quá INTERVAL_SEC, ghi nhận số mốc bỏ lỡ (missed_ticks) và KHÔNG tạo mẫu giả lấp chỗ trống.
+- Khi mạng phục hồi, gửi bù nhanh hơn nhịp đo (tối đa 2 mẫu/giây, tôn trọng ngưỡng 2,5 mẫu/giây của máy chủ).
+- Tách lỗi tạm thời (429/5xx/mất mạng/timeout -> giữ mẫu và giãn cách) khỏi 409 (xung đột) và 400/401/403/422 (vĩnh viễn).
+- Có thể đặt AGRIMIND_CA_CERT=/duong/dan/ca.crt khi dùng chứng chỉ TLS cục bộ/nội bộ.
 """
-import os, time, uuid
+import os, threading, time, uuid
 from collections import deque
 from datetime import datetime, timezone
 import requests
 
 INGEST_URL = "${ingestUrl}"
 DEVICE_KEY = os.environ["AGRIMIND_DEVICE_KEY"]  # Đặt qua biến môi trường, không lưu cứng
+CA_CERT = os.environ.get("AGRIMIND_CA_CERT") or True
 INTERVAL_SEC = ${intervalSec}
+HTTP_TIMEOUT_SEC = 3.0
+MIN_SEND_INTERVAL_SEC = 0.5  # Tối đa 2 mẫu/giây khi gửi bù (< 2,5 mẫu/giây phía máy chủ)
+MAX_BACKOFF_SEC = 30.0
 MAX_PENDING = 300
-MAX_CATCHUP_PER_TICK = 2
 BOOT_ID = f"boot-{uuid.uuid4().hex[:8]}"
 
-session = requests.Session()
+state_lock = threading.Lock()
+queue_cond = threading.Condition(state_lock)
+stop_event = threading.Event()
 pending = deque()
 stats = {
+    "measured": 0,
+    "pending": 0,
     "saved": 0,
+    "retries": 0,
     "conflicts": 0,
     "permanent_errors": 0,
+    "rejected": 0,
     "dropped_gap_count": 0,
+    "missed_ticks": 0,
     "auth_revoked": False,
 }
-seq = 0
-backoff_until = 0.0
-backoff_sec = 1.0
-next_tick = time.monotonic()
 
-while True:
-    now_mono = time.monotonic()
-    sample = {
-        "boot_id": BOOT_ID,
-        "seq": seq,
-        "measured_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-        "metrics": ${metricsJson},
-    }
-    seq += 1
 
-    if len(pending) >= MAX_PENDING:
-        dropped = pending.popleft()
-        stats["dropped_gap_count"] += 1
-        print(f"[GAP] Hàng đợi đầy ({MAX_PENDING}), bỏ mẫu cũ seq={dropped['seq']} (tổng mất={stats['dropped_gap_count']})")
-    pending.append(sample)
+def read_sensor_metrics():
+    return dict(${metricsJson})
 
-    if not stats["auth_revoked"] and now_mono >= backoff_until:
-        for _ in range(min(MAX_CATCHUP_PER_TICK, len(pending))):
-            item = pending[0]
-            try:
-                r = session.post(
-                    INGEST_URL,
-                    headers={"Content-Type": "application/json", "X-Device-Key": DEVICE_KEY},
-                    json=item,
-                    timeout=3,
-                )
-                if r.status_code in (200, 202):
-                    pending.popleft()
-                    stats["saved"] += 1
-                    backoff_sec = 1.0
-                elif r.status_code == 409:
-                    pending.popleft()
-                    stats["conflicts"] += 1
-                    print(f"[CONFLICT 409] Xung đột boot_id={item['boot_id']} seq={item['seq']}: {r.text}")
-                elif r.status_code in (400, 401, 403, 422):
-                    pending.popleft()
-                    stats["permanent_errors"] += 1
-                    print(f"[PERMANENT {r.status_code}] Bỏ mẫu seq={item['seq']}: {r.text}")
-                    if r.status_code in (401, 403):
-                        stats["auth_revoked"] = True
-                        print("[AUTH] Khóa thiết bị bị từ chối/thu hồi — cần cấp khóa mới.")
-                        break
-                elif r.status_code == 429 or r.status_code >= 500:
-                    retry_after = float(r.headers.get("Retry-After", backoff_sec))
-                    backoff_until = time.monotonic() + min(30.0, max(1.0, retry_after))
-                    backoff_sec = min(30.0, backoff_sec * 2.0)
-                    break
-                else:
-                    backoff_until = time.monotonic() + backoff_sec
-                    backoff_sec = min(30.0, backoff_sec * 2.0)
-                    break
-            except requests.RequestException:
-                backoff_until = time.monotonic() + backoff_sec
-                backoff_sec = min(30.0, backoff_sec * 2.0)
+
+def _extract_retry_after(response, fallback_sec):
+    hdr = response.headers.get("Retry-After") if getattr(response, "headers", None) else None
+    if hdr is not None:
+        try:
+            return float(hdr)
+        except (TypeError, ValueError):
+            pass
+    try:
+        body = response.json()
+        if isinstance(body, dict) and body.get("retry_after_sec") is not None:
+            return float(body["retry_after_sec"])
+    except Exception:
+        pass
+    return fallback_sec
+
+
+def sender_loop():
+    session = requests.Session()
+    session.verify = CA_CERT
+    backoff_sec = 1.0
+    backoff_until = 0.0
+    next_send_at = 0.0
+
+    while True:
+        with queue_cond:
+            while not stop_event.is_set():
+                if stats["auth_revoked"] or not pending:
+                    queue_cond.wait(timeout=None)
+                    continue
+                now_mono = time.monotonic()
+                wait_for = max(backoff_until - now_mono, next_send_at - now_mono)
+                if wait_for > 0.0:
+                    queue_cond.wait(timeout=wait_for)
+                    continue
+                item = pending[0]
+                item_key = (item["boot_id"], item["seq"])
+                break
+            else:
                 break
 
-    next_tick += INTERVAL_SEC
-    time.sleep(max(0.0, next_tick - time.monotonic()))`;
+        try:
+            r = session.post(
+                INGEST_URL,
+                headers={"Content-Type": "application/json", "X-Device-Key": DEVICE_KEY},
+                json=item,
+                timeout=HTTP_TIMEOUT_SEC,
+            )
+            status_code = r.status_code
+            now_done = time.monotonic()
+
+            with queue_cond:
+                head_matches = bool(pending) and (pending[0]["boot_id"], pending[0]["seq"]) == item_key
+                if status_code in (200, 202):
+                    if head_matches:
+                        pending.popleft()
+                    stats["saved"] += 1
+                    stats["pending"] = len(pending)
+                    backoff_sec = 1.0
+                    backoff_until = 0.0
+                    next_send_at = now_done + MIN_SEND_INTERVAL_SEC
+                elif status_code == 409:
+                    if head_matches:
+                        pending.popleft()
+                    stats["conflicts"] += 1
+                    stats["rejected"] += 1
+                    stats["pending"] = len(pending)
+                    next_send_at = now_done + MIN_SEND_INTERVAL_SEC
+                    print(f"[CONFLICT 409] Xung đột boot_id={item['boot_id']} seq={item['seq']}: {getattr(r, 'text', '')}")
+                elif status_code in (400, 401, 403, 422):
+                    if head_matches:
+                        pending.popleft()
+                    stats["permanent_errors"] += 1
+                    stats["rejected"] += 1
+                    stats["pending"] = len(pending)
+                    print(f"[PERMANENT {status_code}] Bỏ mẫu seq={item['seq']}: {getattr(r, 'text', '')}")
+                    if status_code in (401, 403):
+                        stats["auth_revoked"] = True
+                        print(
+                            "[AUTH] Khóa thiết bị bị từ chối hoặc đã thu hồi. "
+                            "Vào trang Kết nối thiết bị (/settings) -> bấm Thay khóa, cập nhật AGRIMIND_DEVICE_KEY rồi chạy lại."
+                        )
+                elif status_code == 429 or status_code >= 500:
+                    stats["retries"] += 1
+                    retry_after = _extract_retry_after(r, backoff_sec)
+                    backoff_until = now_done + min(MAX_BACKOFF_SEC, max(1.0, retry_after))
+                    backoff_sec = min(MAX_BACKOFF_SEC, backoff_sec * 2.0)
+                else:
+                    stats["retries"] += 1
+                    backoff_until = now_done + backoff_sec
+                    backoff_sec = min(MAX_BACKOFF_SEC, backoff_sec * 2.0)
+        except requests.RequestException:
+            now_err = time.monotonic()
+            with queue_cond:
+                stats["retries"] += 1
+                backoff_until = now_err + backoff_sec
+                backoff_sec = min(MAX_BACKOFF_SEC, backoff_sec * 2.0)
+
+
+def sampler_loop():
+    seq = 0
+    next_tick = time.monotonic()
+    while not stop_event.is_set():
+        now_mono = time.monotonic()
+        if now_mono - next_tick >= INTERVAL_SEC:
+            skipped = int((now_mono - next_tick) // INTERVAL_SEC)
+            with queue_cond:
+                stats["missed_ticks"] += skipped
+            next_tick += skipped * INTERVAL_SEC
+
+        sample = {
+            "boot_id": BOOT_ID,
+            "seq": seq,
+            "measured_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "metrics": read_sensor_metrics(),
+        }
+        seq += 1
+
+        with queue_cond:
+            stats["measured"] += 1
+            if len(pending) >= MAX_PENDING:
+                dropped = pending.popleft()
+                stats["dropped_gap_count"] += 1
+                print(
+                    f"[GAP] Hàng đợi đầy ({MAX_PENDING}), bỏ mẫu cũ seq={dropped['seq']} "
+                    f"(tổng mất={stats['dropped_gap_count']})"
+                )
+            pending.append(sample)
+            stats["pending"] = len(pending)
+            queue_cond.notify()
+
+        next_tick += INTERVAL_SEC
+        sleep_sec = next_tick - time.monotonic()
+        if sleep_sec > 0.0:
+            time.sleep(sleep_sec)
+
+
+if __name__ == "__main__":
+    sender_thread = threading.Thread(target=sender_loop, name="agrimind-https-sender", daemon=True)
+    sender_thread.start()
+    try:
+        sampler_loop()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop_event.set()
+        with queue_cond:
+            queue_cond.notify_all()
+        sender_thread.join(timeout=2.0)`;
   }
 
   if (lang === "mqtt") {
@@ -441,13 +545,16 @@ while True:
     time.sleep(max(0.0, next_tick - time.monotonic()))`;
   }
 
-  // ESP32 Arduino C++ 1 Hz with NTP sync, monotonic timer & bounded RAM ring buffer (PR13)
+  // ESP32 Arduino C++ 1 Hz with NTP sync, FreeRTOS decoupled sampler/sender & bounded RAM ring buffer (PR33)
   const escapedMetrics = metricsJson.replace(/"/g, '\\"');
   return `// AgriMind v2 · ESP32 1 Hz (${opts.displayCode} · UUID: ${opts.deviceId})
-// LƯU Ý GIỚI HẠN BỘ ĐỆM: Mã mẫu này lưu hàng đợi gửi bù trong RAM (tối đa QUEUE_CAP = 30 mẫu).
-// Khi mất điện hoặc reset chip, mẫu chưa gửi trong RAM sẽ mất. Nếu cần lưu bền khi mất điện,
-// dùng LittleFS theo lô và giới hạn tần suất ghi Flash để tránh mòn bộ nhớ.
-// Tách Wi-Fi và khóa bí mật vào tệp secrets.h (KHÔNG đưa lên Git).
+// KIẾN TRÚC TÁCH TÁC VỤ (FreeRTOS):
+// - loop() (Core 1): lấy mẫu đúng nhịp đơn điệu, không chờ HTTP POST; ghi nhận missedTicksCount nếu bị trễ thực.
+// - senderTask (Core 0): 1 tác vụ gửi duy nhất đọc từ hàng đợi vòng RAM bảo vệ bằng mutex, gửi bù tối đa 2 mẫu/giây.
+// LƯU Ý GIỚI HẠN:
+// - Hàng đợi gửi bù nằm trong RAM (QUEUE_CAP = 30 mẫu ≈ 30 giây ở 1 Hz) — mất điện/reset sẽ mất mẫu chưa gửi.
+// - Mã mẫu này cần kiểm thử trực tiếp trên bo mạch ESP32 thật kèm chứng chỉ ROOT_CA_PEM (chưa kiểm chứng phần cứng T16).
+// - Tách Wi-Fi và khóa bí mật vào tệp secrets.h (KHÔNG đưa lên Git).
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
@@ -456,6 +563,7 @@ while True:
 
 const char* INGEST_URL = "${ingestUrl}";
 const uint32_t SAMPLE_INTERVAL_MS = ${intervalMs};
+const uint32_t MIN_SEND_INTERVAL_MS = 500; // Tối đa 2 mẫu/giây khi gửi bù
 const size_t QUEUE_CAP = 30; // Bộ đệm RAM 30 giây ở nhịp 1 Hz
 
 struct SampleItem {
@@ -466,16 +574,21 @@ struct SampleItem {
 SampleItem ringBuf[QUEUE_CAP];
 size_t qHead = 0, qTail = 0, qCount = 0;
 uint32_t nextSeq = 0;
-uint32_t savedCount = 0, conflictCount = 0, droppedGapCount = 0;
+uint32_t measuredCount = 0, savedCount = 0, retryCount = 0;
+uint32_t conflictCount = 0, permanentErrorCount = 0, droppedGapCount = 0, missedTicksCount = 0;
 bool authRevoked = false;
 String bootId;
 uint32_t nextTickMs = 0;
+SemaphoreHandle_t queueMutex = nullptr;
 
 void enqueueSample(const String& isoTime) {
-  uint32_t curSeq = nextSeq++; // Chỉ cấp seq khi đưa vào hàng đợi bền của phiên
+  if (!queueMutex) return;
+  xSemaphoreTake(queueMutex, portMAX_DELAY);
+  uint32_t curSeq = nextSeq++; // Cố định (boot_id, seq, measured_at, metrics) trước khi gửi
   String body = "{\\"boot_id\\":\\"" + bootId + "\\",\\"seq\\":" + String(curSeq) +
                 ",\\"measured_at\\":\\"" + isoTime +
                 "\\",\\"metrics\\":${escapedMetrics}}";
+  measuredCount++;
   if (qCount >= QUEUE_CAP) {
     qHead = (qHead + 1) % QUEUE_CAP; // Đẩy mẫu cũ nhất khi RAM đầy và ghi nhận khoảng trống
     qCount--;
@@ -484,39 +597,70 @@ void enqueueSample(const String& isoTime) {
   ringBuf[qTail] = { curSeq, body };
   qTail = (qTail + 1) % QUEUE_CAP;
   qCount++;
+  xSemaphoreGive(queueMutex);
 }
 
-void flushPending(uint8_t maxPerTick) {
-  if (authRevoked || WiFi.status() != WL_CONNECTED) return;
-  for (uint8_t i = 0; i < maxPerTick && qCount > 0; i++) {
-    SampleItem& item = ringBuf[qHead];
+void senderTask(void* _pv) {
+  uint32_t backoffMs = 1000;
+  for (;;) {
+    bool hasItem = false;
+    bool pausedAuth = false;
+    SampleItem current;
+
+    xSemaphoreTake(queueMutex, portMAX_DELAY);
+    pausedAuth = authRevoked;
+    if (!pausedAuth && qCount > 0) {
+      current = ringBuf[qHead];
+      hasItem = true;
+    }
+    xSemaphoreGive(queueMutex);
+
+    if (pausedAuth || !hasItem || WiFi.status() != WL_CONNECTED) {
+      vTaskDelay(pdMS_TO_TICKS(100));
+      continue;
+    }
+
+    WiFiClientSecure client;
+    client.setCACert(ROOT_CA_PEM);
     HTTPClient http;
     http.setReuse(true);
-    http.setTimeout(2500);
-    http.begin(INGEST_URL);
+    http.setTimeout(3000);
+    http.begin(client, INGEST_URL);
     http.addHeader("Content-Type", "application/json");
     http.addHeader("X-Device-Key", AGRIMIND_DEVICE_KEY);
-    int code = http.POST(item.body);
+    int code = http.POST(current.body);
     http.end();
 
+    bool transientErr = false;
+    xSemaphoreTake(queueMutex, portMAX_DELAY);
+    bool headMatches = (qCount > 0 && ringBuf[qHead].seq == current.seq);
     if (code == 200 || code == 202) {
-      qHead = (qHead + 1) % QUEUE_CAP;
-      qCount--;
+      if (headMatches) { qHead = (qHead + 1) % QUEUE_CAP; qCount--; }
       savedCount++;
+      backoffMs = 1000;
     } else if (code == 409) {
-      qHead = (qHead + 1) % QUEUE_CAP;
-      qCount--;
+      if (headMatches) { qHead = (qHead + 1) % QUEUE_CAP; qCount--; }
       conflictCount++;
-      Serial.printf("[AgriMind v2] CONFLICT 409 seq=%u (không tính đã lưu)\\n", item.seq);
+      Serial.printf("[AgriMind v2] CONFLICT 409 seq=%u (không tính đã lưu)\\n", current.seq);
     } else if (code == 400 || code == 401 || code == 403 || code == 422) {
-      qHead = (qHead + 1) % QUEUE_CAP;
-      qCount--;
-      if (code == 401 || code == 403) authRevoked = true;
-      Serial.printf("[AgriMind v2] PERMANENT ERROR %d seq=%u\\n", code, item.seq);
-      break;
+      if (headMatches) { qHead = (qHead + 1) % QUEUE_CAP; qCount--; }
+      permanentErrorCount++;
+      if (code == 401 || code == 403) {
+        authRevoked = true;
+        Serial.println("[AgriMind v2] Khóa bị thu hồi — vào /settings bấm Thay khóa và cập nhật secrets.h");
+      }
     } else {
       // Lỗi tạm thời (<=0, 429, 5xx): GIỮ NGUYÊN (boot_id, seq, measured_at, metrics) để thử lại
-      break;
+      retryCount++;
+      transientErr = true;
+    }
+    xSemaphoreGive(queueMutex);
+
+    if (transientErr) {
+      vTaskDelay(pdMS_TO_TICKS(backoffMs));
+      backoffMs = backoffMs < 30000 ? backoffMs * 2 : 30000;
+    } else {
+      vTaskDelay(pdMS_TO_TICKS(MIN_SEND_INTERVAL_MS));
     }
   }
 }
@@ -527,19 +671,27 @@ void setup() {
   while (WiFi.status() != WL_CONNECTED) delay(250);
   configTime(0, 0, "pool.ntp.org", "time.google.com");
   bootId = "esp32-" + String((uint32_t)esp_random(), HEX);
+  queueMutex = xSemaphoreCreateMutex();
+  xTaskCreatePinnedToCore(senderTask, "agrimind_sender", 8192, nullptr, 1, nullptr, 0);
   nextTickMs = millis();
 }
 
 void loop() {
-  if ((int32_t)(millis() - nextTickMs) < 0) { delay(5); return; }
-  nextTickMs += SAMPLE_INTERVAL_MS; // Lịch đơn điệu giữ nhịp 1 Hz
+  uint32_t nowMs = millis();
+  if ((int32_t)(nowMs - nextTickMs) < 0) { delay(5); return; }
+  uint32_t lateMs = nowMs - nextTickMs;
+  if (lateMs >= SAMPLE_INTERVAL_MS) {
+    uint32_t skipped = lateMs / SAMPLE_INTERVAL_MS;
+    missedTicksCount += skipped; // Ghi nhận mốc bỏ lỡ, KHÔNG sinh mẫu giả
+    nextTickMs += skipped * SAMPLE_INTERVAL_MS;
+  }
 
   struct tm timeinfo;
-  if (!getLocalTime(&timeinfo)) return;
-  char isoTime[32];
-  strftime(isoTime, sizeof(isoTime), "%Y-%m-%dT%H:%M:%SZ", &timeinfo);
-
-  enqueueSample(String(isoTime));
-  flushPending(2); // Tối đa 2 mẫu/chu kỳ (1 mẫu mới + 1 mẫu bù)
+  if (getLocalTime(&timeinfo, 20)) {
+    char isoTime[32];
+    strftime(isoTime, sizeof(isoTime), "%Y-%m-%dT%H:%M:%SZ", &timeinfo);
+    enqueueSample(String(isoTime));
+  }
+  nextTickMs += SAMPLE_INTERVAL_MS; // Lịch đơn điệu tách biệt hoàn toàn với HTTP POST
 }`;
 }

@@ -1,0 +1,1175 @@
+{
+  "pr": "PR33",
+  "issue": "GS03",
+  "verifiedAt": "2026-12-24T07:58:11.691148Z",
+  "environment": "Offline deterministic 2-thread VirtualClock executing exact generateV2OneHzSnippet('python', ...) output",
+  "passed": true,
+  "cases": {
+    "fast_50ms_1hz": {
+      "name": "50ms control (1 Hz)",
+      "threadsCreated": 1,
+      "stats": {
+        "measured": 10,
+        "pending": 0,
+        "saved": 10,
+        "retries": 0,
+        "conflicts": 0,
+        "permanent_errors": 0,
+        "rejected": 0,
+        "dropped_gap_count": 0,
+        "missed_ticks": 0,
+        "auth_revoked": false
+      },
+      "pendingRemaining": 0,
+      "actualAcquisitionTimesSec": [
+        0.0,
+        1.0,
+        2.0,
+        3.0,
+        4.0,
+        5.0,
+        6.0,
+        7.0,
+        8.0,
+        9.0
+      ],
+      "acquisitionCount": 10,
+      "interMeasurementGapsSec": [
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "serverReceiptSamples": [
+        {
+          "seq": 0,
+          "measuredAt": "2026-01-01T00:00:00Z",
+          "sentAt": 0.0,
+          "serverReceivedAt": 0.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 1,
+          "measuredAt": "2026-01-01T00:00:01Z",
+          "sentAt": 1.0,
+          "serverReceivedAt": 1.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 2,
+          "measuredAt": "2026-01-01T00:00:02Z",
+          "sentAt": 2.0,
+          "serverReceivedAt": 2.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 3,
+          "measuredAt": "2026-01-01T00:00:03Z",
+          "sentAt": 3.0,
+          "serverReceivedAt": 3.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 4,
+          "measuredAt": "2026-01-01T00:00:04Z",
+          "sentAt": 4.0,
+          "serverReceivedAt": 4.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 5,
+          "measuredAt": "2026-01-01T00:00:05Z",
+          "sentAt": 5.0,
+          "serverReceivedAt": 5.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 6,
+          "measuredAt": "2026-01-01T00:00:06Z",
+          "sentAt": 6.0,
+          "serverReceivedAt": 6.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 7,
+          "measuredAt": "2026-01-01T00:00:07Z",
+          "sentAt": 7.0,
+          "serverReceivedAt": 7.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 8,
+          "measuredAt": "2026-01-01T00:00:08Z",
+          "sentAt": 8.0,
+          "serverReceivedAt": 8.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 9,
+          "measuredAt": "2026-01-01T00:00:09Z",
+          "sentAt": 9.0,
+          "serverReceivedAt": 9.05,
+          "statusCode": 202
+        }
+      ],
+      "serverReceiptCount": 10
+    },
+    "slow_2800ms_1hz": {
+      "name": "2.8s slow HTTP on seq=0 (1 Hz)",
+      "threadsCreated": 1,
+      "stats": {
+        "measured": 10,
+        "pending": 0,
+        "saved": 10,
+        "retries": 0,
+        "conflicts": 0,
+        "permanent_errors": 0,
+        "rejected": 0,
+        "dropped_gap_count": 0,
+        "missed_ticks": 0,
+        "auth_revoked": false
+      },
+      "pendingRemaining": 0,
+      "actualAcquisitionTimesSec": [
+        0.0,
+        1.0,
+        2.0,
+        3.0,
+        4.0,
+        5.0,
+        6.0,
+        7.0,
+        8.0,
+        9.0
+      ],
+      "acquisitionCount": 10,
+      "interMeasurementGapsSec": [
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "serverReceiptSamples": [
+        {
+          "seq": 0,
+          "measuredAt": "2026-01-01T00:00:00Z",
+          "sentAt": 0.0,
+          "serverReceivedAt": 2.8,
+          "statusCode": 202
+        },
+        {
+          "seq": 1,
+          "measuredAt": "2026-01-01T00:00:01Z",
+          "sentAt": 3.3,
+          "serverReceivedAt": 3.35,
+          "statusCode": 202
+        },
+        {
+          "seq": 2,
+          "measuredAt": "2026-01-01T00:00:02Z",
+          "sentAt": 3.85,
+          "serverReceivedAt": 3.9,
+          "statusCode": 202
+        },
+        {
+          "seq": 3,
+          "measuredAt": "2026-01-01T00:00:03Z",
+          "sentAt": 4.4,
+          "serverReceivedAt": 4.45,
+          "statusCode": 202
+        },
+        {
+          "seq": 4,
+          "measuredAt": "2026-01-01T00:00:04Z",
+          "sentAt": 4.95,
+          "serverReceivedAt": 5.0,
+          "statusCode": 202
+        },
+        {
+          "seq": 5,
+          "measuredAt": "2026-01-01T00:00:05Z",
+          "sentAt": 5.5,
+          "serverReceivedAt": 5.55,
+          "statusCode": 202
+        },
+        {
+          "seq": 6,
+          "measuredAt": "2026-01-01T00:00:06Z",
+          "sentAt": 6.05,
+          "serverReceivedAt": 6.1,
+          "statusCode": 202
+        },
+        {
+          "seq": 7,
+          "measuredAt": "2026-01-01T00:00:07Z",
+          "sentAt": 7.0,
+          "serverReceivedAt": 7.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 8,
+          "measuredAt": "2026-01-01T00:00:08Z",
+          "sentAt": 8.0,
+          "serverReceivedAt": 8.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 9,
+          "measuredAt": "2026-01-01T00:00:09Z",
+          "sentAt": 9.0,
+          "serverReceivedAt": 9.05,
+          "statusCode": 202
+        }
+      ],
+      "serverReceiptCount": 10
+    },
+    "timeout_lost_response_after_save_1hz": {
+      "name": "3.0s timeout after server save (idempotent 200)",
+      "threadsCreated": 1,
+      "stats": {
+        "measured": 14,
+        "pending": 0,
+        "saved": 14,
+        "retries": 1,
+        "conflicts": 0,
+        "permanent_errors": 0,
+        "rejected": 0,
+        "dropped_gap_count": 0,
+        "missed_ticks": 0,
+        "auth_revoked": false
+      },
+      "pendingRemaining": 0,
+      "actualAcquisitionTimesSec": [
+        0.0,
+        1.0,
+        2.0,
+        3.0,
+        4.0,
+        5.0,
+        6.0,
+        7.0,
+        8.0,
+        9.0,
+        10.0,
+        11.0,
+        12.0,
+        13.0
+      ],
+      "acquisitionCount": 14,
+      "interMeasurementGapsSec": [
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "serverReceiptSamples": [
+        {
+          "seq": 0,
+          "sentAt": 0.0,
+          "finishedAt": 3.0,
+          "error": "ReqExc"
+        },
+        {
+          "seq": 0,
+          "measuredAt": "2026-01-01T00:00:00Z",
+          "sentAt": 4.0,
+          "serverReceivedAt": 4.05,
+          "statusCode": 200
+        },
+        {
+          "seq": 1,
+          "measuredAt": "2026-01-01T00:00:01Z",
+          "sentAt": 4.55,
+          "serverReceivedAt": 4.6,
+          "statusCode": 202
+        },
+        {
+          "seq": 2,
+          "measuredAt": "2026-01-01T00:00:02Z",
+          "sentAt": 5.1,
+          "serverReceivedAt": 5.15,
+          "statusCode": 202
+        },
+        {
+          "seq": 3,
+          "measuredAt": "2026-01-01T00:00:03Z",
+          "sentAt": 5.65,
+          "serverReceivedAt": 5.7,
+          "statusCode": 202
+        },
+        {
+          "seq": 4,
+          "measuredAt": "2026-01-01T00:00:04Z",
+          "sentAt": 6.2,
+          "serverReceivedAt": 6.25,
+          "statusCode": 202
+        },
+        {
+          "seq": 5,
+          "measuredAt": "2026-01-01T00:00:05Z",
+          "sentAt": 6.75,
+          "serverReceivedAt": 6.8,
+          "statusCode": 202
+        },
+        {
+          "seq": 6,
+          "measuredAt": "2026-01-01T00:00:06Z",
+          "sentAt": 7.3,
+          "serverReceivedAt": 7.35,
+          "statusCode": 202
+        },
+        {
+          "seq": 7,
+          "measuredAt": "2026-01-01T00:00:07Z",
+          "sentAt": 7.85,
+          "serverReceivedAt": 7.9,
+          "statusCode": 202
+        },
+        {
+          "seq": 8,
+          "measuredAt": "2026-01-01T00:00:08Z",
+          "sentAt": 8.4,
+          "serverReceivedAt": 8.45,
+          "statusCode": 202
+        },
+        {
+          "seq": 9,
+          "measuredAt": "2026-01-01T00:00:09Z",
+          "sentAt": 9.0,
+          "serverReceivedAt": 9.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 10,
+          "measuredAt": "2026-01-01T00:00:10Z",
+          "sentAt": 10.0,
+          "serverReceivedAt": 10.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 11,
+          "measuredAt": "2026-01-01T00:00:11Z",
+          "sentAt": 11.0,
+          "serverReceivedAt": 11.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 12,
+          "measuredAt": "2026-01-01T00:00:12Z",
+          "sentAt": 12.0,
+          "serverReceivedAt": 12.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 13,
+          "measuredAt": "2026-01-01T00:00:13Z",
+          "sentAt": 13.0,
+          "serverReceivedAt": 13.05,
+          "statusCode": 202
+        }
+      ],
+      "serverReceiptCount": 15,
+      "uniqueServerRows": 14
+    },
+    "outage_30s_recovery_1hz": {
+      "name": "30s outage + recovery (1 Hz)",
+      "threadsCreated": 1,
+      "stats": {
+        "measured": 95,
+        "pending": 0,
+        "saved": 95,
+        "retries": 5,
+        "conflicts": 0,
+        "permanent_errors": 0,
+        "rejected": 0,
+        "dropped_gap_count": 0,
+        "missed_ticks": 0,
+        "auth_revoked": false
+      },
+      "pendingRemaining": 0,
+      "actualAcquisitionTimesSec": [
+        0.0,
+        1.0,
+        2.0,
+        3.0,
+        4.0,
+        5.0,
+        6.0,
+        7.0,
+        8.0,
+        9.0,
+        10.0,
+        11.0,
+        12.0,
+        13.0,
+        14.0,
+        15.0,
+        16.0,
+        17.0,
+        18.0,
+        19.0,
+        20.0,
+        21.0,
+        22.0,
+        23.0,
+        24.0
+      ],
+      "acquisitionCount": 95,
+      "interMeasurementGapsSec": [
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "serverReceiptSamples": [
+        {
+          "seq": 0,
+          "measuredAt": "2026-01-01T00:00:00Z",
+          "sentAt": 0.0,
+          "serverReceivedAt": 0.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 1,
+          "measuredAt": "2026-01-01T00:00:01Z",
+          "sentAt": 1.0,
+          "serverReceivedAt": 1.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 2,
+          "measuredAt": "2026-01-01T00:00:02Z",
+          "sentAt": 2.0,
+          "serverReceivedAt": 2.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 3,
+          "measuredAt": "2026-01-01T00:00:03Z",
+          "sentAt": 3.0,
+          "serverReceivedAt": 3.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 4,
+          "measuredAt": "2026-01-01T00:00:04Z",
+          "sentAt": 4.0,
+          "serverReceivedAt": 4.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 5,
+          "sentAt": 5.0,
+          "finishedAt": 5.2,
+          "error": "ReqExc"
+        },
+        {
+          "seq": 5,
+          "sentAt": 6.2,
+          "finishedAt": 6.4,
+          "error": "ReqExc"
+        },
+        {
+          "seq": 5,
+          "sentAt": 8.4,
+          "finishedAt": 8.6,
+          "error": "ReqExc"
+        },
+        {
+          "seq": 5,
+          "sentAt": 12.6,
+          "finishedAt": 12.8,
+          "error": "ReqExc"
+        },
+        {
+          "seq": 5,
+          "sentAt": 20.8,
+          "finishedAt": 21.0,
+          "error": "ReqExc"
+        },
+        {
+          "seq": 5,
+          "measuredAt": "2026-01-01T00:00:05Z",
+          "sentAt": 37.0,
+          "serverReceivedAt": 37.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 6,
+          "measuredAt": "2026-01-01T00:00:06Z",
+          "sentAt": 37.55,
+          "serverReceivedAt": 37.6,
+          "statusCode": 202
+        },
+        {
+          "seq": 7,
+          "measuredAt": "2026-01-01T00:00:07Z",
+          "sentAt": 38.1,
+          "serverReceivedAt": 38.15,
+          "statusCode": 202
+        },
+        {
+          "seq": 8,
+          "measuredAt": "2026-01-01T00:00:08Z",
+          "sentAt": 38.65,
+          "serverReceivedAt": 38.7,
+          "statusCode": 202
+        },
+        {
+          "seq": 9,
+          "measuredAt": "2026-01-01T00:00:09Z",
+          "sentAt": 39.2,
+          "serverReceivedAt": 39.25,
+          "statusCode": 202
+        }
+      ],
+      "serverReceiptCount": 100,
+      "uniqueServerRows": 95,
+      "minPostIntervalSec": 0.55
+    },
+    "process_stall_no_synthetic_samples": {
+      "name": "Process stall +4s (no fake backfill)",
+      "threadsCreated": 1,
+      "stats": {
+        "measured": 6,
+        "pending": 0,
+        "saved": 6,
+        "retries": 0,
+        "conflicts": 0,
+        "permanent_errors": 0,
+        "rejected": 0,
+        "dropped_gap_count": 0,
+        "missed_ticks": 4,
+        "auth_revoked": false
+      },
+      "pendingRemaining": 0,
+      "actualAcquisitionTimesSec": [
+        0.0,
+        5.0,
+        6.0,
+        7.0,
+        8.0,
+        9.0
+      ],
+      "acquisitionCount": 6,
+      "interMeasurementGapsSec": [
+        5.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "serverReceiptSamples": [
+        {
+          "seq": 0,
+          "measuredAt": "2026-01-01T00:00:00Z",
+          "sentAt": 0.0,
+          "serverReceivedAt": 0.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 1,
+          "measuredAt": "2026-01-01T00:00:05Z",
+          "sentAt": 5.0,
+          "serverReceivedAt": 5.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 2,
+          "measuredAt": "2026-01-01T00:00:06Z",
+          "sentAt": 6.0,
+          "serverReceivedAt": 6.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 3,
+          "measuredAt": "2026-01-01T00:00:07Z",
+          "sentAt": 7.0,
+          "serverReceivedAt": 7.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 4,
+          "measuredAt": "2026-01-01T00:00:08Z",
+          "sentAt": 8.0,
+          "serverReceivedAt": 8.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 5,
+          "measuredAt": "2026-01-01T00:00:09Z",
+          "sentAt": 9.0,
+          "serverReceivedAt": 9.05,
+          "statusCode": 202
+        }
+      ],
+      "serverReceiptCount": 6
+    },
+    "queue_overflow_bounded_300": {
+      "name": "340s outage bounded queue (MAX_PENDING=300)",
+      "threadsCreated": 1,
+      "stats": {
+        "measured": 340,
+        "pending": 300,
+        "saved": 0,
+        "retries": 16,
+        "conflicts": 0,
+        "permanent_errors": 0,
+        "rejected": 0,
+        "dropped_gap_count": 40,
+        "missed_ticks": 0,
+        "auth_revoked": false
+      },
+      "pendingRemaining": 300,
+      "actualAcquisitionTimesSec": [
+        0.0,
+        1.0,
+        2.0,
+        3.0,
+        4.0,
+        5.0,
+        6.0,
+        7.0,
+        8.0,
+        9.0,
+        10.0,
+        11.0,
+        12.0,
+        13.0,
+        14.0,
+        15.0,
+        16.0,
+        17.0,
+        18.0,
+        19.0,
+        20.0,
+        21.0,
+        22.0,
+        23.0,
+        24.0
+      ],
+      "acquisitionCount": 340,
+      "interMeasurementGapsSec": [
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "serverReceiptSamples": [
+        {
+          "seq": 0,
+          "sentAt": 0.0,
+          "finishedAt": 0.1,
+          "error": "ReqExc"
+        },
+        {
+          "seq": 0,
+          "sentAt": 1.1,
+          "finishedAt": 1.2,
+          "error": "ReqExc"
+        },
+        {
+          "seq": 0,
+          "sentAt": 3.2,
+          "finishedAt": 3.3,
+          "error": "ReqExc"
+        },
+        {
+          "seq": 0,
+          "sentAt": 7.3,
+          "finishedAt": 7.4,
+          "error": "ReqExc"
+        },
+        {
+          "seq": 0,
+          "sentAt": 15.4,
+          "finishedAt": 15.5,
+          "error": "ReqExc"
+        },
+        {
+          "seq": 0,
+          "sentAt": 31.5,
+          "finishedAt": 31.6,
+          "error": "ReqExc"
+        },
+        {
+          "seq": 0,
+          "sentAt": 61.6,
+          "finishedAt": 61.7,
+          "error": "ReqExc"
+        },
+        {
+          "seq": 0,
+          "sentAt": 91.7,
+          "finishedAt": 91.8,
+          "error": "ReqExc"
+        },
+        {
+          "seq": 0,
+          "sentAt": 121.8,
+          "finishedAt": 121.9,
+          "error": "ReqExc"
+        },
+        {
+          "seq": 0,
+          "sentAt": 151.9,
+          "finishedAt": 152.0,
+          "error": "ReqExc"
+        },
+        {
+          "seq": 0,
+          "sentAt": 182.0,
+          "finishedAt": 182.1,
+          "error": "ReqExc"
+        },
+        {
+          "seq": 0,
+          "sentAt": 212.1,
+          "finishedAt": 212.2,
+          "error": "ReqExc"
+        },
+        {
+          "seq": 0,
+          "sentAt": 242.2,
+          "finishedAt": 242.3,
+          "error": "ReqExc"
+        },
+        {
+          "seq": 0,
+          "sentAt": 272.3,
+          "finishedAt": 272.4,
+          "error": "ReqExc"
+        },
+        {
+          "seq": 3,
+          "sentAt": 302.4,
+          "finishedAt": 302.5,
+          "error": "ReqExc"
+        }
+      ],
+      "serverReceiptCount": 16
+    },
+    "status_matrix_409_429_503_401": {
+      "name": "HTTP 409 / 429 / 503 / 401 revocation",
+      "threadsCreated": 1,
+      "stats": {
+        "measured": 12,
+        "pending": 8,
+        "saved": 2,
+        "retries": 2,
+        "conflicts": 1,
+        "permanent_errors": 1,
+        "rejected": 2,
+        "dropped_gap_count": 0,
+        "missed_ticks": 0,
+        "auth_revoked": true
+      },
+      "pendingRemaining": 8,
+      "actualAcquisitionTimesSec": [
+        0.0,
+        1.0,
+        2.0,
+        3.0,
+        4.0,
+        5.0,
+        6.0,
+        7.0,
+        8.0,
+        9.0,
+        10.0,
+        11.0
+      ],
+      "acquisitionCount": 12,
+      "interMeasurementGapsSec": [
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "serverReceiptSamples": [
+        {
+          "seq": 0,
+          "measuredAt": "2026-01-01T00:00:00Z",
+          "sentAt": 0.0,
+          "serverReceivedAt": 0.05,
+          "statusCode": 409
+        },
+        {
+          "seq": 1,
+          "measuredAt": "2026-01-01T00:00:01Z",
+          "sentAt": 1.0,
+          "serverReceivedAt": 1.05,
+          "statusCode": 429
+        },
+        {
+          "seq": 1,
+          "measuredAt": "2026-01-01T00:00:01Z",
+          "sentAt": 3.05,
+          "serverReceivedAt": 3.1,
+          "statusCode": 202
+        },
+        {
+          "seq": 2,
+          "measuredAt": "2026-01-01T00:00:02Z",
+          "sentAt": 3.6,
+          "serverReceivedAt": 3.65,
+          "statusCode": 503
+        },
+        {
+          "seq": 2,
+          "measuredAt": "2026-01-01T00:00:02Z",
+          "sentAt": 4.65,
+          "serverReceivedAt": 4.7,
+          "statusCode": 202
+        },
+        {
+          "seq": 3,
+          "measuredAt": "2026-01-01T00:00:03Z",
+          "sentAt": 5.2,
+          "serverReceivedAt": 5.25,
+          "statusCode": 401
+        }
+      ],
+      "serverReceiptCount": 6,
+      "attemptsBySeq": {
+        "0": 1,
+        "1": 2,
+        "2": 2,
+        "3": 1
+      }
+    },
+    "slow_2800ms_10s_interval": {
+      "name": "2.8s slow HTTP (10s interval)",
+      "threadsCreated": 1,
+      "stats": {
+        "measured": 10,
+        "pending": 0,
+        "saved": 10,
+        "retries": 0,
+        "conflicts": 0,
+        "permanent_errors": 0,
+        "rejected": 0,
+        "dropped_gap_count": 0,
+        "missed_ticks": 0,
+        "auth_revoked": false
+      },
+      "pendingRemaining": 0,
+      "actualAcquisitionTimesSec": [
+        0.0,
+        10.0,
+        20.0,
+        30.0,
+        40.0,
+        50.0,
+        60.0,
+        70.0,
+        80.0,
+        90.0
+      ],
+      "acquisitionCount": 10,
+      "interMeasurementGapsSec": [
+        10.0,
+        10.0,
+        10.0,
+        10.0,
+        10.0,
+        10.0,
+        10.0,
+        10.0,
+        10.0
+      ],
+      "serverReceiptSamples": [
+        {
+          "seq": 0,
+          "measuredAt": "2026-01-01T00:00:00Z",
+          "sentAt": 0.0,
+          "serverReceivedAt": 2.8,
+          "statusCode": 202
+        },
+        {
+          "seq": 1,
+          "measuredAt": "2026-01-01T00:00:10Z",
+          "sentAt": 10.0,
+          "serverReceivedAt": 10.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 2,
+          "measuredAt": "2026-01-01T00:00:20Z",
+          "sentAt": 20.0,
+          "serverReceivedAt": 20.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 3,
+          "measuredAt": "2026-01-01T00:00:30Z",
+          "sentAt": 30.0,
+          "serverReceivedAt": 30.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 4,
+          "measuredAt": "2026-01-01T00:00:40Z",
+          "sentAt": 40.0,
+          "serverReceivedAt": 40.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 5,
+          "measuredAt": "2026-01-01T00:00:50Z",
+          "sentAt": 50.0,
+          "serverReceivedAt": 50.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 6,
+          "measuredAt": "2026-01-01T00:01:00Z",
+          "sentAt": 60.0,
+          "serverReceivedAt": 60.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 7,
+          "measuredAt": "2026-01-01T00:01:10Z",
+          "sentAt": 70.0,
+          "serverReceivedAt": 70.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 8,
+          "measuredAt": "2026-01-01T00:01:20Z",
+          "sentAt": 80.0,
+          "serverReceivedAt": 80.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 9,
+          "measuredAt": "2026-01-01T00:01:30Z",
+          "sentAt": 90.0,
+          "serverReceivedAt": 90.05,
+          "statusCode": 202
+        }
+      ],
+      "serverReceiptCount": 10
+    },
+    "outage_30s_10s_interval": {
+      "name": "30s outage + recovery (10s interval)",
+      "threadsCreated": 1,
+      "stats": {
+        "measured": 10,
+        "pending": 0,
+        "saved": 10,
+        "retries": 5,
+        "conflicts": 0,
+        "permanent_errors": 0,
+        "rejected": 0,
+        "dropped_gap_count": 0,
+        "missed_ticks": 0,
+        "auth_revoked": false
+      },
+      "pendingRemaining": 0,
+      "actualAcquisitionTimesSec": [
+        0.0,
+        10.0,
+        20.0,
+        30.0,
+        40.0,
+        50.0,
+        60.0,
+        70.0,
+        80.0,
+        90.0
+      ],
+      "acquisitionCount": 10,
+      "interMeasurementGapsSec": [
+        10.0,
+        10.0,
+        10.0,
+        10.0,
+        10.0,
+        10.0,
+        10.0,
+        10.0,
+        10.0
+      ],
+      "serverReceiptSamples": [
+        {
+          "seq": 0,
+          "measuredAt": "2026-01-01T00:00:00Z",
+          "sentAt": 0.0,
+          "serverReceivedAt": 0.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 1,
+          "measuredAt": "2026-01-01T00:00:10Z",
+          "sentAt": 10.0,
+          "serverReceivedAt": 10.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 2,
+          "sentAt": 20.0,
+          "finishedAt": 20.2,
+          "error": "ReqExc"
+        },
+        {
+          "seq": 2,
+          "sentAt": 21.2,
+          "finishedAt": 21.4,
+          "error": "ReqExc"
+        },
+        {
+          "seq": 2,
+          "sentAt": 23.4,
+          "finishedAt": 23.6,
+          "error": "ReqExc"
+        },
+        {
+          "seq": 2,
+          "sentAt": 27.6,
+          "finishedAt": 27.8,
+          "error": "ReqExc"
+        },
+        {
+          "seq": 2,
+          "sentAt": 35.8,
+          "finishedAt": 36.0,
+          "error": "ReqExc"
+        },
+        {
+          "seq": 2,
+          "measuredAt": "2026-01-01T00:00:20Z",
+          "sentAt": 52.0,
+          "serverReceivedAt": 52.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 3,
+          "measuredAt": "2026-01-01T00:00:30Z",
+          "sentAt": 52.55,
+          "serverReceivedAt": 52.6,
+          "statusCode": 202
+        },
+        {
+          "seq": 4,
+          "measuredAt": "2026-01-01T00:00:40Z",
+          "sentAt": 53.1,
+          "serverReceivedAt": 53.15,
+          "statusCode": 202
+        },
+        {
+          "seq": 5,
+          "measuredAt": "2026-01-01T00:00:50Z",
+          "sentAt": 53.65,
+          "serverReceivedAt": 53.7,
+          "statusCode": 202
+        },
+        {
+          "seq": 6,
+          "measuredAt": "2026-01-01T00:01:00Z",
+          "sentAt": 60.0,
+          "serverReceivedAt": 60.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 7,
+          "measuredAt": "2026-01-01T00:01:10Z",
+          "sentAt": 70.0,
+          "serverReceivedAt": 70.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 8,
+          "measuredAt": "2026-01-01T00:01:20Z",
+          "sentAt": 80.0,
+          "serverReceivedAt": 80.05,
+          "statusCode": 202
+        },
+        {
+          "seq": 9,
+          "measuredAt": "2026-01-01T00:01:30Z",
+          "sentAt": 90.0,
+          "serverReceivedAt": 90.05,
+          "statusCode": 202
+        }
+      ],
+      "serverReceiptCount": 15
+    }
+  },
+  "esp32StaticInspection": {
+    "decoupledFreeRtosSenderTask": true,
+    "mutexProtectedQueue": true,
+    "stallMissedTicksTracked": true,
+    "ramRingBufferCap": 30,
+    "compiledWithToolchain": false,
+    "hardwareBoardVerified": false,
+    "note": "arduino-cli/pio/g++ not installed on Windows host and no physical ESP32 board attached (T16 remains CHUA KIEM CHUNG)."
+  }
+}

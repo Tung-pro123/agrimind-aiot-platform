@@ -1,0 +1,16 @@
+{
+  "pr": "PR33_BASELINE_BEFORE_FIX",
+  "commit": "cf07598",
+  "recordedAt": "2026-12-24T07:51:30Z",
+  "command": "python -X utf8 -B docs/testing/iot-v2/review_after_pr32.py",
+  "results": {
+    "test_fast_http_control": "PASS ([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0])",
+    "test_slow_http_does_not_change_sensor_clock": {
+      "status": "FAIL",
+      "expected": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+      "actual": [0.0, 2.801, 2.802, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+      "rootCause": "Single-threaded loop blocked sensor acquisition during 2.8s HTTP POST; samples 1 and 2 bunched at 2.801s and 2.802s."
+    },
+    "test_no_publish_until_broker_confirms_ack_subscription": "FAIL (GS04, scheduled for PR34)"
+  }
+}
