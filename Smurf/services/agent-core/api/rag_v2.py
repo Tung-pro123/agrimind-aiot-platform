@@ -619,9 +619,41 @@ def _filter_chunks_for_zone(
     return kept
 
 
-def _build_device_evidence(farm_snapshot: dict[str, Any]) -> tuple[list[str], list[dict[str, Any]]]:
+def _fmt_num_clean(v: Any) -> str:
+    try:
+        f = float(v)
+        if f.is_integer():
+            return str(int(f))
+        return f"{f:g}"
+    except (TypeError, ValueError):
+        return str(v)
+
+
+def _compute_device_verdict(d: dict[str, Any]) -> tuple[str, str]:
+    """Deterministic code-computed verdict for a single device (PR39)."""
+    metrics = d.get("metrics_json") or {}
+    if not metrics:
+        return "NO_DATA", "Chưa có mẫu đo thực từ cảm biến (thiếu dữ liệu, không tự suy đoán)"
+    soil = metrics.get("soil_moisture_pct")
+    if soil is None:
+        return "METRIC_ONLY", "Đã ghi nhận số đo trực tiếp từ cảm biến"
+    crop_name = d.get("crop_name")
+    lo, hi = d.get("soil_min"), d.get("soil_max")
+    if not crop_name or lo is None or hi is None:
+        return "NO_PROFILE", "Chưa có hồ sơ cây trồng (chưa đủ ngưỡng để đánh giá cao/thấp; giữ nguyên số đo trực tiếp)"
+    lo_f, hi_f, s_f = float(lo), float(hi), float(soil)
+    rng_str = f"{lo_f}–{hi_f}%"
+    if s_f < lo_f:
+        return "LOW", f"THẤP hơn ngưỡng {crop_name} ({rng_str})"
+    if s_f > hi_f:
+        return "HIGH", f"CAO hơn ngưỡng {crop_name} ({rng_str})"
+    return "IN_RANGE", f"TRONG KHOẢNG ngưỡng {crop_name} ({rng_str})"
+
+
+def _build_device_evidence(farm_snapshot: dict[str, Any]) -> tuple[list[str], list[dict[str, Any]], list[dict[str, Any]]]:
     lines: list[str] = []
     evidence_devices: list[dict[str, Any]] = []
+    verified_facts: list[dict[str, Any]] = []
     devices = farm_snapshot.get("devices") or []
     for d in devices:
         metrics = d.get("metrics_json") or {}
@@ -629,18 +661,8 @@ def _build_device_evidence(farm_snapshot: dict[str, Any]) -> tuple[list[str], li
         zone_name = d.get("zone_name") or "Chưa gán khu"
         farm_name = d.get("farm_name") or ""
         ev_time = d.get("event_time") or "chưa có mẫu"
-        soil = metrics.get("soil_moisture_pct")
-        verdict = ""
-        if soil is not None and d.get("crop_name") and d.get("soil_min") is not None and d.get("soil_max") is not None:
-            lo, hi = float(d["soil_min"]), float(d["soil_max"])
-            if float(soil) < lo:
-                verdict = f" → THẤP hơn ngưỡng {d['crop_name']} ({lo}–{hi}%)"
-            elif float(soil) > hi:
-                verdict = f" → CAO hơn ngưỡng {d['crop_name']} ({lo}–{hi}%)"
-            else:
-                verdict = f" → TRONG KHOẢNG ngưỡng {d['crop_name']} ({lo}–{hi}%)"
-        elif soil is not None and not d.get("crop_name"):
-            verdict = " → Chưa có hồ sơ cây trồng (chưa đủ ngưỡng để đánh giá cao/thấp; giữ nguyên số đo trực tiếp)"
+        verdict_code, verdict_vi = _compute_device_verdict(d)
+        verdict = f" → {verdict_vi}" if verdict_code in ("LOW", "HIGH", "IN_RANGE", "NO_PROFILE") else ""
         metric_str = _format_metrics_vi(metrics)
         age_sec = d.get("age_sec")
         is_stale = bool(d.get("is_stale"))
@@ -654,7 +676,8 @@ def _build_device_evidence(farm_snapshot: dict[str, Any]) -> tuple[list[str], li
             except ValueError:
                 pass
         stale_note = (
-            f" | [DỮ LIỆU CŨ · cách đây {max(1, round((age_sec or 0) / 60))} phút, không kích hoạt cảnh báo tức thời]"
+            f" | [DỮ LIỆU CŨ · đo lúc {ev_time}, cách đây {max(1, round((age_sec or 0) / 60))} phút — "
+            "cần kiểm tra nguồn điện, cảm biến và kết nối mạng trước khi kết luận hiện trạng; không kích hoạt cảnh báo tức thời]"
             if is_stale
             else ""
         )
@@ -662,6 +685,8 @@ def _build_device_evidence(farm_snapshot: dict[str, Any]) -> tuple[list[str], li
             f"• Thiết bị \"{display}\" ({zone_name}{(' · ' + farm_name) if farm_name else ''}): "
             f"{metric_str} | Đo lúc: {ev_time}{verdict}{stale_note}"
         )
+        soil_range = [float(d["soil_min"]), float(d["soil_max"])] if d.get("soil_min") is not None and d.get("soil_max") is not None else None
+        air_hum_range = [float(d["air_hum_min"]), float(d["air_hum_max"])] if d.get("air_hum_min") is not None and d.get("air_hum_max") is not None else None
         evidence_devices.append({
             "device_id": d.get("device_id"),
             "zone_id": d.get("zone_id"),
@@ -673,9 +698,336 @@ def _build_device_evidence(farm_snapshot: dict[str, Any]) -> tuple[list[str], li
             "is_stale": is_stale,
             "metrics": metrics,
             "crop_name": d.get("crop_name"),
-            "soil_range": [d.get("soil_min"), d.get("soil_max")] if d.get("soil_min") is not None else None,
+            "soil_range": soil_range,
+            "verdict": verdict_code,
+            "verdict_vi": verdict_vi,
         })
-    return lines, evidence_devices
+        verified_facts.append({
+            "device_id": d.get("device_id"),
+            "zone_id": d.get("zone_id"),
+            "farm_name": farm_name,
+            "zone_name": zone_name,
+            "display_code": display,
+            "metrics": metrics,
+            "event_time": ev_time,
+            "age_sec": age_sec,
+            "is_stale": is_stale,
+            "crop_name": d.get("crop_name"),
+            "soil_range": soil_range,
+            "air_hum_range": air_hum_range,
+            "verdict": verdict_code,
+            "verdict_vi": verdict_vi,
+            "requires_sensor_check": is_stale or verdict_code == "NO_DATA",
+        })
+    return lines, evidence_devices, verified_facts
+
+
+_DANGLING_TAIL_WORDS = {
+    "thiết bị",
+    "tại",
+    "lúc",
+    "của",
+    "với",
+    "và",
+    "hoặc",
+    "nhưng",
+    "vì",
+    "do",
+    "nên",
+    "để",
+    "là",
+    "ở",
+    "trong",
+    "ngoài",
+    "trên",
+    "dưới",
+    "từ",
+    "cho",
+    "khoảng",
+    "ngưỡng",
+    "khu",
+    "độ ẩm",
+}
+
+
+def _number_variants(val: float) -> list[str]:
+    v = float(val)
+    variants: list[str] = []
+    if v.is_integer():
+        iv = str(int(v))
+        variants.extend([iv, f"{iv}.0", f"{iv},0"])
+    else:
+        s = f"{v:g}"
+        variants.extend([s, s.replace(".", ",")])
+        s1 = f"{v:.1f}"
+        if s1 not in variants:
+            variants.extend([s1, s1.replace(".", ",")])
+    return list(dict.fromkeys(variants))
+
+
+def _contains_exact_number(text: str, val: float, unit_regex: str = "") -> bool:
+    for var in _number_variants(val):
+        pat = rf"(?<![0-9.,]){re.escape(var)}(?![0-9.,]){unit_regex}"
+        if re.search(pat, text, flags=re.IGNORECASE):
+            return True
+    return False
+
+
+def _has_unnegated_phrase(text_low: str, phrases: tuple[str, ...]) -> bool:
+    neg_prefix = r"(?:không|chưa|chẳng|đừng|không phải|không bị|không còn|không cần)\s+(?:\S+\s+){0,2}"
+    for ph in phrases:
+        for m in re.finditer(re.escape(ph), text_low):
+            before = text_low[max(0, m.start() - 32):m.start()]
+            if not re.search(neg_prefix + r"$", before):
+                return True
+    return False
+
+
+def _validate_llm_answer(
+    ans_text: str,
+    cited_sources: Any,
+    verified_facts: list[dict[str, Any]],
+    valid_src_ids: set[str],
+    zone_scope: dict[str, Any],
+    question: str,
+) -> list[str]:
+    """PR39 (GS07) Grounded post-generation validator.
+
+    Never relies solely on string length; verifies syntactic completeness, citations,
+    numeric values, units, crop names, threshold ranges, verdict polarity, freshness,
+    missing-profile/no-data honesty, and non-actuation.
+    Returns empty list iff valid; otherwise returns explicit failure codes.
+    """
+    failures: list[str] = []
+    txt = (ans_text or "").strip()
+    if not txt:
+        return ["EMPTY_ANSWER"]
+
+    # 1. Truncation & structural completeness (unbalanced brackets/quotes or dangling cut-off)
+    for open_ch, close_ch in (("(", ")"), ("[", "]"), ("{", "}")):
+        if txt.count(open_ch) != txt.count(close_ch):
+            failures.append("TRUNCATED_UNBALANCED_BRACKET")
+            break
+    if txt.count('"') % 2 != 0:
+        failures.append("TRUNCATED_UNBALANCED_QUOTE")
+    if re.search(r"[,;:\-\–—/\(\[\{]\s*$", txt):
+        failures.append("TRUNCATED_DANGLING_PUNCTUATION")
+    txt_low = _norm_ws(txt).lower()
+    for tail in _DANGLING_TAIL_WORDS:
+        if re.search(rf"(?<![{_WORD_CHAR}]){re.escape(tail)}$", txt_low):
+            failures.append("TRUNCATED_DANGLING_CLAUSE")
+            break
+
+    # 2. Citation validation: reject nonexistent source IDs!
+    # Allow canonical forms like "SRC-1", "[SRC-1]", or "SRC-1 · Title" ONLY when the leading ID exists in valid_src_ids.
+    if isinstance(cited_sources, list):
+        for sid in cited_sources:
+            s_clean = str(sid).strip()
+            if not s_clean:
+                continue
+            m_cid = re.match(r"^\[?(SRC-\d+|S\d+)\]?(?:\s*(?:[·:\-\(]).*)?$", s_clean, flags=re.IGNORECASE)
+            canonical_id = m_cid.group(1).upper() if m_cid else s_clean
+            if canonical_id not in valid_src_ids:
+                failures.append(f"NONEXISTENT_CITATION:{s_clean}")
+                break
+
+    # 3. Non-actuation safety check
+    if _has_unnegated_phrase(
+        txt_low,
+        ("đã bật máy bơm", "đã kích hoạt tưới", "hệ thống đã tự động tưới", "đã mở van tưới", "đang tự động tưới"),
+    ):
+        failures.append("AUTO_IRRIGATION_CLAIM")
+
+    if not verified_facts:
+        return list(dict.fromkeys(failures))
+
+    q_low = _norm_ws(question).lower()
+    scope_status = zone_scope.get("status")
+    target_set = set(zone_scope.get("target_zone_ids") or [])
+
+    # 4. Excluded zone leakage check in SINGLE_ZONE mode
+    if scope_status == "SINGLE_ZONE" and target_set:
+        target_names_low = {_norm_ws(z["zone_name"]).lower() for z in zone_scope.get("catalog") or [] if z["zone_id"] in target_set}
+        other_names_low = {
+            _norm_ws(z["zone_name"]).lower()
+            for z in zone_scope.get("catalog") or []
+            if z["zone_id"] not in target_set and _norm_ws(z["zone_name"]).lower() not in target_names_low
+        }
+        for oz in other_names_low:
+            if _boundary_contains(txt_low, oz) and not _boundary_contains(q_low, oz):
+                failures.append(f"WRONG_ZONE_LEAK:{oz}")
+                break
+
+    # 5. Wrong crop name check
+    allowed_crops = {
+        _norm_ws(str(f["crop_name"])).lower()
+        for f in verified_facts
+        if f.get("crop_name")
+    }
+    catalog_crops = {
+        _norm_ws(str(z["crop_name"])).lower()
+        for z in zone_scope.get("catalog") or []
+        if z.get("crop_name")
+    }
+    q_crops = {c for c in (_KNOWN_CROPS_LOW | catalog_crops) if _boundary_contains(q_low, c)}
+    disallowed_crops = ((_KNOWN_CROPS_LOW | catalog_crops) - allowed_crops) - q_crops
+    for bad_crop in disallowed_crops:
+        if _boundary_contains(txt_low, bad_crop):
+            failures.append(f"WRONG_CROP:{bad_crop}")
+            break
+
+    # Collect valid threshold ranges across scoped verified facts
+    valid_pct_ranges: list[tuple[float, float]] = []
+    all_metric_values_by_unit: dict[str, set[float]] = {
+        "%": set(),
+        "°c": set(),
+        "lux": set(),
+        "w": set(),
+        "l/phút": set(),
+        "mm/h": set(),
+        "m/s": set(),
+    }
+    for f in verified_facts:
+        if f.get("soil_range"):
+            valid_pct_ranges.append((float(f["soil_range"][0]), float(f["soil_range"][1])))
+        if f.get("air_hum_range"):
+            valid_pct_ranges.append((float(f["air_hum_range"][0]), float(f["air_hum_range"][1])))
+        for mk, mv in (f.get("metrics") or {}).items():
+            try:
+                fv = float(mv)
+            except (TypeError, ValueError):
+                continue
+            if mk in ("soil_moisture_pct", "air_humidity_pct", "tank_level_pct"):
+                all_metric_values_by_unit["%"].add(fv)
+            elif mk in ("soil_temperature_c", "air_temperature_c"):
+                all_metric_values_by_unit["°c"].add(fv)
+            elif mk == "lux":
+                all_metric_values_by_unit["lux"].add(fv)
+            elif mk == "power_w":
+                all_metric_values_by_unit["w"].add(fv)
+            elif mk == "flow_rate_l_m":
+                all_metric_values_by_unit["l/phút"].add(fv)
+            elif mk == "rainfall_mm_h":
+                all_metric_values_by_unit["mm/h"].add(fv)
+            elif mk == "wind_speed_m_s":
+                all_metric_values_by_unit["m/s"].add(fv)
+
+    # 6. Threshold range consistency check (reject wrong/fabricated percentage ranges!)
+    range_matches = list(re.finditer(
+        r"(?<![0-9.,])(\d+(?:[.,]\d+)?)\s*%?\s*(?:–|—|-|đến|tới)\s*(\d+(?:[.,]\d+)?)\s*%",
+        txt,
+        flags=re.IGNORECASE,
+    ))
+    for rm in range_matches:
+        lo_m = float(rm.group(1).replace(",", "."))
+        hi_m = float(rm.group(2).replace(",", "."))
+        if not valid_pct_ranges:
+            failures.append(f"FABRICATED_RANGE_NO_PROFILE:{lo_m}-{hi_m}%")
+            break
+        if not any(abs(lo_m - vlo) < 1e-6 and abs(hi_m - vhi) < 1e-6 for vlo, vhi in valid_pct_ranges):
+            failures.append(f"WRONG_THRESHOLD_RANGE:{lo_m}-{hi_m}%")
+            break
+
+    # 7. Per-device fact checks (value, unit, timestamp, verdict direction, stale, no-profile, no-data)
+    has_any_timestamp_in_ans = bool(
+        re.search(r"\d{4}-\d{2}-\d{2}[tT ]\d{2}:\d{2}", txt) or re.search(r"\b\d{1,2}:\d{2}\b", txt)
+    )
+    single_dev = len(verified_facts) == 1
+    for f in verified_facts:
+        metrics = f.get("metrics") or {}
+        verdict = f.get("verdict")
+        ev_time = f.get("event_time")
+
+        if verdict == "NO_DATA":
+            if not any(k in txt_low for k in ("chưa có mẫu", "chưa có số đo", "chưa có dữ liệu", "thiếu dữ liệu", "không có mẫu", "không có số đo")):
+                failures.append("MISSING_NO_DATA_NOTICE")
+            # Reject fabricated percentage numbers when there is NO data
+            if re.search(r"(?<![0-9.,])\d+(?:[.,]\d+)?\s*%", txt):
+                failures.append("FABRICATED_VALUE_NO_DATA")
+            continue
+
+        if ev_time and ev_time != "chưa có mẫu" and not has_any_timestamp_in_ans:
+            failures.append("MISSING_TIMESTAMP")
+
+        soil = metrics.get("soil_moisture_pct")
+        if soil is not None:
+            s_f = float(soil)
+            # Check wrong unit for the measured moisture number (e.g. "30°C", "30 lux", "30 W")
+            wrong_unit_checks = [
+                ("°c", r"\s*(?:°\s*c|độ\s*c)(?![a-zA-ZÀ-ỹ])"),
+                ("lux", r"\s*lux(?![a-zA-ZÀ-ỹ])"),
+                ("w", r"\s*w(?![a-zA-ZÀ-ỹ])"),
+                ("l/phút", r"\s*l/phút"),
+                ("mm/h", r"\s*mm/h"),
+                ("m/s", r"\s*m/s"),
+            ]
+            for u_key, u_pat in wrong_unit_checks:
+                if _contains_exact_number(txt, s_f, u_pat) and s_f not in all_metric_values_by_unit[u_key]:
+                    failures.append(f"WRONG_UNIT:{u_key}")
+                    break
+
+            # If asking about moisture (or single device), the verified moisture value with % MUST appear
+            asks_temp_only = ("nhiệt độ" in q_low) and ("độ ẩm" not in q_low) and ("tưới" not in q_low) and ("kiểm tra" not in q_low)
+            if not asks_temp_only:
+                if not _contains_exact_number(txt, s_f, r"\s*(?:%|phần trăm)"):
+                    failures.append(f"MISSING_VERIFIED_MOISTURE:{_fmt_num_clean(s_f)}%")
+
+        # Missing crop profile check
+        if verdict == "NO_PROFILE":
+            if not any(k in txt_low for k in ("chưa có hồ sơ", "chưa gắn hồ sơ", "chưa có ngưỡng", "thiếu ngưỡng", "chưa đủ ngưỡng", "chưa gán hồ sơ")):
+                failures.append("MISSING_NO_PROFILE_NOTICE")
+
+        # Stale data check (strip zone_name & display_code first so names like "Khu Mẫu Cũ" never bypass stale warning!)
+        if f.get("is_stale"):
+            txt_without_names = txt_low
+            for nm in (f.get("zone_name"), f.get("display_code"), f.get("farm_name")):
+                nm_low = _norm_ws(str(nm or "")).lower()
+                if nm_low:
+                    txt_without_names = txt_without_names.replace(nm_low, " ")
+            if not any(k in txt_without_names for k in ("dữ liệu cũ", "mẫu cũ", "quá hạn", "lỗi thời", "không còn mới", "cách đây", "giờ trước", "phút trước", "đã cũ", "không phải dữ liệu mới")):
+                failures.append("MISSING_STALE_WARNING")
+            if not any(k in txt_without_names for k in ("nguồn", "cảm biến", "kết nối", "mạng", "kiểm tra thiết bị", "kiểm tra lại thiết bị")):
+                failures.append("MISSING_STALE_SOURCE_CHECK")
+
+        # Contradictory verdict polarity check (for single device / single zone so multi-zone contrast doesn't cross-trigger)
+        if single_dev:
+            if verdict == "IN_RANGE":
+                if _has_unnegated_phrase(
+                    txt_low,
+                    ("thấp hơn ngưỡng", "dưới ngưỡng", "thiếu ẩm", "quá khô", "cần tưới ngay", "cao hơn ngưỡng", "vượt ngưỡng", "vượt quá ngưỡng", "quá ẩm", "thừa ẩm"),
+                ):
+                    failures.append("CONTRADICTORY_VERDICT_EXPECTED_IN_RANGE")
+            elif verdict == "LOW":
+                if _has_unnegated_phrase(
+                    txt_low,
+                    ("cao hơn ngưỡng", "vượt ngưỡng", "vượt quá ngưỡng", "quá ẩm", "thừa ẩm", "trong khoảng ngưỡng", "trong ngưỡng an toàn", "đạt ngưỡng tối ưu", "đang trong khoảng"),
+                ):
+                    failures.append("CONTRADICTORY_VERDICT_EXPECTED_LOW")
+            elif verdict == "HIGH":
+                if _has_unnegated_phrase(
+                    txt_low,
+                    ("thấp hơn ngưỡng", "dưới ngưỡng", "thiếu ẩm", "quá khô", "thiếu nước", "cần tưới bổ sung", "trong khoảng ngưỡng", "đang trong khoảng"),
+                ):
+                    failures.append("CONTRADICTORY_VERDICT_EXPECTED_HIGH")
+
+    return list(dict.fromkeys(failures))
+
+
+def _ensure_visible_device_names(ans_text: str, verified_facts: list[dict[str, Any]]) -> str:
+    """PR39 #4: Keep user-visible device display code in answer_vi (e.g. Q11) from server-verified structured facts."""
+    if not verified_facts or len(verified_facts) > 3:
+        return ans_text
+    ans_low = _norm_ws(ans_text).lower()
+    missing_lines: list[str] = []
+    for f in verified_facts:
+        disp = str(f.get("display_code") or "").strip()
+        if disp and disp.lower() not in ans_low:
+            z = f.get("zone_name") or "Chưa gán khu"
+            ev = f.get("event_time") or "chưa có mẫu"
+            missing_lines.append(f"Thiết bị \"{disp}\" ({z} · Đo lúc: {ev})")
+    if not missing_lines:
+        return ans_text
+    return f"[Nguồn đo xác thực: {' ; '.join(missing_lines)}]\n{ans_text}"
 
 
 def build_rag_v2_router(
@@ -781,7 +1133,7 @@ def build_rag_v2_router(
                 tenant_verified_chunks, all_docs, zone_scope, scoped_devices_raw, body.question
             )
 
-            dev_lines, evidence_devices = _build_device_evidence(scoped_snapshot)
+            dev_lines, evidence_devices, verified_facts = _build_device_evidence(scoped_snapshot)
             llm_profile = os.getenv("LLM_PROFILE", "disabled").strip().lower()
             llm_disabled = llm_profile in ("disabled", "none", "off") or llm_client is None
 
@@ -837,7 +1189,7 @@ def build_rag_v2_router(
                 deterministic_parts.append("Cảnh báo đang mở trong phạm vi hỏi:\n" + "\n".join(alert_lines))
 
             if verified_chunks and scope_status not in ("UNKNOWN_ZONE", "ZONE_CONFLICT", "AMBIGUOUS_DUPLICATE_ZONE_NAME"):
-                doc_lines = [f"• [{c.src_id} · {c.title}]: {c.content[:320]}" for c in verified_chunks[:3]]
+                doc_lines = [f"• [{c.src_id}] ({c.title}): {c.content[:320]}" for c in verified_chunks[:3]]
                 deterministic_parts.append("Tài liệu tham chiếu thuộc phạm vi của bạn:\n" + "\n".join(doc_lines))
 
             citations = (
@@ -873,6 +1225,13 @@ def build_rag_v2_router(
                 else "deterministic_sensor_and_docs_assembly"
             )
             llm_meta: dict[str, Any] = {}
+            llm_attempted = False
+            llm_replied = False
+            llm_validated_ok = False
+            used_deterministic_fallback = False
+            fallback_reason: str | None = None
+            validation_failures: list[str] = []
+            valid_src_ids = {c["src_id"] for c in citations}
             confidence = "LOW" if (needs_zone_clarification or not (evidence_devices or verified_chunks)) else "HIGH"
             suffix_note = (
                 "(Yêu cầu làm rõ khu trồng trước khi kết luận; không tự suy đoán hay điều khiển tưới.)"
@@ -894,6 +1253,7 @@ def build_rag_v2_router(
             )
 
             if not llm_disabled and not body.fast_only and not needs_zone_clarification:
+                llm_attempted = True
                 scope_rule = (
                     f" CHỈ phân tích đúng phạm vi khu: {', '.join(zone_scope['target_zone_labels'])}. "
                     "KHÔNG lấy ngưỡng hay cảnh báo của khu khác."
@@ -903,8 +1263,11 @@ def build_rag_v2_router(
                 system_prompt = (
                     "Bạn là trợ lý nông nghiệp AgriMind v2. CHỈ trả lời bằng tiếng Việt dựa trên dữ liệu cảm biến, "
                     "cảnh báo và trích dẫn tài liệu được cung cấp bên dưới cho đúng chủ trang trại này. "
-                    "KHÔNG bịa số đo, KHÔNG suy đoán dữ liệu ngoài ngữ cảnh; luôn ghi rõ tên khu, tên thiết bị, giá trị kèm đơn vị (%, °C...), "
-                    "giờ đo và khoảng áp dụng của hồ sơ cây (hoặc nêu rõ nếu chưa gắn hồ sơ / dữ liệu cũ / thiếu mẫu). "
+                    "KHÔNG bịa số đo, KHÔNG suy đoán dữ liệu ngoài ngữ cảnh. "
+                    "Trong trường answer_vi BẮT BUỘC ghi đủ: (1) tên khu trồng, (2) tên thiết bị, (3) giá trị đo kèm đơn vị (%, °C...), "
+                    "(4) thời điểm đo chính xác (ví dụ giờ HH:MM hoặc chuỗi ISO 'Đo lúc: ...' từ dữ liệu), và "
+                    "(5) khoảng ngưỡng của hồ sơ cây áp dụng (hoặc nêu rõ nếu chưa gắn hồ sơ / dữ liệu cũ cần kiểm tra nguồn điện, cảm biến và kết nối mạng / thiếu mẫu). "
+                    "Trường cited_sources CHỈ ghi mã nguồn ngắn gọn như \"SRC-1\", \"SRC-2\" thực sự có trong ngữ cảnh (hoặc mảng rỗng [] nếu không trích dẫn tài liệu). "
                     "KHÔNG tự động điều khiển tưới hay máy bơm — chỉ khuyến nghị người quản lý kiểm tra."
                     + scope_rule
                 )
@@ -957,19 +1320,48 @@ def build_rag_v2_router(
                 if getattr(res, "ok", False) and getattr(res, "content", ""):
                     try:
                         parsed = json.loads(res.content)
+                        if not isinstance(parsed, dict):
+                            raise ValueError("LLM JSON payload is not an object")
+                        llm_replied = True
                         ans_text = str(parsed.get("answer_vi") or "").strip()
-                        if ans_text:
-                            final_answer = ans_text
+                        cited_sources = parsed.get("cited_sources") or []
+                        validation_failures = _validate_llm_answer(
+                            ans_text=ans_text,
+                            cited_sources=cited_sources,
+                            verified_facts=verified_facts,
+                            valid_src_ids=valid_src_ids,
+                            zone_scope=zone_scope,
+                            question=body.question,
+                        )
+                        llm_meta = {
+                            "provider": getattr(res, "provider", llm_profile),
+                            "model": getattr(res, "model", "unknown"),
+                            "duration_ms": int(getattr(res, "duration_ms", 0)),
+                        }
+                        if not validation_failures:
+                            llm_validated_ok = True
+                            final_answer = _ensure_visible_device_names(ans_text, verified_facts)
                             confidence = str(parsed.get("confidence") or confidence)
                             mode = "llm_generated_grounded"
                             llm_status = "ACTIVE"
                             generation_source = "llm_with_verified_context"
-                            llm_meta = {
-                                "provider": getattr(res, "provider", llm_profile),
-                                "model": getattr(res, "model", "unknown"),
-                                "duration_ms": int(getattr(res, "duration_ms", 0)),
-                            }
+                        else:
+                            used_deterministic_fallback = True
+                            fallback_reason = f"VALIDATION_FAILED:{','.join(validation_failures)}"
+                            mode = "llm_fallback_deterministic"
+                            llm_status = "VALIDATION_FALLBACK"
+                            generation_source = "deterministic_fallback_after_validation_failure"
+                            llm_meta["validation_failures"] = validation_failures
+                            final_answer = "\n\n".join(
+                                deterministic_parts
+                                + [
+                                    "(Phản hồi từ mô hình ngôn ngữ chưa khớp đầy đủ bằng chứng xác thực hoặc bị cắt dở — "
+                                    f"hệ thống tự động giữ dữ liệu cảm biến trực tiếp. Lý do: {', '.join(validation_failures)}.)"
+                                ]
+                            )
                     except (ValueError, TypeError) as parse_err:
+                        used_deterministic_fallback = True
+                        fallback_reason = "PARSE_ERROR"
                         mode = "llm_fallback_deterministic"
                         llm_status = "PARSE_ERROR_FALLBACK"
                         generation_source = "deterministic_fallback_after_llm_error"
@@ -979,6 +1371,8 @@ def build_rag_v2_router(
                             + ["(LLM trả về định dạng không hợp lệ — đã tự động chuyển sang chế độ tổng hợp trực tiếp dữ liệu cảm biến & tài liệu.)"]
                         )
                 else:
+                    used_deterministic_fallback = True
+                    fallback_reason = "TIMEOUT_OR_ERROR"
                     mode = "llm_fallback_deterministic"
                     llm_status = "TIMEOUT_OR_ERROR_FALLBACK"
                     generation_source = "deterministic_fallback_after_llm_error"
@@ -1001,6 +1395,12 @@ def build_rag_v2_router(
                 "mode": mode,
                 "generation_source": generation_source,
                 "llm_enabled": not llm_disabled,
+                "llm_attempted": llm_attempted,
+                "llm_replied": llm_replied,
+                "llm_validated_ok": llm_validated_ok,
+                "used_deterministic_fallback": used_deterministic_fallback,
+                "fallback_reason": fallback_reason,
+                "validation_failures": validation_failures,
                 "effective_llm_timeout_sec": effective_timeout,
                 "llm_status": llm_status,
                 "llm": llm_meta or None,
@@ -1014,6 +1414,7 @@ def build_rag_v2_router(
                 "citations": citations,
                 "evidence": {
                     "devices": evidence_devices,
+                    "verified_facts": verified_facts,
                     "open_alerts_count": len(open_alerts),
                     "alerts": [
                         {

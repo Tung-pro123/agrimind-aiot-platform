@@ -1,0 +1,69 @@
+{
+  "pr": "PR39",
+  "verifiedAt": "2026-12-24T10:45:32.548Z",
+  "ollamaModel": "qwen2.5:7b",
+  "restoredToDisabledAfterRun": true,
+  "summary": {
+    "total": 3,
+    "llmAttempted": 3,
+    "llmReplied": 2,
+    "llmValidatedOk": 1,
+    "usedDeterministicFallback": 2
+  },
+  "results": [
+    {
+      "id": "Q03",
+      "question": "Độ ẩm đất ở Khu A2 hiện tại là 30% có cần tưới không?",
+      "httpStatus": 201,
+      "latencyMs": 52267,
+      "mode": "llm_fallback_deterministic",
+      "llm_status": "VALIDATION_FALLBACK",
+      "llm_attempted": true,
+      "llm_replied": true,
+      "llm_validated_ok": false,
+      "used_deterministic_fallback": true,
+      "fallback_reason": "VALIDATION_FAILED:NONEXISTENT_CITATION:SRC-6 (Cẩm nang chăm sóc Nha đam)",
+      "validation_failures": [
+        "NONEXISTENT_CITATION:SRC-6 (Cẩm nang chăm sóc Nha đam)"
+      ],
+      "model": "qwen2.5:7b",
+      "verdict": "IN_RANGE",
+      "answer_vi": "Dữ liệu cảm biến trực tiếp của Khu A2:\n• Thiết bị \"Độ ẩm 02\" (Khu A2 · Vườn Demo): Độ ẩm đất 30% (soil_moisture_pct=30), Nhiệt độ đất 25°C (soil_temperature_c=25) | Đo lúc: 2026-12-24T10:42:13.269Z → TRONG KHOẢNG ngưỡng Nha đam (20.0–40.0%)\n\nTài liệu tham chiếu thuộc phạm vi của bạn:\n• [SRC-1] ([Minh họa] Chuyển sang trồng Nha đam nhưng đất luôn ẩm trên 42%, có nguy cơ thối rễ không?): Mình mới chuyển một luống sang Nha đam nhưng tưới theo lịch cũ làm độ ẩm đất duy trì quanh 42–45%, ẩm không khí 68%. Hệ thống AgriMind báo thừa ẩm đất. Nhờ chuyên gia tư vấn cách hạ ẩm an toàn.\nSố đo cảm biến lúc hỏi: SOIL_01 (soil_moisture=44.2, temperature=27.9) · WEATHER_01 (temperature=30.2, humidity=68.5) · PH_01 \n• [SRC-3] ([Minh họa] Chuyển sang trồng Nha đam nhưng đất luôn ẩm trên 42%, có nguy cơ thối rễ không?): Chủ đề: Tưới tiêu & Độ ẩm | Cây trồng: Nha đam | Trạng thái: Chuyên gia đã trả lời.\nKhuyến nghị từ KS. Lê Minh Khoa (Chuyên gia): Cảnh báo thừa ẩm cho Nha đam là chính xác: Nha đam thuộc nhóm chịu hạn, khoảng ẩm đất tối ưu chỉ 20–40%. Bạn nên ngưng tưới hoàn toàn 2–3 ngày, xới nhẹ lớp đất mặt và kiểm tra rãnh thoát nướ\n• [SRC-6] (Cẩm nang chăm sóc Nha đam (Cây chịu hạn · Giai đoạn sinh trưởng)): - **Độ ẩm đất (`SOIL_01`):** Nha đam là cây mọng nước chịu hạn, khoảng phù hợp chỉ từ **20% – 40%**.\n  - Khi cảm biến `SOIL_01` báo **trên 40%** (ví dụ 42–45%, vốn là mức bình thường hoặc thiếu ẩm với rau ăn lá) thì với Nha đam lại là **thừa ẩm đất**!\n  - Nếu tiếp tục tưới khi đất trên 40%, rễ dễ bị úng nước, bẹ lá mềm\n\n(Phản hồi từ mô hình ngôn ngữ chưa khớp đầy đủ bằng chứng xác thực hoặc bị cắt dở — hệ thống tự động giữ dữ liệu cảm biến trực tiếp. Lý do: NONEXISTENT_CITATION:SRC-6 (Cẩm nang chăm sóc Nha đam).)"
+    },
+    {
+      "id": "Q11",
+      "question": "Vì sao khu này cần kiểm tra?",
+      "httpStatus": 201,
+      "latencyMs": 39779,
+      "mode": "llm_generated_grounded",
+      "llm_status": "ACTIVE",
+      "llm_attempted": true,
+      "llm_replied": true,
+      "llm_validated_ok": true,
+      "used_deterministic_fallback": false,
+      "fallback_reason": null,
+      "validation_failures": [],
+      "model": "qwen2.5:7b",
+      "verdict": "HIGH",
+      "answer_vi": "[Nguồn đo xác thực: Thiết bị \"Độ ẩm 01\" (Khu A · Đo lúc: 2026-12-24T10:42:13.268Z)]\nKhu A · Vườn Demo cần kiểm tra vì độ ẩm đất 70% cao hơn ngưỡng 20.0–40% cho Nha đam (soil_moisture_pct=70, đo lúc: 2026-12-24T10:42:13.268Z). Độ ẩm đất cao này có thể gây ra thối rễ cho Nha đam, do đó cần ngưng tưới hoàn toàn 2–3 ngày, xới nhẹ lớp đất mặt và kiểm tra rãnh thoát nước để đảm bảo rễ cây không bị úng nước. (Khu A · WARNING · chưa xác nhận) (SRC-1, SRC-2, SRC-3)"
+    },
+    {
+      "id": "Q17",
+      "question": "Kiểm tra độ ẩm tại Khu Mẫu Cũ có phải dữ liệu mới không?",
+      "httpStatus": 201,
+      "latencyMs": 90204,
+      "mode": "llm_fallback_deterministic",
+      "llm_status": "TIMEOUT_OR_ERROR_FALLBACK",
+      "llm_attempted": true,
+      "llm_replied": false,
+      "llm_validated_ok": false,
+      "used_deterministic_fallback": true,
+      "fallback_reason": "TIMEOUT_OR_ERROR",
+      "validation_failures": [],
+      "model": "qwen2.5:7b",
+      "verdict": "LOW",
+      "answer_vi": "Dữ liệu cảm biến trực tiếp của Khu Mẫu Cũ:\n• Thiết bị \"Cảm biến Cũ 01\" (Khu Mẫu Cũ · Vườn Biên): Độ ẩm đất 28% (soil_moisture_pct=28) | Đo lúc: 2026-12-24T09:42:13.270Z → THẤP hơn ngưỡng Cà chua (45.0–65.0%) | [DỮ LIỆU CŨ · đo lúc 2026-12-24T09:42:13.270Z, cách đây 62 phút — cần kiểm tra nguồn điện, cảm biến và kết nối mạng trước khi kết luận hiện trạng; không kích hoạt cảnh báo tức thời]\n\nTài liệu tham chiếu thuộc phạm vi của bạn:\n• [SRC-1] (Chẩn đoán và xử lý sự cố cảm biến & máy bơm IoT): - **Ý nghĩa trạng thái:**\n  - `FRESH` (< 60 giây): dữ liệu mới, đủ tin cậy để lập kế hoạch.\n  - `STALE` (trên 120 giây ở giao diện web / 60s–10 phút ở Agent Core): cảm biến chưa gửi bản tin mới; hệ thống chỉ tham khảo và hạ mức tự tin.\n  - `OFFLINE` (> 10 phút): hệ thống **không tự bịa số liệu** và tự động tạo phiếu ki\n• [SRC-2] (Cẩm nang chăm sóc Cà chua (Giai đoạn ra hoa & đậu quả)): *Lưu ý: Các khoảng ngưỡng dưới đây là tài liệu hướng dẫn tham khảo tích hợp trong nguyên mẫu AgriMind, cần hiệu chỉnh thêm theo giống cây và loại đất thực địa.*\n• [SRC-4] (Quy trình ứng phó thời tiết cực đoan (Mưa bão, Mưa lớn, Hạn hán)): - **Mưa bão (`STORM`):** Cường độ mưa từ **30 mm/h trở lên** kèm gió mạnh từ **17 m/s trở lên** xác nhận qua 3 mẫu liên tiếp từ `WEATHER_01`.\n  - **Hành động ưu tiên:** Dừng mọi lịch tưới đang chờ; gia cố nhà lưới, cọc chống cây leo (Cà chua); kiểm tra rãnh thoát nước chống ngập úng cục bộ; che chắn tủ điện và máy bơm \n\n(LLM quá hạn hoặc tạm gián đoạn — dữ liệu đo và cảnh báo vẫn hoạt động bình thường; kết quả được tổng hợp trực tiếp từ dữ liệu xác thực của bạn.)"
+    }
+  ],
+  "passed": true
+}

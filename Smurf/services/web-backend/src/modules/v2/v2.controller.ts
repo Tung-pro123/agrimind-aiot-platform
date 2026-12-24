@@ -1275,7 +1275,7 @@ export class V2Controller {
             verdictNote = ' → Chưa có hồ sơ cây trồng (chưa đủ ngưỡng để đánh giá cao/thấp)';
           }
           const staleNote = d.is_stale
-            ? ` | [DỮ LIỆU CŨ · cách đây ${Math.max(1, Math.round((d.age_sec || 0) / 60))} phút, kiểm tra nguồn/mạng trước khi kết luận hiện trạng]`
+            ? ` | [DỮ LIỆU CŨ · đo lúc ${d.event_time || 'chưa rõ'}, cách đây ${Math.max(1, Math.round((d.age_sec || 0) / 60))} phút — cần kiểm tra nguồn điện, cảm biến và kết nối mạng trước khi kết luận hiện trạng; không kích hoạt cảnh báo tức thời]`
             : '';
           lines.push(
             `• Thiết bị "${d.display_code}" (${d.zone_name || 'Chưa gán khu'} · ${d.farm_name}): ${
@@ -1314,6 +1314,10 @@ export class V2Controller {
       question,
       mode: scope.needsClarification ? 'clarification_required' : 'rule_fallback_llm_offline',
       llm_enabled: false,
+      llm_attempted: false,
+      llm_replied: false,
+      llm_validated_ok: false,
+      used_deterministic_fallback: !scope.needsClarification,
       llm_status: scope.needsClarification
         ? 'SKIPPED_CLARIFICATION'
         : meta?.fallbackReason === 'NEST_ROUTE_TIMEOUT'
