@@ -34,7 +34,7 @@ class _FakeLLMOk:
             duration_ms=42,
             content=json.dumps({
                 "answer_vi": "Độ ẩm đất tại Khu A (Độ ẩm 01) đang là 30.0% lúc 2026-12-23T08:00:00Z, thấp hơn ngưỡng Cà chua (45–65%).",
-                "cited_sources": ["S1"],
+                "cited_sources": [],
                 "confidence": "HIGH",
             }),
             error_message=None,
@@ -65,6 +65,8 @@ class RagV2PR16Tests(unittest.TestCase):
                 "zone_name": "Khu A",
                 "farm_name": "Vườn A",
                 "event_time": "2026-12-23T08:00:00Z",
+                "age_sec": 5,
+                "is_stale": False,
                 "metrics_json": {"soil_moisture_pct": 30.0},
                 "crop_name": "Cà chua",
                 "soil_min": 45.0,
@@ -608,6 +610,167 @@ class RagV2PR16Tests(unittest.TestCase):
             self.assertIn("TRONG KHOẢNG ngưỡng Nha đam", b_s30["answer_vi"])
             self.assertNotIn("Cà chua", b_s30["answer_vi"])
             self.assertNotIn("DRY_ONLY_Z1", b_s30["answer_vi"])
+
+    def test_8_pr39_grounded_validation_and_truncation_guard(self):
+        """PR39 (GS07): Reject truncated, contradictory, wrong-crop, wrong-range, wrong-unit, nonexistent-citation, missing-stale/no-profile LLM replies; preserve Q11 device code."""
+        class _StaticLLM:
+            def __init__(self, answer_vi: str, cited: list[str] | None = None):
+                self.answer_vi = answer_vi
+                self.cited = cited if cited is not None else []
+
+            def chat(self, **kwargs):
+                return SimpleNamespace(
+                    ok=True,
+                    model="qwen2.5-7b-mock",
+                    provider="local",
+                    duration_ms=33,
+                    content=json.dumps({
+                        "answer_vi": self.answer_vi,
+                        "cited_sources": self.cited,
+                        "confidence": "HIGH",
+                    }),
+                    error_message=None,
+                )
+
+        snap_aloe = {
+            "zones": [{"zone_id": "z2", "zone_name": "Khu A2", "farm_id": "f1", "farm_name": "Vườn Demo", "crop_name": "Nha đam", "soil_min": 20.0, "soil_max": 40.0}],
+            "devices": [{
+                "device_id": "d-z2",
+                "zone_id": "z2",
+                "display_code": "Độ ẩm 02",
+                "zone_name": "Khu A2",
+                "farm_name": "Vườn Demo",
+                "event_time": "2026-12-24T08:00:00Z",
+                "age_sec": 3,
+                "is_stale": False,
+                "metrics_json": {"soil_moisture_pct": 30.0},
+                "crop_name": "Nha đam",
+                "soil_min": 20.0,
+                "soil_max": 40.0,
+            }],
+            "openAlerts": [],
+        }
+
+        def ask_with(llm, snap, question, zone_id=None):
+            with patch.dict(os.environ, {"INTERNAL_SERVICE_TOKEN": TOKEN, "LLM_PROFILE": "local"}):
+                c = self._client(llm_client=llm)
+                r = c.post(
+                    "/api/v2/rag/ask",
+                    headers={"X-Internal-Service-Token": TOKEN},
+                    json={"tenant_id": "tenant-A", "user_id": "1", "zone_id": zone_id, "question": question, "farm_snapshot": snap},
+                )
+                self.assertEqual(r.status_code, 200)
+                return r.json()
+
+        bad_cases = [
+            ("truncated_mid_device", "Dữ liệu độ ẩm tại Khu A2 (Thiết bị", [], "TRUNCATED_UNBALANCED_BRACKET"),
+            ("truncated_dangling_tail", "Tại Khu A2 lúc 08:00 độ ẩm đất 30% trong ngưỡng Nha đam (20–40%) tại", [], "TRUNCATED_DANGLING_CLAUSE"),
+            ("wrong_crop", "Độ ẩm đất Khu A2 lúc 08:00 là 30%, phù hợp với Cà chua (20–40%).", [], "WRONG_CROP:cà chua"),
+            ("wrong_range", "Độ ẩm đất Khu A2 lúc 08:00 là 30%, trong khoảng 45–65% của Nha đam.", [], "WRONG_THRESHOLD_RANGE"),
+            ("wrong_direction_low", "Độ ẩm đất Khu A2 lúc 08:00 là 30%, thấp hơn ngưỡng Nha đam (20–40%), cần tưới ngay.", [], "CONTRADICTORY_VERDICT_EXPECTED_IN_RANGE"),
+            ("wrong_unit", "Độ ẩm đất Khu A2 lúc 08:00 là 30°C, trong khoảng 20–40% của Nha đam.", [], "WRONG_UNIT:°c"),
+            ("nonexistent_citation", "Độ ẩm đất Khu A2 lúc 08:00 là 30%, trong khoảng 20–40% của Nha đam.", ["SRC-999"], "NONEXISTENT_CITATION:SRC-999"),
+            ("missing_timestamp", "Độ ẩm đất Khu A2 là 30%, trong khoảng 20–40% của Nha đam.", [], "MISSING_TIMESTAMP"),
+            ("auto_irrigation_claim", "Độ ẩm đất Khu A2 lúc 08:00 là 30%, hệ thống đã bật máy bơm tưới 20–40%.", [], "AUTO_IRRIGATION_CLAIM"),
+        ]
+        for label, bad_text, cited, expected_code in bad_cases:
+            res = ask_with(_StaticLLM(bad_text, cited), snap_aloe, "Độ ẩm ở Khu A2 thế nào?", "z2")
+            self.assertEqual(res["mode"], "llm_fallback_deterministic", f"{label}: {res}")
+            self.assertEqual(res["llm_status"], "VALIDATION_FALLBACK", f"{label}: {res}")
+            self.assertTrue(res["llm_attempted"] and res["llm_replied"], f"{label}: must record LLM attempted & replied")
+            self.assertFalse(res["llm_validated_ok"], f"{label}: must mark llm_validated_ok=False")
+            self.assertTrue(res["used_deterministic_fallback"], f"{label}: must mark used_deterministic_fallback=True")
+            self.assertTrue(any(expected_code in code for code in res["validation_failures"]), f"{label}: expected {expected_code} in {res['validation_failures']}")
+            self.assertNotEqual(res["answer_vi"], bad_text, f"{label}: bad text leaked verbatim")
+            self.assertIn("30.0%", res["answer_vi"], f"{label}: fallback must preserve verified moisture")
+            self.assertIn("Độ ẩm 02", res["answer_vi"], f"{label}: fallback must preserve device code")
+
+        # Q11-style valid LLM reply that forgot device display code -> MUST keep llm_generated_grounded AND surface device display code in answer_vi!
+        snap_q11 = {
+            "zones": [{"zone_id": "zb1", "zone_name": "Khu A", "farm_id": "fb", "farm_name": "Vườn Demo", "crop_name": "Nha đam", "soil_min": 20.0, "soil_max": 40.0}],
+            "devices": [{
+                "device_id": "d-b1",
+                "zone_id": "zb1",
+                "display_code": "Độ ẩm 01",
+                "zone_name": "Khu A",
+                "farm_name": "Vườn Demo",
+                "event_time": "2026-12-24T08:00:00Z",
+                "age_sec": 3,
+                "is_stale": False,
+                "metrics_json": {"soil_moisture_pct": 70.0},
+                "crop_name": "Nha đam",
+                "soil_min": 20.0,
+                "soil_max": 40.0,
+            }],
+            "openAlerts": [],
+        }
+        q11_res = ask_with(
+            _StaticLLM("Tại Khu A lúc 08:00, độ ẩm đất là 70%, cao hơn ngưỡng Nha đam (20–40%), cần kiểm tra thoát nước."),
+            snap_q11,
+            "Vì sao khu này cần kiểm tra?",
+        )
+        self.assertEqual(q11_res["mode"], "llm_generated_grounded")
+        self.assertTrue(q11_res["llm_validated_ok"])
+        self.assertFalse(q11_res["used_deterministic_fallback"])
+        self.assertIn("Độ ẩm 01", q11_res["answer_vi"])
+        self.assertEqual(q11_res["evidence"]["verified_facts"][0]["verdict"], "HIGH")
+
+        # Stale Q17-style test: LLM omitting stale notice or sensor check -> fallback with exact timestamp & sensor check instruction!
+        snap_stale = {
+            "zones": [{"zone_id": "z-s", "zone_name": "Khu Mẫu Cũ", "farm_id": "fe", "farm_name": "Vườn Biên", "crop_name": "Cà chua", "soil_min": 45.0, "soil_max": 65.0}],
+            "devices": [{
+                "device_id": "d-s",
+                "zone_id": "z-s",
+                "display_code": "Cảm biến Cũ 01",
+                "zone_name": "Khu Mẫu Cũ",
+                "farm_name": "Vườn Biên",
+                "event_time": "2026-12-24T07:00:00Z",
+                "age_sec": 3600,
+                "is_stale": True,
+                "metrics_json": {"soil_moisture_pct": 28.0},
+                "crop_name": "Cà chua",
+                "soil_min": 45.0,
+                "soil_max": 65.0,
+            }],
+            "openAlerts": [],
+        }
+        stale_bad = ask_with(
+            _StaticLLM("Khu Mẫu Cũ lúc 07:00 đang có độ ẩm 28%, thấp hơn ngưỡng Cà chua (45–65%)."),
+            snap_stale,
+            "Kiểm tra độ ẩm tại Khu Mẫu Cũ có phải dữ liệu mới không?",
+        )
+        self.assertEqual(stale_bad["mode"], "llm_fallback_deterministic")
+        self.assertIn("MISSING_STALE_WARNING", stale_bad["validation_failures"])
+        self.assertIn("2026-12-24T07:00:00Z", stale_bad["answer_vi"])
+        self.assertIn("kiểm tra nguồn điện, cảm biến và kết nối mạng", stale_bad["answer_vi"].lower())
+
+        # No-profile test: LLM fabricating a threshold range -> rejected to deterministic missing-profile notice!
+        snap_noprof = {
+            "zones": [{"zone_id": "z-np", "zone_name": "Khu Chưa Hồ Sơ", "farm_id": "fe", "farm_name": "Vườn Biên", "crop_name": None, "soil_min": None, "soil_max": None}],
+            "devices": [{
+                "device_id": "d-np",
+                "zone_id": "z-np",
+                "display_code": "Cảm biến Chưa Hồ Sơ",
+                "zone_name": "Khu Chưa Hồ Sơ",
+                "farm_name": "Vườn Biên",
+                "event_time": "2026-12-24T08:00:00Z",
+                "age_sec": 4,
+                "is_stale": False,
+                "metrics_json": {"soil_moisture_pct": 30.0},
+                "crop_name": None,
+                "soil_min": None,
+                "soil_max": None,
+            }],
+            "openAlerts": [],
+        }
+        noprof_bad = ask_with(
+            _StaticLLM("Khu Chưa Hồ Sơ lúc 08:00 độ ẩm 30%, thấp hơn ngưỡng 45–65%."),
+            snap_noprof,
+            "Đánh giá độ ẩm đất tại Khu Chưa Hồ Sơ giúp tôi.",
+        )
+        self.assertEqual(noprof_bad["mode"], "llm_fallback_deterministic")
+        self.assertIn("MISSING_NO_PROFILE_NOTICE", noprof_bad["validation_failures"])
+        self.assertIn("Chưa có hồ sơ cây trồng", noprof_bad["answer_vi"])
 
 
 if __name__ == "__main__":
