@@ -1,0 +1,424 @@
+{
+  "pr": "PR35",
+  "issue": "GS05",
+  "verifiedAt": "2026-12-24T08:10:38.402Z",
+  "passed": true,
+  "totalCases": 18,
+  "cliNonZeroExitVerified": true,
+  "cases": [
+    {
+      "name": "recorded four-browser run (control)",
+      "expectedPassed": true,
+      "actualPassed": true,
+      "failureCount": 0,
+      "sampleFailures": [],
+      "notMeasured": []
+    },
+    {
+      "name": "control: missing raw row",
+      "expectedPassed": false,
+      "actualPassed": false,
+      "failureCount": 2,
+      "sampleFailures": [
+        "tenantA:RAW_COUNT_MISMATCH:9599!=9600",
+        "tenantA:MISSING_RAW:1"
+      ],
+      "notMeasured": []
+    },
+    {
+      "name": "GS05 #1: extra outbox row",
+      "expectedPassed": false,
+      "actualPassed": false,
+      "failureCount": 2,
+      "sampleFailures": [
+        "tenantA:OUTBOX_COUNT_MISMATCH:9601!=9600",
+        "tenantA:EXTRA_OUTBOX:1"
+      ],
+      "notMeasured": []
+    },
+    {
+      "name": "GS05 #2: duplicate receipt",
+      "expectedPassed": false,
+      "actualPassed": false,
+      "failureCount": 2,
+      "sampleFailures": [
+        "tenantB:RECEIPTS_COUNT_MISMATCH:2401!=2400",
+        "tenantB:DUP_RECEIPTS:1"
+      ],
+      "notMeasured": []
+    },
+    {
+      "name": "GS05 #3: no continuous session",
+      "expectedPassed": false,
+      "actualPassed": false,
+      "failureCount": 1,
+      "sampleFailures": [
+        "NO_CONTINUOUS_BROWSER_SESSION"
+      ],
+      "notMeasured": []
+    },
+    {
+      "name": "GS05 #4: server p95 above 500 ms",
+      "expectedPassed": false,
+      "actualPassed": false,
+      "failureCount": 1,
+      "sampleFailures": [
+        "LATENCY_P95_EXCEEDED:serverPersistA:650ms>500ms"
+      ],
+      "notMeasured": []
+    },
+    {
+      "name": "GS05 #5: WS p99 above 5 seconds",
+      "expectedPassed": false,
+      "actualPassed": false,
+      "failureCount": 1,
+      "sampleFailures": [
+        "LATENCY_P99_EXCEEDED:wsEndToEndB:5500ms>5000ms"
+      ],
+      "notMeasured": []
+    },
+    {
+      "name": "recorded ten-browser run (must fail with metric reasons)",
+      "expectedPassed": false,
+      "actualPassed": false,
+      "failureCount": 49,
+      "sampleFailures": [
+        "tenantA:HTTP_FAILED:756",
+        "tenantA:UNACCEPTED_NOMINAL:756",
+        "tenantA:ACCEPTED_NE_NOMINAL:8844!=9600",
+        "tenantB:HTTP_FAILED:217",
+        "tenantB:UNACCEPTED_NOMINAL:217",
+        "tenantB:ACCEPTED_NE_NOMINAL:2183!=2400",
+        "LATENCY_P95_EXCEEDED:scheduleLag:3975ms>250ms",
+        "LATENCY_P95_EXCEEDED:wsEndToEndA:43750ms>2000ms",
+        "LATENCY_P99_EXCEEDED:wsEndToEndA:45000ms>5000ms",
+        "LATENCY_P95_EXCEEDED:wsEndToEndB:31250ms>2000ms",
+        "LATENCY_P99_EXCEEDED:wsEndToEndB:38250ms>5000ms",
+        "continuous#2:UNEXPLAINED_MISSING:2"
+      ],
+      "notMeasured": []
+    },
+    {
+      "name": "PR35: insufficient duration executed",
+      "expectedPassed": false,
+      "actualPassed": false,
+      "failureCount": 1,
+      "sampleFailures": [
+        "INSUFFICIENT_DURATION:90s<120s"
+      ],
+      "notMeasured": []
+    },
+    {
+      "name": "PR35: zero-sample continuous browser session",
+      "expectedPassed": false,
+      "actualPassed": false,
+      "failureCount": 1,
+      "sampleFailures": [
+        "continuous#2:ZERO_ACCEPTED_SAMPLES"
+      ],
+      "notMeasured": []
+    },
+    {
+      "name": "PR35: fake disconnect (offline command never completed / 0ms outage)",
+      "expectedPassed": false,
+      "actualPassed": false,
+      "failureCount": 6,
+      "sampleFailures": [
+        "disconnect#0:OFFLINE_COMMAND_NOT_COMPLETED",
+        "disconnect#0:DISCONNECT_OUTAGE_TOO_SHORT:0ms<1000ms",
+        "disconnect#0:MISSING_FIRST_POST_RECONNECT_EVENT",
+        "disconnect#0:WRONG_POST_RECONNECT_BOOT_ID:null!=soak-mb-test",
+        "NOT_MEASURED:disconnect#0.recoveryMs",
+        "NOT_MEASURED:disconnect#1.disconnectProof"
+      ],
+      "notMeasured": [
+        "disconnect#0.recoveryMs",
+        "disconnect#1.disconnectProof"
+      ]
+    },
+    {
+      "name": "PR35: wrong bootId on browser session",
+      "expectedPassed": false,
+      "actualPassed": false,
+      "failureCount": 1,
+      "sampleFailures": [
+        "session#2:FOREIGN_BOOT_IDS:soak-mb-other-boot"
+      ],
+      "notMeasured": []
+    },
+    {
+      "name": "PR35: wrong deviceId on browser session",
+      "expectedPassed": false,
+      "actualPassed": false,
+      "failureCount": 1,
+      "sampleFailures": [
+        "session#3:WRONG_DEVICE_ID:dev-wrong!=dev-expected"
+      ],
+      "notMeasured": []
+    },
+    {
+      "name": "PR35: late WS frame after takeChunk",
+      "expectedPassed": false,
+      "actualPassed": false,
+      "failureCount": 2,
+      "sampleFailures": [
+        "tenantA:WS_LATE_AFTER_TAKE_CHUNK:2",
+        "NOT_MEASURED:tenantB.lateAfterTakeChunkCount"
+      ],
+      "notMeasured": [
+        "tenantB.lateAfterTakeChunkCount"
+      ]
+    },
+    {
+      "name": "PR35: server event_id collision",
+      "expectedPassed": false,
+      "actualPassed": false,
+      "failureCount": 1,
+      "sampleFailures": [
+        "tenantA:SERVER_EVENT_ID_COLLISIONS:1"
+      ],
+      "notMeasured": []
+    },
+    {
+      "name": "PR35: missing latency metric marked NOT_MEASURED and fails",
+      "expectedPassed": false,
+      "actualPassed": false,
+      "failureCount": 1,
+      "sampleFailures": [
+        "NOT_MEASURED:latenciesMs.serverPersistB"
+      ],
+      "notMeasured": [
+        "latenciesMs.serverPersistB"
+      ]
+    },
+    {
+      "name": "PR35: fewer browser sessions opened than requested",
+      "expectedPassed": false,
+      "actualPassed": false,
+      "failureCount": 1,
+      "sampleFailures": [
+        "BROWSER_SESSION_COUNT_MISMATCH:actual=3!=expected=4"
+      ],
+      "notMeasured": []
+    },
+    {
+      "name": "PR35: valid zero-browser server baseline marks browserSessions NOT_MEASURED but passes server gate",
+      "expectedPassed": true,
+      "actualPassed": true,
+      "failureCount": 0,
+      "sampleFailures": [],
+      "notMeasured": []
+    }
+  ],
+  "tenBrowserFailureBreakdown": {
+    "passed": false,
+    "failureCount": 49,
+    "criteria": {
+      "diskAndDuration": {
+        "passed": true,
+        "status": "PASS",
+        "reasons": []
+      },
+      "isolation": {
+        "passed": true,
+        "status": "PASS",
+        "reasons": []
+      },
+      "completeness": {
+        "passed": false,
+        "status": "FAIL",
+        "reasons": [
+          "tenantA:HTTP_FAILED:756",
+          "tenantA:UNACCEPTED_NOMINAL:756",
+          "tenantA:ACCEPTED_NE_NOMINAL:8844!=9600",
+          "tenantB:HTTP_FAILED:217",
+          "tenantB:UNACCEPTED_NOMINAL:217",
+          "tenantB:ACCEPTED_NE_NOMINAL:2183!=2400"
+        ],
+        "tenantA": {
+          "passed": false,
+          "reasons": [
+            "tenantA:HTTP_FAILED:756",
+            "tenantA:UNACCEPTED_NOMINAL:756",
+            "tenantA:ACCEPTED_NE_NOMINAL:8844!=9600"
+          ]
+        },
+        "tenantB": {
+          "passed": false,
+          "reasons": [
+            "tenantB:HTTP_FAILED:217",
+            "tenantB:UNACCEPTED_NOMINAL:217",
+            "tenantB:ACCEPTED_NE_NOMINAL:2183!=2400"
+          ]
+        }
+      },
+      "latencies": {
+        "passed": false,
+        "status": "FAIL",
+        "reasons": [
+          "LATENCY_P95_EXCEEDED:scheduleLag:3975ms>250ms",
+          "LATENCY_P95_EXCEEDED:wsEndToEndA:43750ms>2000ms",
+          "LATENCY_P99_EXCEEDED:wsEndToEndA:45000ms>5000ms",
+          "LATENCY_P95_EXCEEDED:wsEndToEndB:31250ms>2000ms",
+          "LATENCY_P99_EXCEEDED:wsEndToEndB:38250ms>5000ms"
+        ]
+      },
+      "browserSessions": {
+        "passed": false,
+        "status": "FAIL",
+        "reasons": [
+          "continuous#2:UNEXPLAINED_MISSING:2",
+          "continuous#2:TIMED_OUT:41",
+          "continuous#2:LOW_DIRECT_DOM_COVERAGE:47.32%<50%",
+          "continuous#2:DOM_P95_EXCEEDED:23750ms>2000ms",
+          "continuous#2:DOM_P99_EXCEEDED:26459ms>5000ms",
+          "continuous#3:UNEXPLAINED_MISSING:9",
+          "continuous#3:TIMED_OUT:3",
+          "continuous#3:DOM_P95_EXCEEDED:3050ms>2000ms",
+          "continuous#3:DOM_P99_EXCEEDED:5838ms>5000ms",
+          "continuous#4:UNEXPLAINED_MISSING:3",
+          "continuous#4:TIMED_OUT:41",
+          "continuous#4:LOW_DIRECT_DOM_COVERAGE:43.75%<50%",
+          "continuous#4:DOM_P95_EXCEEDED:25000ms>2000ms",
+          "continuous#4:DOM_P99_EXCEEDED:28166ms>5000ms",
+          "continuous#5:UNEXPLAINED_MISSING:9",
+          "continuous#5:TIMED_OUT:1",
+          "continuous#5:DOM_P95_EXCEEDED:2900ms>2000ms",
+          "continuous#5:DOM_P99_EXCEEDED:5045ms>5000ms",
+          "continuous#6:UNEXPLAINED_MISSING:3",
+          "continuous#6:TIMED_OUT:7",
+          "continuous#6:DOM_P95_EXCEEDED:5575ms>2000ms",
+          "continuous#6:DOM_P99_EXCEEDED:8700ms>5000ms",
+          "continuous#7:UNEXPLAINED_MISSING:9",
+          "continuous#7:TIMED_OUT:1",
+          "continuous#7:DOM_P95_EXCEEDED:2600ms>2000ms",
+          "continuous#7:DOM_P99_EXCEEDED:5383ms>5000ms",
+          "continuous#8:UNEXPLAINED_MISSING:3",
+          "continuous#8:TIMED_OUT:6",
+          "continuous#8:DOM_P95_EXCEEDED:5250ms>2000ms",
+          "continuous#8:DOM_P99_EXCEEDED:5996ms>5000ms",
+          "continuous#9:UNEXPLAINED_MISSING:8",
+          "continuous#9:TIMED_OUT:1",
+          "continuous#9:DOM_P95_EXCEEDED:2775ms>2000ms",
+          "continuous#9:DOM_P99_EXCEEDED:5273ms>5000ms",
+          "disconnect#0:UNEXPLAINED_MISSING:3",
+          "disconnect#0:NOT_CAUGHT_UP_AFTER_RECONNECT",
+          "disconnect#1:UNEXPLAINED_MISSING:9",
+          "disconnect#1:NOT_CAUGHT_UP_AFTER_RECONNECT"
+        ],
+        "continuous": [
+          {
+            "sessionIdx": 2,
+            "owner": "A",
+            "passed": false,
+            "reasons": [
+              "continuous#2:UNEXPLAINED_MISSING:2",
+              "continuous#2:TIMED_OUT:41",
+              "continuous#2:LOW_DIRECT_DOM_COVERAGE:47.32%<50%",
+              "continuous#2:DOM_P95_EXCEEDED:23750ms>2000ms",
+              "continuous#2:DOM_P99_EXCEEDED:26459ms>5000ms"
+            ]
+          },
+          {
+            "sessionIdx": 3,
+            "owner": "B",
+            "passed": false,
+            "reasons": [
+              "continuous#3:UNEXPLAINED_MISSING:9",
+              "continuous#3:TIMED_OUT:3",
+              "continuous#3:DOM_P95_EXCEEDED:3050ms>2000ms",
+              "continuous#3:DOM_P99_EXCEEDED:5838ms>5000ms"
+            ]
+          },
+          {
+            "sessionIdx": 4,
+            "owner": "A",
+            "passed": false,
+            "reasons": [
+              "continuous#4:UNEXPLAINED_MISSING:3",
+              "continuous#4:TIMED_OUT:41",
+              "continuous#4:LOW_DIRECT_DOM_COVERAGE:43.75%<50%",
+              "continuous#4:DOM_P95_EXCEEDED:25000ms>2000ms",
+              "continuous#4:DOM_P99_EXCEEDED:28166ms>5000ms"
+            ]
+          },
+          {
+            "sessionIdx": 5,
+            "owner": "B",
+            "passed": false,
+            "reasons": [
+              "continuous#5:UNEXPLAINED_MISSING:9",
+              "continuous#5:TIMED_OUT:1",
+              "continuous#5:DOM_P95_EXCEEDED:2900ms>2000ms",
+              "continuous#5:DOM_P99_EXCEEDED:5045ms>5000ms"
+            ]
+          },
+          {
+            "sessionIdx": 6,
+            "owner": "A",
+            "passed": false,
+            "reasons": [
+              "continuous#6:UNEXPLAINED_MISSING:3",
+              "continuous#6:TIMED_OUT:7",
+              "continuous#6:DOM_P95_EXCEEDED:5575ms>2000ms",
+              "continuous#6:DOM_P99_EXCEEDED:8700ms>5000ms"
+            ]
+          },
+          {
+            "sessionIdx": 7,
+            "owner": "B",
+            "passed": false,
+            "reasons": [
+              "continuous#7:UNEXPLAINED_MISSING:9",
+              "continuous#7:TIMED_OUT:1",
+              "continuous#7:DOM_P95_EXCEEDED:2600ms>2000ms",
+              "continuous#7:DOM_P99_EXCEEDED:5383ms>5000ms"
+            ]
+          },
+          {
+            "sessionIdx": 8,
+            "owner": "A",
+            "passed": false,
+            "reasons": [
+              "continuous#8:UNEXPLAINED_MISSING:3",
+              "continuous#8:TIMED_OUT:6",
+              "continuous#8:DOM_P95_EXCEEDED:5250ms>2000ms",
+              "continuous#8:DOM_P99_EXCEEDED:5996ms>5000ms"
+            ]
+          },
+          {
+            "sessionIdx": 9,
+            "owner": "B",
+            "passed": false,
+            "reasons": [
+              "continuous#9:UNEXPLAINED_MISSING:8",
+              "continuous#9:TIMED_OUT:1",
+              "continuous#9:DOM_P95_EXCEEDED:2775ms>2000ms",
+              "continuous#9:DOM_P99_EXCEEDED:5273ms>5000ms"
+            ]
+          }
+        ],
+        "disconnect": [
+          {
+            "sessionIdx": 0,
+            "owner": "A",
+            "passed": false,
+            "reasons": [
+              "disconnect#0:UNEXPLAINED_MISSING:3",
+              "disconnect#0:NOT_CAUGHT_UP_AFTER_RECONNECT"
+            ]
+          },
+          {
+            "sessionIdx": 1,
+            "owner": "B",
+            "passed": false,
+            "reasons": [
+              "disconnect#1:UNEXPLAINED_MISSING:9",
+              "disconnect#1:NOT_CAUGHT_UP_AFTER_RECONNECT"
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

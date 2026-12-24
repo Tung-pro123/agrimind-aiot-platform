@@ -1,0 +1,20 @@
+{
+  "pr": "PR35_BASELINE_BEFORE_FIX",
+  "commit": "cf07598",
+  "recordedAt": "2026-12-24T07:51:30Z",
+  "command": "node docs/testing/iot-v2/review_pr31_gate.mjs",
+  "exitCode": 1,
+  "results": {
+    "controlsCorrect": [
+      "recorded four-browser run (expected=true, got=true)",
+      "control: missing raw row (expected=false, got=false)"
+    ],
+    "falsePositivesFound": [
+      "extra outbox row (expected=false, got=true)",
+      "duplicate receipt (expected=false, got=true)",
+      "no continuous session (expected=false, got=true)",
+      "server p95 above 500 ms (expected=false, got=true)",
+      "WS p99 above 5 seconds (expected=false, got=true)"
+    ]
+  }
+}

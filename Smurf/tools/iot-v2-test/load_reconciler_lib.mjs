@@ -828,3 +828,355 @@ export function evaluateDomAcceptance({
     actual: summary,
   };
 }
+
+/**
+ * PR35 (GS05) Strict Multi-Browser Soak Acceptance Gate.
+ *
+ * Shared directly by `run_multi_browser_soak.mjs` AND `docs/testing/iot-v2/review_pr31_gate.mjs` /
+ * `test_pr35_soak_gate.mjs`. Evaluates every completeness, latency, isolation, duration,
+ * continuous-browser DOM, and disconnect/reconnect proof criterion, explicitly marking missing
+ * metrics as `NOT_MEASURED` (never silently passing).
+ */
+export function evaluateMultiBrowserSoakAcceptance(report, requirements = {}) {
+  const req = {
+    targetScheduleLagP95Ms: 250,
+    targetServerPersistP95Ms: 500,
+    targetWsP95Ms: 2000,
+    targetWsP99Ms: 5000,
+    targetDomP95Ms: 2000,
+    targetDomP99Ms: 5000,
+    minDirectObservedPct: 50,
+    minOutageMs: 1000,
+    maxReconnectRecoveryMs: 15000,
+    allowZeroBrowsers: false,
+    requireContinuousSessions: true,
+    requireDisconnectProof: false,
+    requireLateWsMetric: false,
+    ...requirements,
+  };
+
+  const failures = [];
+  const notMeasured = [];
+  const fail = (arr, code) => {
+    arr.push(code);
+    failures.push(code);
+  };
+  const markNotMeasured = (arr, code) => {
+    arr.push(`NOT_MEASURED:${code}`);
+    notMeasured.push(code);
+    failures.push(`NOT_MEASURED:${code}`);
+  };
+  const isFiniteNum = v => typeof v === "number" && Number.isFinite(v);
+
+  // 1. Disk guard & duration completeness
+  const diskReasons = [];
+  if (!report || typeof report !== "object") {
+    fail(diskReasons, "INVALID_REPORT");
+    return { passed: false, status: "FAIL", failures, notMeasured, criteria: { diskAndDuration: { passed: false, status: "FAIL", reasons: diskReasons } } };
+  }
+  if (report.abortedEarlyForDisk === true) {
+    fail(diskReasons, "ABORTED_EARLY_FOR_DISK");
+  }
+  const cfg = report.config || {};
+  const durReq = req.minDurationSec ?? cfg.durationSecRequested;
+  const durExec = cfg.durationSecExecuted;
+  if (!isFiniteNum(durExec) || durExec <= 0) {
+    markNotMeasured(diskReasons, "DURATION_EXECUTED");
+  } else if (isFiniteNum(durReq) && durReq > 0 && durExec < durReq) {
+    fail(diskReasons, `INSUFFICIENT_DURATION:${durExec}s<${durReq}s`);
+  }
+
+  // 2. Cross-tenant isolation (WS + DOM)
+  const isoReasons = [];
+  const comp = report.completeness;
+  if (!comp || typeof comp !== "object") {
+    markNotMeasured(isoReasons, "COMPLETENESS_BLOCK");
+  } else {
+    if (!isFiniteNum(comp.wsLeaks)) markNotMeasured(isoReasons, "WS_LEAKS");
+    else if (comp.wsLeaks > 0) fail(isoReasons, `WS_CROSS_TENANT_LEAKS:${comp.wsLeaks}`);
+    if (comp.anyForeignDomLeak === true) fail(isoReasons, "DOM_FOREIGN_TEXT_LEAK");
+  }
+
+  // 3. Per-tenant ID completeness (receipts, raw, outbox, WS, extras, dups, collisions, late frames)
+  const compReasons = [];
+  const tenantDetails = {};
+  const checkTenant = (label, t, expectedDeviceCount) => {
+    const tReasons = [];
+    if (!t || typeof t !== "object") {
+      markNotMeasured(tReasons, `${label}_TOTALS`);
+      compReasons.push(...tReasons);
+      return { passed: false, reasons: tReasons };
+    }
+    const requiredNums = [
+      "nominal",
+      "accepted",
+      "unacceptedNominalCount",
+      "serverEventIdCollisions",
+      "receiptsInPg",
+      "persistedInPg",
+      "outboxInPg",
+      "wsDeliveredUnique",
+      "missingInReceiptsCount",
+      "extraInReceiptsCount",
+      "dupInReceiptsCount",
+      "missingInPgCount",
+      "extraInPgCount",
+      "dupInPgCount",
+      "missingInOutboxCount",
+      "extraInOutboxCount",
+      "dupInOutboxCount",
+      "missingInWsCount",
+      "extraInWsCount",
+      "failed",
+    ];
+    for (const k of requiredNums) {
+      if (!isFiniteNum(t[k])) {
+        markNotMeasured(tReasons, `${label}.${k}`);
+      }
+    }
+    if (isFiniteNum(t.nominal) && t.nominal <= 0) fail(tReasons, `${label}:ZERO_NOMINAL`);
+    if (isFiniteNum(expectedDeviceCount) && isFiniteNum(durReq) && durReq > 0 && isFiniteNum(t.nominal)) {
+      const expectedNominal = expectedDeviceCount * durReq;
+      if (t.nominal < expectedNominal) fail(tReasons, `${label}:NOMINAL_BELOW_EXPECTED:${t.nominal}<${expectedNominal}`);
+    }
+    if (isFiniteNum(t.accepted) && t.accepted <= 0) fail(tReasons, `${label}:ZERO_ACCEPTED`);
+    if (isFiniteNum(t.failed) && t.failed > 0) fail(tReasons, `${label}:HTTP_FAILED:${t.failed}`);
+    if (isFiniteNum(t.unacceptedNominalCount) && t.unacceptedNominalCount > 0) {
+      fail(tReasons, `${label}:UNACCEPTED_NOMINAL:${t.unacceptedNominalCount}`);
+    }
+    if (isFiniteNum(t.nominal) && isFiniteNum(t.accepted) && t.accepted !== t.nominal) {
+      fail(tReasons, `${label}:ACCEPTED_NE_NOMINAL:${t.accepted}!=${t.nominal}`);
+    }
+    if (isFiniteNum(t.serverEventIdCollisions) && t.serverEventIdCollisions > 0) {
+      fail(tReasons, `${label}:SERVER_EVENT_ID_COLLISIONS:${t.serverEventIdCollisions}`);
+    }
+
+    // Exact 4-layer counts + missing/extra/business-duplicate checks (idempotent HTTP retries are NOT business dups)
+    if (isFiniteNum(t.accepted)) {
+      if (isFiniteNum(t.receiptsInPg) && t.receiptsInPg !== t.accepted) {
+        fail(tReasons, `${label}:RECEIPTS_COUNT_MISMATCH:${t.receiptsInPg}!=${t.accepted}`);
+      }
+      if (isFiniteNum(t.persistedInPg) && t.persistedInPg !== t.accepted) {
+        fail(tReasons, `${label}:RAW_COUNT_MISMATCH:${t.persistedInPg}!=${t.accepted}`);
+      }
+      if (isFiniteNum(t.outboxInPg) && t.outboxInPg !== t.accepted) {
+        fail(tReasons, `${label}:OUTBOX_COUNT_MISMATCH:${t.outboxInPg}!=${t.accepted}`);
+      }
+      if (isFiniteNum(t.wsDeliveredUnique) && t.wsDeliveredUnique !== t.accepted) {
+        fail(tReasons, `${label}:WS_UNIQUE_MISMATCH:${t.wsDeliveredUnique}!=${t.accepted}`);
+      }
+    }
+    const zeroChecks = [
+      ["missingInReceiptsCount", "MISSING_RECEIPTS"],
+      ["extraInReceiptsCount", "EXTRA_RECEIPTS"],
+      ["dupInReceiptsCount", "DUP_RECEIPTS"],
+      ["missingInPgCount", "MISSING_RAW"],
+      ["extraInPgCount", "EXTRA_RAW"],
+      ["dupInPgCount", "DUP_RAW"],
+      ["missingInOutboxCount", "MISSING_OUTBOX"],
+      ["extraInOutboxCount", "EXTRA_OUTBOX"],
+      ["dupInOutboxCount", "DUP_OUTBOX"],
+      ["missingInWsCount", "MISSING_WS"],
+      ["extraInWsCount", "EXTRA_WS"],
+    ];
+    for (const [field, code] of zeroChecks) {
+      if (isFiniteNum(t[field]) && t[field] > 0) {
+        fail(tReasons, `${label}:${code}:${t[field]}`);
+      }
+    }
+
+    // Late WS frames after takeChunk
+    const lateCount = t.lateAfterTakeChunkCount;
+    if (lateCount === undefined || lateCount === null) {
+      if (req.requireLateWsMetric) markNotMeasured(tReasons, `${label}.lateAfterTakeChunkCount`);
+    } else if (!isFiniteNum(lateCount)) {
+      markNotMeasured(tReasons, `${label}.lateAfterTakeChunkCount`);
+    } else if (lateCount > 0) {
+      fail(tReasons, `${label}:WS_LATE_AFTER_TAKE_CHUNK:${lateCount}`);
+    }
+
+    compReasons.push(...tReasons);
+    return { passed: tReasons.length === 0, reasons: tReasons };
+  };
+
+  if (comp && typeof comp === "object") {
+    tenantDetails.tenantA = checkTenant("tenantA", comp.tenantA, cfg.devicesA);
+    tenantDetails.tenantB = checkTenant("tenantB", comp.tenantB, cfg.devicesB);
+  }
+
+  // 4. Latencies (scheduleLag, serverPersist A/B, wsEndToEnd A/B)
+  const latReasons = [];
+  const lats = report.latenciesMs;
+  const checkHist = (name, hist, { maxP95, maxP99 }) => {
+    if (!hist || typeof hist !== "object" || !isFiniteNum(hist.count) || hist.count <= 0) {
+      markNotMeasured(latReasons, `latenciesMs.${name}`);
+      return;
+    }
+    if (maxP95 != null) {
+      if (!isFiniteNum(hist.p95)) markNotMeasured(latReasons, `latenciesMs.${name}.p95`);
+      else if (hist.p95 > maxP95) fail(latReasons, `LATENCY_P95_EXCEEDED:${name}:${hist.p95}ms>${maxP95}ms`);
+    }
+    if (maxP99 != null) {
+      if (!isFiniteNum(hist.p99)) markNotMeasured(latReasons, `latenciesMs.${name}.p99`);
+      else if (hist.p99 > maxP99) fail(latReasons, `LATENCY_P99_EXCEEDED:${name}:${hist.p99}ms>${maxP99}ms`);
+    }
+  };
+  if (!lats || typeof lats !== "object") {
+    markNotMeasured(latReasons, "latenciesMs");
+  } else {
+    checkHist("scheduleLag", lats.scheduleLag, { maxP95: req.targetScheduleLagP95Ms });
+    checkHist("serverPersistA", lats.serverPersistA, { maxP95: req.targetServerPersistP95Ms });
+    checkHist("serverPersistB", lats.serverPersistB, { maxP95: req.targetServerPersistP95Ms });
+    checkHist("wsEndToEndA", lats.wsEndToEndA, { maxP95: req.targetWsP95Ms, maxP99: req.targetWsP99Ms });
+    checkHist("wsEndToEndB", lats.wsEndToEndB, { maxP95: req.targetWsP95Ms, maxP99: req.targetWsP99Ms });
+  }
+
+  // 5. Real isolated browser sessions (count, continuous DOM SLAs, disconnect/reconnect proof, identity match)
+  const browserReasons = [];
+  const sessions = Array.isArray(report.perBrowserSessions) ? report.perBrowserSessions : null;
+  const expectedSessions = req.expectedSessions ?? cfg.realIsolatedChromeSessions;
+  const continuousDetails = [];
+  const disconnectDetails = [];
+  let browserStatus = "PASS";
+
+  if (expectedSessions === 0 && req.allowZeroBrowsers) {
+    browserStatus = "NOT_MEASURED";
+  } else if (!sessions) {
+    markNotMeasured(browserReasons, "perBrowserSessions");
+    browserStatus = "NOT_MEASURED";
+  } else {
+    if (!isFiniteNum(expectedSessions) || expectedSessions <= 0) {
+      fail(browserReasons, `INVALID_EXPECTED_BROWSER_SESSIONS:${expectedSessions}`);
+    } else if (sessions.length !== expectedSessions) {
+      fail(browserReasons, `BROWSER_SESSION_COUNT_MISMATCH:actual=${sessions.length}!=expected=${expectedSessions}`);
+    }
+
+    const continuous = sessions.filter(s => !s.testedDisconnectReconnect);
+    const disconnected = sessions.filter(s => Boolean(s.testedDisconnectReconnect));
+    const expectedDisc = req.expectedDisconnectSessions ?? cfg.disconnectReconnectTestedSessions;
+    if (isFiniteNum(expectedDisc) && disconnected.length !== expectedDisc) {
+      fail(browserReasons, `DISCONNECT_SESSION_COUNT_MISMATCH:actual=${disconnected.length}!=expected=${expectedDisc}`);
+    }
+    if (req.requireContinuousSessions && continuous.length === 0) {
+      fail(browserReasons, "NO_CONTINUOUS_BROWSER_SESSION");
+    }
+
+    const checkSessionIdentity = (s, sReasons) => {
+      const tag = `session#${s.sessionIdx ?? "?"}`;
+      if (s.foreignTextLeak === true) fail(sReasons, `${tag}:FOREIGN_DOM_TEXT_LEAK`);
+      if (s.expectedBootId && s.observedBootId && s.observedBootId !== s.expectedBootId) {
+        fail(sReasons, `${tag}:WRONG_BOOT_ID:${s.observedBootId}!=${s.expectedBootId}`);
+      }
+      if (s.expectedBootId && Array.isArray(s.observedBootIds)) {
+        const foreignBoots = s.observedBootIds.filter(b => b && b !== s.expectedBootId);
+        if (foreignBoots.length > 0) {
+          fail(sReasons, `${tag}:FOREIGN_BOOT_IDS:${foreignBoots.join(",")}`);
+        }
+      }
+      if (s.expectedDeviceId && s.observedDeviceId && s.observedDeviceId !== s.expectedDeviceId) {
+        fail(sReasons, `${tag}:WRONG_DEVICE_ID:${s.observedDeviceId}!=${s.expectedDeviceId}`);
+      }
+    };
+
+    for (const s of continuous) {
+      const sReasons = [];
+      const tag = `continuous#${s.sessionIdx ?? "?"}`;
+      checkSessionIdentity(s, sReasons);
+      const c = s.counts || s.dom?.counts;
+      const lat = s.serverReceivedToDomMs || s.dom?.serverReceivedToDomMs;
+      const directPct = s.directDomObservedPct ?? s.dom?.directDomObservedPct;
+
+      if (!c || !isFiniteNum(c.accepted) || c.accepted <= 0) {
+        fail(sReasons, `${tag}:ZERO_ACCEPTED_SAMPLES`);
+      } else {
+        if (!isFiniteNum(c.domObserved) || c.domObserved <= 0) fail(sReasons, `${tag}:ZERO_DOM_OBSERVATIONS`);
+        const sum = (c.domObserved || 0) + (c.provenCoalesced || 0) + (c.timedOut || 0) + (c.unexplainedMissing || 0);
+        if (sum !== c.accepted) fail(sReasons, `${tag}:ACCOUNTING_INVARIANT_BROKEN:${sum}!=${c.accepted}`);
+        if ((c.unexplainedMissing || 0) > 0) fail(sReasons, `${tag}:UNEXPLAINED_MISSING:${c.unexplainedMissing}`);
+        if ((c.timedOut || 0) > 0) fail(sReasons, `${tag}:TIMED_OUT:${c.timedOut}`);
+      }
+      if (!isFiniteNum(directPct)) markNotMeasured(sReasons, `${tag}.directDomObservedPct`);
+      else if (directPct < req.minDirectObservedPct) {
+        fail(sReasons, `${tag}:LOW_DIRECT_DOM_COVERAGE:${directPct}%<${req.minDirectObservedPct}%`);
+      }
+      if (!lat || !isFiniteNum(lat.count) || lat.count <= 0) {
+        markNotMeasured(sReasons, `${tag}.serverReceivedToDomMs`);
+      } else {
+        if (!isFiniteNum(lat.p95)) markNotMeasured(sReasons, `${tag}.domP95`);
+        else if (lat.p95 > req.targetDomP95Ms) fail(sReasons, `${tag}:DOM_P95_EXCEEDED:${lat.p95}ms>${req.targetDomP95Ms}ms`);
+        if (!isFiniteNum(lat.p99)) markNotMeasured(sReasons, `${tag}.domP99`);
+        else if (lat.p99 > req.targetDomP99Ms) fail(sReasons, `${tag}:DOM_P99_EXCEEDED:${lat.p99}ms>${req.targetDomP99Ms}ms`);
+      }
+      browserReasons.push(...sReasons);
+      continuousDetails.push({ sessionIdx: s.sessionIdx, owner: s.owner, passed: sReasons.length === 0, reasons: sReasons });
+    }
+
+    for (const s of disconnected) {
+      const sReasons = [];
+      const tag = `disconnect#${s.sessionIdx ?? "?"}`;
+      checkSessionIdentity(s, sReasons);
+      const c = s.counts || s.dom?.counts;
+      if (!c || !isFiniteNum(c.accepted) || c.accepted <= 0) fail(sReasons, `${tag}:ZERO_ACCEPTED_SAMPLES`);
+      else {
+        if (!isFiniteNum(c.domObserved) || c.domObserved <= 0) fail(sReasons, `${tag}:ZERO_DOM_OBSERVATIONS`);
+        if ((c.unexplainedMissing || 0) > 0) fail(sReasons, `${tag}:UNEXPLAINED_MISSING:${c.unexplainedMissing}`);
+      }
+      if (s.caughtUpAfterReconnect !== true) {
+        fail(sReasons, `${tag}:NOT_CAUGHT_UP_AFTER_RECONNECT`);
+      }
+      const proof = s.disconnectProof;
+      if (proof != null || req.requireDisconnectProof) {
+        if (!proof || typeof proof !== "object") {
+          markNotMeasured(sReasons, `${tag}.disconnectProof`);
+        } else {
+          if (proof.offlineCommandCompleted !== true) fail(sReasons, `${tag}:OFFLINE_COMMAND_NOT_COMPLETED`);
+          if (proof.reconnectCommandCompleted !== true) fail(sReasons, `${tag}:RECONNECT_COMMAND_NOT_COMPLETED`);
+          if (!isFiniteNum(proof.outageDurationMs) || proof.outageDurationMs < req.minOutageMs) {
+            fail(sReasons, `${tag}:DISCONNECT_OUTAGE_TOO_SHORT:${proof.outageDurationMs ?? "null"}ms<${req.minOutageMs}ms`);
+          }
+          if (!proof.firstPostReconnectEventId || !proof.firstPostReconnectObservedAt) {
+            fail(sReasons, `${tag}:MISSING_FIRST_POST_RECONNECT_EVENT`);
+          }
+          if (proof.expectedBootId && proof.firstPostReconnectBootId !== proof.expectedBootId) {
+            fail(sReasons, `${tag}:WRONG_POST_RECONNECT_BOOT_ID:${proof.firstPostReconnectBootId}!=${proof.expectedBootId}`);
+          }
+          if (proof.expectedBootId && proof.finalBootId !== proof.expectedBootId) {
+            fail(sReasons, `${tag}:WRONG_FINAL_BOOT_ID:${proof.finalBootId}!=${proof.expectedBootId}`);
+          }
+          if (!proof.finalEventId) {
+            fail(sReasons, `${tag}:MISSING_FINAL_EVENT_ID`);
+          }
+          if (!isFiniteNum(proof.recoveryMs)) {
+            markNotMeasured(sReasons, `${tag}.recoveryMs`);
+          } else if (proof.recoveryMs > req.maxReconnectRecoveryMs) {
+            fail(sReasons, `${tag}:RECONNECT_RECOVERY_SLOW:${proof.recoveryMs}ms>${req.maxReconnectRecoveryMs}ms`);
+          }
+        }
+      }
+      browserReasons.push(...sReasons);
+      disconnectDetails.push({ sessionIdx: s.sessionIdx, owner: s.owner, passed: sReasons.length === 0, reasons: sReasons });
+    }
+    browserStatus = browserReasons.length === 0 ? "PASS" : "FAIL";
+  }
+
+  const passed = failures.length === 0;
+  return {
+    passed,
+    status: passed ? "PASS" : "FAIL",
+    failures,
+    notMeasured,
+    criteria: {
+      diskAndDuration: { passed: diskReasons.length === 0, status: diskReasons.length === 0 ? "PASS" : "FAIL", reasons: diskReasons },
+      isolation: { passed: isoReasons.length === 0, status: isoReasons.length === 0 ? "PASS" : "FAIL", reasons: isoReasons },
+      completeness: { passed: compReasons.length === 0, status: compReasons.length === 0 ? "PASS" : "FAIL", reasons: compReasons, ...tenantDetails },
+      latencies: { passed: latReasons.length === 0, status: latReasons.length === 0 ? "PASS" : "FAIL", reasons: latReasons },
+      browserSessions: {
+        passed: browserReasons.length === 0,
+        status: browserStatus,
+        reasons: browserReasons,
+        continuous: continuousDetails,
+        disconnect: disconnectDetails,
+      },
+    },
+  };
+}
