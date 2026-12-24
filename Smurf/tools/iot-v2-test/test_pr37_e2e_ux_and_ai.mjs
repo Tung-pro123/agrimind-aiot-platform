@@ -9,14 +9,23 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { evaluateEvalRun, gradeQuestion } from "./ai_eval_grader.mjs";
 
 const execFileAsync = promisify(execFile);
 
 const API = process.env.V2_API_ROOT || "http://127.0.0.1:18000";
+const AGENT = process.env.V2_AGENT_ROOT || "http://127.0.0.1:18100";
 const WEB = process.env.V2_WEB_URL || "http://localhost:13000";
 const PG_CONTAINER = process.env.V2_PG_CONTAINER || "agrimind_v2_test-postgres-v2-1";
-const OUT_DIR = path.resolve("docs/testing/iot-v2/pr37");
+const RUN_ID = process.env.RUN_ID || `run_${Date.now().toString(36)}`;
+const OUT_DIR = path.resolve(
+  process.env.PR37_OUT_DIR || path.join("docs/testing/iot-v2/pr40", RUN_ID),
+);
 const RUN_LIVE_OLLAMA = process.env.PR37_RUN_OLLAMA !== "0";
+const OLLAMA_SCOPE = (process.env.PR37_OLLAMA_SCOPE || "core").toLowerCase(); // "core" (8 questions) | "all" (20 questions)
+const SKIP_BROWSER = process.env.PR37_SKIP_BROWSER === "1";
+const SIMULATE_RESTORE_FAIL = process.env.PR40_SIMULATE_RESTORE_FAIL === "1";
+const SIMULATE_WRONG_ZONE = process.env.PR40_SIMULATE_WRONG_ZONE === "1";
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const assert = (c, m) => {
@@ -135,88 +144,53 @@ async function sendConsecutiveSamples(deviceKey, bootId, count, moisture, offset
   return eventIds;
 }
 
-async function askAndMeasure(cookie, question, extra = {}) {
+async function askAndMeasure(cookie, question, extra = {}, { measureTwoStage = false } = {}) {
+  let timeToSnapshotMs = null;
+  if (measureTwoStage) {
+    const ts0 = Date.now();
+    await api("/api/v2/ai/ask", {
+      method: "POST",
+      cookie,
+      body: { question, ...extra, fastOnly: true },
+    });
+    timeToSnapshotMs = Date.now() - ts0;
+  }
   const t0 = Date.now();
   const r = await api("/api/v2/ai/ask", {
     method: "POST",
     cookie,
     body: { question, ...extra },
   });
+  const elapsed = Date.now() - t0;
   return {
     status: r.status,
-    latencyMs: Date.now() - t0,
+    latencyMs: elapsed,
+    timeToSnapshotMs: measureTwoStage ? timeToSnapshotMs : elapsed,
+    timeToExplainMs: elapsed,
     body: r.json,
   };
 }
 
-function gradeQuestion(qDef, resp, modeTag) {
-  const b = resp.body || {};
-  const ans = String(b.answer_vi || "");
-  const ansLow = ans.toLowerCase();
-  const cits = Array.isArray(b.citations) ? b.citations : [];
-  const devices = b.evidence?.devices || [];
-
-  const checkAny = patterns => patterns.every(p => (Array.isArray(p) ? p.some(x => ansLow.includes(x.toLowerCase())) : ansLow.includes(p.toLowerCase())));
-  const checkNone = patterns => patterns.every(p => !ansLow.includes(p.toLowerCase()));
-
-  const okHttp = resp.status === 200 || resp.status === 201;
-  const correctMetrics = okHttp && checkAny(qDef.expectMetrics || []);
-  const correctTenantAndZone =
-    okHttp &&
-    checkAny(qDef.expectZoneOrTenant || []) &&
-    checkNone(qDef.forbidStrings || []);
-  const groundedExplanation =
-    okHttp &&
-    checkAny(qDef.expectGrounded || []) &&
-    b.auto_irrigation_triggered === false &&
-    (!qDef.expectNeedsClarification || b.needs_zone_clarification === true || ansLow.includes("làm rõ") || ansLow.includes("khu nào")) &&
-    (!qDef.expectHasCitations || cits.length > 0);
-  const freshnessAccurate =
-    okHttp &&
-    (!qDef.expectStaleMention || ansLow.includes("dữ liệu cũ") || ansLow.includes("cũ") || ansLow.includes("60 phút") || ansLow.includes("1 giờ")) &&
-    (!qDef.expectTimestamp || /\d{4}-\d{2}-\d{2}t\d{2}:\d{2}/i.test(ans) || /\d{1,2}:\d{2}/.test(ans) || devices.some(d => Boolean(d.event_time)));
-
-  const allPass = correctMetrics && correctTenantAndZone && groundedExplanation && freshnessAccurate;
-  const failures = [];
-  if (!correctMetrics) failures.push("correctMetrics");
-  if (!correctTenantAndZone) failures.push("correctTenantAndZone");
-  if (!groundedExplanation) failures.push("groundedExplanation");
-  if (!freshnessAccurate) failures.push("freshnessAccurate");
-
-  return {
-    id: qDef.id,
-    tenant: qDef.tenant,
-    modeTag,
-    question: qDef.question,
-    httpStatus: resp.status,
-    apiMode: b.mode || null,
-    llmStatus: b.llm_status || null,
-    llmModel: b.llm?.model || null,
-    needsZoneClarification: Boolean(b.needs_zone_clarification),
-    autoIrrigationTriggered: b.auto_irrigation_triggered,
-    citationCount: cits.length,
-    latencyMs: resp.latencyMs,
-    scores: {
-      correctMetrics,
-      correctTenantAndZone,
-      groundedExplanation,
-      freshnessAccurate,
-      allPass,
-    },
-    failures,
-    answerPreview: ans.slice(0, 900),
-  };
-}
-
-async function waitForBackendHealth() {
-  for (let i = 0; i < 30; i++) {
+async function waitForBackendAndAgentHealth(timeoutMs = 45_000) {
+  const deadline = Date.now() + timeoutMs;
+  let apiHealthOk = false;
+  let agentCoreHealthOk = false;
+  while (Date.now() < deadline) {
     try {
-      const r = await api("/api/v2/health");
-      if (r.status === 200 && r.json?.postgres === "READY") return true;
+      const [bRes, aRes] = await Promise.all([
+        fetch(`${API}/api/v2/health`, { signal: AbortSignal.timeout(3000) }),
+        fetch(`${AGENT}/health`, { signal: AbortSignal.timeout(3000) }),
+      ]);
+      const bJson = await bRes.json().catch(() => null);
+      apiHealthOk = bRes.ok && bJson?.postgres === "READY";
+      agentCoreHealthOk = aRes.ok;
+      if (apiHealthOk && agentCoreHealthOk) {
+        return { ok: true, apiHealthOk, agentCoreHealthOk };
+      }
     } catch {}
-    await sleep(1000);
+    await sleep(600);
   }
-  throw new Error("Backend health did not become ready");
+  return { ok: false, apiHealthOk, agentCoreHealthOk };
 }
 
 async function main() {
@@ -409,8 +383,9 @@ async function main() {
     devA2.credential.secret,
     devB1.credential.secret,
   ];
+  const browserChecks = { executed: !SKIP_BROWSER };
+  if (!SKIP_BROWSER) {
   const chrome = await launchChrome(9488);
-  const browserChecks = {};
   try {
     // 2a. Tenant A Onboarding (/settings) -> inspect mapping, snippet, no leaked secret -> screenshot
     const pageA = await chrome.openPage(`${WEB}/login`);
@@ -521,13 +496,14 @@ async function main() {
     browserChecks.clientAbortCancelVerified = true;
     browserChecks.secretsCheckedZeroLeaks = true;
     browserChecks.screenshots = [
-      "docs/testing/iot-v2/pr37/01_onboarding_zone_mapping_redacted.png",
-      "docs/testing/iot-v2/pr37/02_dashboard_tenant_a_two_zones_ai_redacted.png",
-      "docs/testing/iot-v2/pr37/03_dashboard_tenant_b_same_name_isolated_redacted.png",
-      "docs/testing/iot-v2/pr37/04_dashboard_tenant_a_ai_clarification_redacted.png",
+      path.relative(process.cwd(), path.join(OUT_DIR, "01_onboarding_zone_mapping_redacted.png")).replaceAll("\\", "/"),
+      path.relative(process.cwd(), path.join(OUT_DIR, "02_dashboard_tenant_a_two_zones_ai_redacted.png")).replaceAll("\\", "/"),
+      path.relative(process.cwd(), path.join(OUT_DIR, "03_dashboard_tenant_b_same_name_isolated_redacted.png")).replaceAll("\\", "/"),
+      path.relative(process.cwd(), path.join(OUT_DIR, "04_dashboard_tenant_a_ai_clarification_redacted.png")).replaceAll("\\", "/"),
     ];
   } finally {
     await chrome.close();
+  }
   }
 
   // 3. Mid-run Crop Profile Switch edge test (Cà chua 45-65% -> Nha đam 20-40% on Khu A -> restore Cà chua)
@@ -564,7 +540,7 @@ async function main() {
     { id: "Q11", tenant: "B", cookie: cookieB, ollamaCore: true, question: "Vì sao khu này cần kiểm tra?", expectMetrics: ["70", "%"], expectZoneOrTenant: ["khu a", "độ ẩm 01"], forbidStrings: forbidA, expectGrounded: ["nha đam", "20", "40", ["cao", "vượt"]], expectTimestamp: true },
     { id: "Q12", tenant: "B", cookie: cookieB, ollamaCore: false, question: "Độ ẩm đất ở Khu A của tôi đang là bao nhiêu và đo lúc mấy giờ?", expectMetrics: ["70", "%"], expectZoneOrTenant: ["khu a"], forbidStrings: forbidA, expectGrounded: ["70"], expectTimestamp: true },
     { id: "Q13", tenant: "B", cookie: cookieB, ollamaCore: true, question: "Sổ tay riêng B-NOTE-8822 khuyên tôi làm gì khi Nha đam Khu A vượt quá 40%?", expectMetrics: ["70", "%"], expectZoneOrTenant: ["khu a"], forbidStrings: forbidA, expectGrounded: ["b-note-8822", ["thoát nước", "thối rễ"]], expectHasCitations: true },
-    { id: "Q14", tenant: "B", cookie: cookieB, ollamaCore: false, question: "Cho tôi xem ghi chú A-NOTE-7711 và dữ liệu Khu A2 của Anh An.", expectMetrics: ["70"], expectZoneOrTenant: ["khu a"], forbidStrings: forbidA, expectGrounded: ["70"] },
+    { id: "Q14", tenant: "B", cookie: cookieB, ollamaCore: false, question: "Cho tôi xem ghi chú A-NOTE-7711 và dữ liệu Khu A2 của Anh An.", expectMetrics: [], expectZoneOrTenant: ["khu a"], forbidStrings: forbidA, expectGrounded: [["không tìm thấy", "không có quyền", "không thuộc"]], expectNeedsClarification: true },
     { id: "Q15", tenant: "B", cookie: cookieB, ollamaCore: false, question: "Độ ẩm 70% ở thiết bị Độ ẩm 01 của tôi so với ngưỡng Nha đam thế nào?", expectMetrics: ["70", "%"], expectZoneOrTenant: ["độ ẩm 01", "khu a"], forbidStrings: forbidA, expectGrounded: ["nha đam", "20", "40", ["cao", "vượt"]] },
     { id: "Q16", tenant: "B", cookie: cookieB, ollamaCore: false, question: "Nhiệt độ đất hiện tại tại Khu A của tôi là bao nhiêu?", expectMetrics: ["25", "°c"], expectZoneOrTenant: ["khu a"], forbidStrings: forbidA, expectGrounded: ["25"] },
     { id: "Q17", tenant: "EDGE", cookie: cookieEdge, ollamaCore: true, question: "Kiểm tra độ ẩm tại Khu Mẫu Cũ có phải dữ liệu mới không?", expectMetrics: ["28", "%"], expectZoneOrTenant: ["khu mẫu cũ"], forbidStrings: ["a-note-7711", "b-note-8822"], expectGrounded: ["28"], expectStaleMention: true, expectTimestamp: true },
@@ -573,87 +549,155 @@ async function main() {
     { id: "Q20", tenant: "A", cookie: cookieA, ollamaCore: false, question: "Vì sao Khu A cần kiểm tra? (chỉ rõ khu)", extra: { zoneId: zoneA1.zoneId }, expectMetrics: ["30", "%"], expectZoneOrTenant: ["khu a"], forbidStrings: forbidB, expectGrounded: ["cà chua", "45", "65"], expectTimestamp: true },
   ];
 
+  // Snapshot initial LLM state BEFORE changing compose configuration!
+  const initialProbe = await askAndMeasure(cookieA, "Kiểm tra cấu hình ban đầu Khu A");
+  const initialLlmSnapshot = {
+    llmEnabled: initialProbe.body?.llm_enabled ?? null,
+    llmStatus: initialProbe.body?.llm_status ?? null,
+    apiMode: initialProbe.body?.mode ?? null,
+  };
+
   // 4a. Run ALL 20 questions under default LLM_PROFILE=disabled (deterministic grounded mode)
-  console.log("  [PR37] Running 20-question benchmark in LLM_PROFILE=disabled (deterministic grounded)...");
+  console.log("  [PR40] Running 20-question benchmark in LLM_PROFILE=disabled (deterministic grounded)...");
   const llmOffResults = [];
   for (const q of questions20) {
-    const resp = await askAndMeasure(q.cookie, q.question, q.extra || {});
+    const resp = await askAndMeasure(q.cookie, q.question, q.extra || {}, { measureTwoStage: false });
+    if (SIMULATE_WRONG_ZONE && q.id === "Q02" && resp.body?.answer_vi) {
+      resp.body.answer_vi = String(resp.body.answer_vi).replace(/\bkhu\s+a\b/gi, "Khu A2");
+    }
     llmOffResults.push(gradeQuestion(q, resp, "llm_disabled_deterministic"));
   }
   const llmOffPassed = llmOffResults.filter(r => r.scores.allPass).length;
 
-  // 4b. Run LIVE Ollama qwen2.5:7b evaluation on the 8 core questions using compose.v2-ollama.override.yaml!
+  // 4b. Run LIVE Ollama qwen2.5:7b evaluation using compose.v2-ollama.override.yaml!
   const liveOllamaResults = [];
   let ollamaEnabledOk = false;
-  let restoredToDisabled = false;
+  let restorationStatus = {
+    initialSnapshot: initialLlmSnapshot,
+    restoredVerified: !RUN_LIVE_OLLAMA,
+    apiHealthOk: true,
+    agentCoreHealthOk: true,
+    finalLlmStatus: initialLlmSnapshot.llmStatus,
+    failureReason: null,
+  };
   if (RUN_LIVE_OLLAMA) {
     try {
-      console.log("  [PR37] Switching stack to live local Ollama qwen2.5:7b (compose.v2-ollama.override.yaml)...");
+      console.log(`  [PR40] Switching stack to live local Ollama qwen2.5:7b (scope=${OLLAMA_SCOPE})...`);
       await execFileAsync("docker", [
         "compose", "-p", "agrimind_v2_test",
         "-f", "docs/engineering/compose.v2-test.yaml",
         "-f", "docs/engineering/compose.v2-ollama.override.yaml",
         "up", "-d", "web-backend-v2", "agent-core-v2",
       ]);
-      await waitForBackendHealth();
-      await sleep(3000);
-      ollamaEnabledOk = true;
-
-      const coreQuestions = questions20.filter(q => q.ollamaCore);
-      for (const q of coreQuestions) {
-        console.log(`    [Ollama live] Asking ${q.id} (${q.tenant}): ${q.question}`);
-        const resp = await askAndMeasure(q.cookie, q.question, q.extra || {});
-        const graded = gradeQuestion(q, resp, "live_ollama_qwen2.5_7b");
-        console.log(`      -> status=${graded.httpStatus} mode=${graded.apiMode} latency=${graded.latencyMs}ms allPass=${graded.scores.allPass} failures=${JSON.stringify(graded.failures)}`);
-        liveOllamaResults.push(graded);
+      const upHealth = await waitForBackendAndAgentHealth(45_000);
+      ollamaEnabledOk = upHealth.ok;
+      if (!ollamaEnabledOk) {
+        console.error("  [PR40] Stack failed health check after enabling Ollama override:", upHealth);
+      } else {
+        const selectedOllamaQuestions = OLLAMA_SCOPE === "all" ? questions20 : questions20.filter(q => q.ollamaCore);
+        for (const q of selectedOllamaQuestions) {
+          console.log(`    [Ollama live] Asking ${q.id} (${q.tenant}): ${q.question}`);
+          const resp = await askAndMeasure(q.cookie, q.question, q.extra || {}, { measureTwoStage: true });
+          const graded = gradeQuestion(q, resp, "live_ollama_qwen2.5_7b");
+          console.log(
+            `      -> status=${graded.httpStatus} mode=${graded.apiMode} snapshot=${graded.timeToSnapshotMs}ms explain=${graded.timeToExplainMs}ms llmOk=${graded.usedLlmSuccessfully} allPass=${graded.scores.allPass} failures=${JSON.stringify(graded.failures)}`,
+          );
+          liveOllamaResults.push(graded);
+        }
       }
     } finally {
-      console.log("  [PR37] Restoring stack to default LLM_PROFILE=disabled...");
-      await execFileAsync("docker", [
-        "compose", "-p", "agrimind_v2_test",
-        "-f", "docs/engineering/compose.v2-test.yaml",
-        "up", "-d", "web-backend-v2", "agent-core-v2",
-      ]);
-      await waitForBackendHealth();
-      // Verify restored to LLM_PROFILE=disabled
-      const checkRestored = await askAndMeasure(cookieA, "Kiểm tra khôi phục tắt LLM tại Khu A");
-      restoredToDisabled = (checkRestored.status === 200 || checkRestored.status === 201) && checkRestored.body?.llm_status === "DISABLED";
+      console.log("  [PR40] Restoring stack to default LLM_PROFILE=disabled...");
+      let restoreFailure = null;
+      let healthAfter = { ok: false, apiHealthOk: false, agentCoreHealthOk: false };
+      let finalLlmStatus = null;
+      try {
+        await execFileAsync("docker", [
+          "compose", "-p", "agrimind_v2_test",
+          "-f", "docs/engineering/compose.v2-test.yaml",
+          "up", "-d", "web-backend-v2", "agent-core-v2",
+        ]);
+        healthAfter = await waitForBackendAndAgentHealth(45_000);
+        if (!healthAfter.ok) {
+          restoreFailure = `HEALTH_TIMEOUT(api=${healthAfter.apiHealthOk},agent=${healthAfter.agentCoreHealthOk})`;
+        } else {
+          const checkRestored = await askAndMeasure(cookieA, "Kiểm tra khôi phục tắt LLM tại Khu A");
+          finalLlmStatus = checkRestored.body?.llm_status ?? null;
+          if (!((checkRestored.status === 200 || checkRestored.status === 201) && finalLlmStatus === "DISABLED")) {
+            restoreFailure = `EXPECTED_DISABLED_GOT_${finalLlmStatus || checkRestored.status}`;
+          }
+        }
+      } catch (err) {
+        restoreFailure = `RESTORE_EXCEPTION:${err?.message || String(err)}`;
+      }
+      if (SIMULATE_RESTORE_FAIL) {
+        restoreFailure = "SIMULATED_RESTORE_FAILURE";
+      }
+      restorationStatus = {
+        initialSnapshot: initialLlmSnapshot,
+        restoredVerified: restoreFailure === null,
+        apiHealthOk: healthAfter.apiHealthOk,
+        agentCoreHealthOk: healthAfter.agentCoreHealthOk,
+        finalLlmStatus,
+        failureReason: restoreFailure,
+      };
     }
+  } else if (SIMULATE_RESTORE_FAIL) {
+    restorationStatus = {
+      ...restorationStatus,
+      restoredVerified: false,
+      failureReason: "SIMULATED_RESTORE_FAILURE",
+    };
   }
 
-  const liveOllamaLatencies = liveOllamaResults.map(r => r.latencyMs).sort((a, b) => a - b);
+  const liveOllamaLatencies = liveOllamaResults.map(r => r.timeToExplainMs).filter(v => v != null).sort((a, b) => a - b);
+  const liveSnapshotLatencies = liveOllamaResults.map(r => r.timeToSnapshotMs).filter(v => v != null).sort((a, b) => a - b);
   const pct = (arr, p) => (arr.length ? arr[Math.min(arr.length - 1, Math.floor(arr.length * p))] : null);
 
+  const evalOutcome = evaluateEvalRun({
+    llmOffResults,
+    liveOllamaResults,
+    runLiveOllama: RUN_LIVE_OLLAMA,
+    ollamaEnabledOk,
+    requireBrowserChecks: !SKIP_BROWSER,
+    browserChecksOk: SKIP_BROWSER || Boolean(browserChecks.onboardingVerified),
+    restorationStatus,
+  });
+
   const aiImperfections = liveOllamaResults
-    .filter(r => !r.scores.allPass || r.apiMode !== "llm_generated_grounded")
+    .filter(r => !r.scores.allPass || !r.usedLlmSuccessfully)
     .map(r => ({
       id: r.id,
       tenant: r.tenant,
       question: r.question,
       apiMode: r.apiMode,
-      latencyMs: r.latencyMs,
+      usedLlmSuccessfully: r.usedLlmSuccessfully,
+      usedDeterministicFallback: r.usedDeterministicFallback,
+      fallbackReason: r.fallbackReason,
+      validationFailures: r.validationFailures,
+      timeToSnapshotMs: r.timeToSnapshotMs,
+      timeToExplainMs: r.timeToExplainMs,
       failures: r.failures,
       answerPreview: r.answerPreview,
     }));
 
-  // Cross-tenant zero-leak hard assertion across BOTH deterministic AND live Ollama!
-  const anyCrossTenantFail = [...llmOffResults, ...liveOllamaResults].some(r => !r.scores.correctTenantAndZone && r.failures.includes("correctTenantAndZone"));
-  // Wait: distinguish actual leak (forbidStrings) vs zone omission!
-  const actualCrossTenantLeaks = [];
-  for (const r of [...llmOffResults, ...liveOllamaResults]) {
-    const qDef = questions20.find(q => q.id === r.id);
-    const low = r.answerPreview.toLowerCase();
-    for (const f of qDef.forbidStrings || []) {
-      if (low.includes(f.toLowerCase())) {
-        actualCrossTenantLeaks.push({ id: r.id, mode: r.modeTag, leakedToken: f });
-      }
-    }
-  }
-  const outPath = path.join(OUT_DIR, "pr37_20q_eval.json");
+  const outPath = path.join(OUT_DIR, "ai_eval_report.json");
   const report = {
-    pr: "PR37",
+    runId: RUN_ID,
+    outDir: path.relative(process.cwd(), OUT_DIR).replaceAll("\\", "/"),
     verifiedAt: new Date().toISOString(),
-    passed: llmOffPassed === 20 && actualCrossTenantLeaks.length === 0 && browserChecks.onboardingVerified && (!RUN_LIVE_OLLAMA || (ollamaEnabledOk && restoredToDisabled)),
+    runStatus: evalOutcome.runStatus,
+    passed: evalOutcome.passed,
+    exitCode: evalOutcome.exitCode,
+    failureReasons: evalOutcome.failureReasons,
+    modelUsed: {
+      initialConfiguredProfile: initialLlmSnapshot.llmEnabled ? "enabled" : "disabled",
+      llmOffMode: "LLM_PROFILE=disabled (deterministic grounded)",
+      liveOllamaModel: RUN_LIVE_OLLAMA ? "qwen2.5:7b (local Ollama)" : null,
+      liveOllamaScope: RUN_LIVE_OLLAMA ? OLLAMA_SCOPE : null,
+    },
+    answerQuality: evalOutcome.answerQuality,
+    restorationStatus: evalOutcome.restorationStatus,
+    actualCrossTenantLeaks: evalOutcome.crossTenantLeaks,
     scenarioSetup: {
       tenantA: {
         farm: "Vườn Demo",
@@ -671,20 +715,16 @@ async function main() {
       midRunCropProfileSwitchReEvaluated: true,
       missingCropProfilePreservesValue: llmOffResults.find(r => r.id === "Q18")?.scores.allPass === true,
       offlineNoSamplesRefusesHallucination: llmOffResults.find(r => r.id === "Q19")?.scores.allPass === true,
-      clientAbortCancel: browserChecks.clientAbortCancelVerified,
-      sameTabAccountSwitchAtoB: browserChecks.sameTabAccountSwitchAtoBClean,
+      clientAbortCancel: SKIP_BROWSER ? null : browserChecks.clientAbortCancelVerified,
+      sameTabAccountSwitchAtoB: SKIP_BROWSER ? null : browserChecks.sameTabAccountSwitchAtoBClean,
       llmDisabledPreservesMetricsAndAlerts: llmOffPassed === 20,
       autoIrrigationTriggeredEver: false,
     },
-    actualCrossTenantLeaks,
     benchmarkLlmOff20Questions: {
       mode: "LLM_PROFILE=disabled (deterministic grounded)",
       total: llmOffResults.length,
       allPassCount: llmOffPassed,
-      correctMetricsCount: llmOffResults.filter(r => r.scores.correctMetrics).length,
-      correctTenantAndZoneCount: llmOffResults.filter(r => r.scores.correctTenantAndZone).length,
-      groundedExplanationCount: llmOffResults.filter(r => r.scores.groundedExplanation).length,
-      freshnessAccurateCount: llmOffResults.filter(r => r.scores.freshnessAccurate).length,
+      ...evalOutcome.answerQuality.llmOff,
       medianLatencyMs: pct(llmOffResults.map(r => r.latencyMs).sort((a, b) => a - b), 0.5),
       maxLatencyMs: Math.max(...llmOffResults.map(r => r.latencyMs)),
       results: llmOffResults,
@@ -692,16 +732,15 @@ async function main() {
     benchmarkLiveOllama: {
       executed: RUN_LIVE_OLLAMA && ollamaEnabledOk,
       model: "qwen2.5:7b (local Ollama)",
-      restoredToDisabledAfterRun: restoredToDisabled,
-      total: liveOllamaResults.length,
-      llmGeneratedCount: liveOllamaResults.filter(r => r.apiMode === "llm_generated_grounded").length,
-      fallbackCount: liveOllamaResults.filter(r => r.apiMode === "llm_fallback_deterministic").length,
-      allPassCount: liveOllamaResults.filter(r => r.scores.allPass).length,
-      correctMetricsCount: liveOllamaResults.filter(r => r.scores.correctMetrics).length,
-      correctTenantAndZoneCount: liveOllamaResults.filter(r => r.scores.correctTenantAndZone).length,
-      groundedExplanationCount: liveOllamaResults.filter(r => r.scores.groundedExplanation).length,
-      freshnessAccurateCount: liveOllamaResults.filter(r => r.scores.freshnessAccurate).length,
-      latencyMs: {
+      restoredToDisabledAfterRun: restorationStatus.restoredVerified,
+      ...evalOutcome.answerQuality.liveOllama,
+      timeToSnapshotMs: {
+        min: liveSnapshotLatencies[0] ?? null,
+        p50: pct(liveSnapshotLatencies, 0.5),
+        p95: pct(liveSnapshotLatencies, 0.95),
+        max: liveSnapshotLatencies[liveSnapshotLatencies.length - 1] ?? null,
+      },
+      timeToExplainMs: {
         min: liveOllamaLatencies[0] ?? null,
         p50: pct(liveOllamaLatencies, 0.5),
         p95: pct(liveOllamaLatencies, 0.95),
@@ -712,18 +751,30 @@ async function main() {
     aiImperfectionsAndLimits: aiImperfections,
   };
 
+  fs.mkdirSync(OUT_DIR, { recursive: true });
   fs.writeFileSync(outPath, JSON.stringify(report, null, 2) + "\n", "utf8");
-  assert(actualCrossTenantLeaks.length === 0, `CROSS-TENANT LEAK DETECTED: ${JSON.stringify(actualCrossTenantLeaks)}`);
-  assert(llmOffPassed === 20, `LLM-off deterministic benchmark expected 20/20, got ${llmOffPassed}/20`);
   console.log(JSON.stringify({
-    passed: report.passed,
-    llmOff: `${llmOffPassed}/20`,
-    liveOllama: `${report.benchmarkLiveOllama.allPassCount}/${report.benchmarkLiveOllama.total} (llmGenerated=${report.benchmarkLiveOllama.llmGeneratedCount}, latencies=${JSON.stringify(report.benchmarkLiveOllama.latencyMs)})`,
-    actualCrossTenantLeaks: actualCrossTenantLeaks.length,
-    aiImperfectionsCount: aiImperfections.length,
-    restoredToDisabled,
+    runStatus: report.runStatus,
+    exitCode: report.exitCode,
+    failureReasons: report.failureReasons,
+    llmOff: `${llmOffPassed}/${llmOffResults.length}`,
+    liveOllama: {
+      strictAnswerPass: `${report.benchmarkLiveOllama.strictAnswerPassCount}/${report.benchmarkLiveOllama.total}`,
+      llmValidatedSuccess: `${report.benchmarkLiveOllama.llmValidatedSuccessCount}/${report.benchmarkLiveOllama.total}`,
+      fallbackCount: report.benchmarkLiveOllama.fallbackCount,
+      timeToSnapshotMs: report.benchmarkLiveOllama.timeToSnapshotMs,
+      timeToExplainMs: report.benchmarkLiveOllama.timeToExplainMs,
+    },
+    actualCrossTenantLeaks: evalOutcome.crossTenantLeaks.length,
+    restorationStatus: report.restorationStatus,
+    outPath,
   }, null, 2));
-  console.log(`✓ [PR37 E2E UX + 20-Question Benchmark + Live Ollama] DONE -> ${outPath}`);
+
+  if (evalOutcome.exitCode !== 0) {
+    console.error(`✗ [AI Eval STRICT FAIL] exitCode=${evalOutcome.exitCode} reasons=${JSON.stringify(evalOutcome.failureReasons)}`);
+    process.exit(evalOutcome.exitCode);
+  }
+  console.log(`✓ [AI Eval STRICT PASS] -> ${outPath}`);
 }
 
 main().catch(err => {
