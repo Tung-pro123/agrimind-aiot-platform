@@ -369,14 +369,14 @@ if __name__ == "__main__":
   }
 
   if (lang === "mqtt") {
-    return `"""AgriMind v2 · MQTT qua TLS (${opts.mqttBrokerHost}:${opts.mqttBrokerPort}) có hàng đợi chờ /ack và gửi bù.
+    return `"""AgriMind v2 · MQTT qua TLS (${opts.mqttBrokerHost}:${opts.mqttBrokerPort}) có xác nhận SUBACK, hàng đợi chờ /ack và gửi bù.
 
 Nguyên tắc:
-- Chờ đăng ký kênh /ack thành công trước khi phát mẫu.
-- Đồng bộ callback on_message với vòng lấy mẫu bằng threading.Lock().
-- Lưu mẫu chờ theo (boot_id, seq) trong OrderedDict giới hạn MAX_PENDING=300; quá giới hạn báo khoảng trống dropped_gap_count.
+- Tách biệt hoàn toàn: (a) gọi subscribe cục bộ, (b) SUBACK từ broker xác nhận kênh /ack, (c) truyền QoS 1, (d) ACK ứng dụng đã lưu DB.
+- Tại on_connect luôn đặt subscribed=False, tăng conn_gen và lưu pending_sub_mid; CHỈ sẵn sàng phát khi on_subscribe khớp đúng mid, đúng phiên và mã thành công (QoS 0/1/2).
+- Khi reconnect, hủy trạng thái đăng ký cũ, bỏ qua on_subscribe đến muộn từ phiên trước và báo cảnh báo nếu hết SUBACK_TIMEOUT_SEC.
+- Trong lúc chờ SUBACK hoặc mất mạng vẫn lấy mẫu đúng nhịp vào hàng đợi giới hạn MAX_PENDING=300 (không phát telemetry khi chưa có SUBACK).
 - Chỉ xóa khỏi pending khi nhận ACK ứng dụng ACCEPTED hoặc DUPLICATE_IGNORED cho đúng (boot_id, seq).
-- Gửi bù khi quá ACK_TIMEOUT_SEC với giãn cách lũy thừa (backoff) và giữ nguyên measured_at/metrics; luôn ưu tiên nhịp đo mới 1 Hz.
 - Tách xung đột 409 và lỗi cấu hình/schema vĩnh viễn (400/401/403/422) khỏi lỗi tạm thời (429/5xx/mất mạng).
 """
 import json, os, ssl, threading, time, uuid
@@ -387,54 +387,170 @@ import paho.mqtt.client as mqtt
 DEVICE_UUID = "${opts.deviceId}"
 MQTT_USER = "${opts.mqttUsername || "<MQTT_USERNAME_DUOC_CAP>"}"
 MQTT_PASS = os.environ["AGRIMIND_MQTT_SECRET"]  # Không ghi cứng vào file
+CA_CERT = os.environ.get("AGRIMIND_CA_CERT", "ca.crt")
 TELEMETRY_TOPIC = f"agrimind/v2/devices/{DEVICE_UUID}/telemetry"
 ACK_TOPIC = f"agrimind/v2/devices/{DEVICE_UUID}/ack"
 
 INTERVAL_SEC = ${intervalSec}
+SUBACK_TIMEOUT_SEC = 10.0
 ACK_TIMEOUT_SEC = 5.0
 MAX_BACKOFF_SEC = 30.0
 MAX_PENDING = 300
-MAX_RETRY_PER_TICK = 2
+MAX_CATCHUP_PER_TICK = 1  # 1 mẫu mới + tối đa 1 mẫu bù/giây <= 2 mẫu/giây (< hạn mức 2,5/s)
 
 state_lock = threading.Lock()
 pending = OrderedDict()  # (boot_id, seq) -> {sample, raw, attempts, next_retry_at}
-subscribed = False
 connected = False
+subscribed = False
+conn_gen = 0
+pending_sub_mid = None
+pending_sub_gen = None
+sub_requested_at = None
+early_subacks = {}  # (conn_gen, mid) -> reason_code_list (tránh race khi SUBACK đến trước khi subscribe() trả về)
 auth_revoked = False
 stats = {
+    "measured": 0,
+    "pending": 0,
     "saved": 0,
     "conflicts": 0,
     "permanent_errors": 0,
+    "rejected": 0,
     "dropped_gap_count": 0,
+    "missed_ticks": 0,
     "retries": 0,
+    "suback_ok": 0,
+    "suback_rejected": 0,
+    "suback_timeouts": 0,
+    "stale_subacks_ignored": 0,
+    "stale_acks_ignored": 0,
 }
+
+
+def _rc_is_ok(rc):
+    if getattr(rc, "is_failure", False):
+        return False
+    val = getattr(rc, "value", rc)
+    try:
+        return int(val) == 0
+    except (TypeError, ValueError):
+        return False
+
+
+def _suback_granted(reason_code_list):
+    if not reason_code_list:
+        return False
+    for rc in reason_code_list:
+        if getattr(rc, "is_failure", False):
+            return False
+        val = getattr(rc, "value", rc)
+        try:
+            iv = int(val)
+            if iv < 0 or iv >= 128:
+                return False
+        except (TypeError, ValueError):
+            return False
+    return True
+
+
+def _apply_suback_locked(reason_code_list):
+    global subscribed, pending_sub_mid, pending_sub_gen
+    pending_sub_mid = None
+    pending_sub_gen = None
+    if _suback_granted(reason_code_list):
+        subscribed = True
+        stats["suback_ok"] += 1
+        now_m = time.monotonic()
+        for entry in pending.values():
+            entry["next_retry_at"] = min(entry["next_retry_at"], now_m)
+    else:
+        subscribed = False
+        stats["suback_rejected"] += 1
+        print(
+            f"[MQTT] Broker từ chối đăng ký kênh {ACK_TOPIC} (codes={reason_code_list}). "
+            "Kiểm tra quyền ACL hoặc khóa thiết bị tại /settings."
+        )
+
+
+def _request_ack_subscription(c, now_mono):
+    global subscribed, pending_sub_mid, pending_sub_gen, sub_requested_at
+    with state_lock:
+        subscribed = False
+        pending_sub_mid = None
+        pending_sub_gen = None
+        if not connected:
+            return
+        cur_gen = conn_gen
+        sub_requested_at = now_mono
+    res = c.subscribe(ACK_TOPIC, qos=1)
+    res_rc = res[0] if isinstance(res, tuple) and len(res) >= 1 else 0
+    res_mid = res[1] if isinstance(res, tuple) and len(res) >= 2 else None
+    with state_lock:
+        if not connected or conn_gen != cur_gen:
+            return
+        if res_rc == 0 and res_mid is not None:
+            early = early_subacks.pop((cur_gen, res_mid), None)
+            if early is not None:
+                _apply_suback_locked(early)
+            else:
+                pending_sub_mid = res_mid
+                pending_sub_gen = cur_gen
+                sub_requested_at = now_mono
+        else:
+            print(f"[MQTT] Không gửi được yêu cầu đăng ký {ACK_TOPIC} (rc={res_rc}, mid={res_mid}). Sẽ thử lại.")
+
 
 client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"dev-{DEVICE_UUID[:12]}")
 client.username_pw_set(MQTT_USER, MQTT_PASS)
-client.tls_set(ca_certs="ca.crt", cert_reqs=ssl.CERT_REQUIRED)
+client.tls_set(ca_certs=CA_CERT, cert_reqs=ssl.CERT_REQUIRED)
+
 
 def on_connect(c, _u, _f, rc, _p=None):
-    global connected, subscribed
-    if rc == 0:
-        res = c.subscribe(ACK_TOPIC, qos=1)
-        sub_ok = (res[0] == 0) if isinstance(res, tuple) else True
+    global connected, subscribed, conn_gen, pending_sub_mid, pending_sub_gen
+    if _rc_is_ok(rc):
         with state_lock:
+            conn_gen += 1
             connected = True
-            subscribed = sub_ok
-            # Sau reconnect: đẩy mốc gửi lại về ngay lập tức cho các mẫu đang chờ
-            now_m = time.monotonic()
-            for entry in pending.values():
-                entry["next_retry_at"] = min(entry["next_retry_at"], now_m)
+            subscribed = False
+            pending_sub_mid = None
+            pending_sub_gen = None
+            early_subacks.clear()
+        _request_ack_subscription(c, time.monotonic())
     else:
         with state_lock:
+            conn_gen += 1
             connected = False
             subscribed = False
+            pending_sub_mid = None
+            pending_sub_gen = None
+            early_subacks.clear()
+        print(f"[MQTT] Kết nối broker thất bại (rc={rc}). Kiểm tra tài khoản/mật khẩu và chứng chỉ TLS.")
+
+
+def on_subscribe(_c, _u, mid, reason_code_list, _p=None):
+    with state_lock:
+        if not connected:
+            stats["stale_subacks_ignored"] += 1
+            return
+        if pending_sub_mid is None and not subscribed:
+            if len(early_subacks) < 16:
+                early_subacks[(conn_gen, mid)] = reason_code_list
+            return
+        if pending_sub_mid is None or pending_sub_gen != conn_gen or mid != pending_sub_mid:
+            stats["stale_subacks_ignored"] += 1
+            return
+        _apply_suback_locked(reason_code_list)
+
 
 def on_disconnect(_c, _u, _f=None, _rc=None, _p=None):
-    global connected, subscribed
+    global connected, subscribed, conn_gen, pending_sub_mid, pending_sub_gen
     with state_lock:
+        conn_gen += 1
         connected = False
         subscribed = False
+        pending_sub_mid = None
+        pending_sub_gen = None
+        early_subacks.clear()
+
 
 def on_message(_c, _u, msg):
     global auth_revoked
@@ -451,33 +567,48 @@ def on_message(_c, _u, msg):
         if status in ("ACCEPTED", "DUPLICATE_IGNORED"):
             if pending.pop(key, None) is not None:
                 stats["saved"] += 1
+                stats["pending"] = len(pending)
+            else:
+                stats["stale_acks_ignored"] += 1
         elif status == "CONFLICT" or code == 409:
             if pending.pop(key, None) is not None:
                 stats["conflicts"] += 1
-        elif code in (400, 401, 403, 422) or (status in ("REJECTED", "ERROR") and not retryable and code not in (429, 500, 502, 503, 504)):
+                stats["rejected"] += 1
+                stats["pending"] = len(pending)
+            else:
+                stats["stale_acks_ignored"] += 1
+        elif code in (400, 401, 403, 422) or (
+            status in ("REJECTED", "ERROR") and not retryable and code not in (429, 500, 502, 503, 504)
+        ):
             if pending.pop(key, None) is not None:
                 stats["permanent_errors"] += 1
+                stats["rejected"] += 1
+                stats["pending"] = len(pending)
+            else:
+                stats["stale_acks_ignored"] += 1
             if code in (401, 403):
                 auth_revoked = True
+                print(
+                    "[MQTT AUTH] Khóa MQTT bị từ chối/thu hồi. "
+                    "Vào /settings -> Thay khóa, cập nhật AGRIMIND_MQTT_SECRET rồi khởi động lại."
+                )
         else:
             # Lỗi tạm thời (429/5xx/RETRY_LATER): giữ nguyên trong pending và lùi thời gian thử lại
             entry = pending.get(key)
             if entry is not None:
-                wait_sec = float(ack.get("retry_after_sec") or min(MAX_BACKOFF_SEC, ACK_TIMEOUT_SEC * (2 ** max(0, entry["attempts"] - 1))))
+                wait_sec = float(
+                    ack.get("retry_after_sec")
+                    or min(MAX_BACKOFF_SEC, ACK_TIMEOUT_SEC * (2 ** max(0, entry["attempts"] - 1)))
+                )
                 entry["next_retry_at"] = time.monotonic() + wait_sec
 
+
 client.on_connect = on_connect
+client.on_subscribe = on_subscribe
 client.on_message = on_message
 client.on_disconnect = on_disconnect
 client.connect("${opts.mqttBrokerHost}", ${opts.mqttBrokerPort}, keepalive=60)
 client.loop_start()
-
-# Chờ đăng ký kênh /ack thành công trước khi bắt đầu phát dữ liệu
-while True:
-    with state_lock:
-        if subscribed:
-            break
-    time.sleep(0.05)
 
 boot_id = f"boot-{uuid.uuid4().hex[:8]}"
 seq = 0
@@ -485,6 +616,12 @@ next_tick = time.monotonic()
 
 while True:
     now_mono = time.monotonic()
+    if now_mono - next_tick >= INTERVAL_SEC:
+        skipped = int((now_mono - next_tick) // INTERVAL_SEC)
+        with state_lock:
+            stats["missed_ticks"] += skipped
+        next_tick += skipped * INTERVAL_SEC
+
     sample = {
         "boot_id": boot_id,
         "seq": seq,
@@ -496,7 +633,9 @@ while True:
     seq += 1
 
     to_publish = []
+    need_resubscribe = False
     with state_lock:
+        stats["measured"] += 1
         if len(pending) >= MAX_PENDING:
             pending.popitem(last=False)
             stats["dropped_gap_count"] += 1
@@ -506,6 +645,17 @@ while True:
             "attempts": 0,
             "next_retry_at": now_mono,
         }
+        stats["pending"] = len(pending)
+
+        if connected and not subscribed and not auth_revoked:
+            if sub_requested_at is not None and (now_mono - sub_requested_at) >= SUBACK_TIMEOUT_SEC:
+                stats["suback_timeouts"] += 1
+                print(
+                    f"[MQTT] Quá thời gian chờ SUBACK ({SUBACK_TIMEOUT_SEC}s) cho {ACK_TOPIC}. "
+                    "Đang gửi lại yêu cầu đăng ký; kiểm tra broker/ACL nếu cảnh báo lặp lại."
+                )
+                need_resubscribe = True
+
         can_send = connected and subscribed and not auth_revoked
         if can_send:
             # 1. Ưu tiên phát mẫu mới đúng nhịp 1 Hz
@@ -514,19 +664,23 @@ while True:
             new_entry["next_retry_at"] = now_mono + ACK_TIMEOUT_SEC
             to_publish.append((key, new_entry["raw"], False))
 
-            # 2. Gửi bù tối đa MAX_RETRY_PER_TICK mẫu cũ quá hạn ACK (giữ nguyên nội dung gốc)
-            retries_picked = 0
+            # 2. Gửi bù mẫu chờ (từ lúc chờ SUBACK/mất mạng hoặc quá hạn ACK), tối đa MAX_CATCHUP_PER_TICK/nhịp
+            catchup_picked = 0
             for pkey, entry in pending.items():
                 if pkey == key:
                     continue
-                if retries_picked >= MAX_RETRY_PER_TICK:
+                if catchup_picked >= MAX_CATCHUP_PER_TICK:
                     break
                 if now_mono >= entry["next_retry_at"]:
+                    is_retry = entry["attempts"] > 0
                     entry["attempts"] += 1
                     delay = min(MAX_BACKOFF_SEC, ACK_TIMEOUT_SEC * (2 ** max(0, entry["attempts"] - 1)))
                     entry["next_retry_at"] = now_mono + delay
-                    to_publish.append((pkey, entry["raw"], True))
-                    retries_picked += 1
+                    to_publish.append((pkey, entry["raw"], is_retry))
+                    catchup_picked += 1
+
+    if need_resubscribe:
+        _request_ack_subscription(client, now_mono)
 
     for pkey, payload_raw, is_retry in to_publish:
         info = client.publish(TELEMETRY_TOPIC, payload_raw, qos=1, retain=False)
@@ -542,7 +696,9 @@ while True:
                     entry["next_retry_at"] = time.monotonic() + 1.0
 
     next_tick += INTERVAL_SEC
-    time.sleep(max(0.0, next_tick - time.monotonic()))`;
+    sleep_sec = next_tick - time.monotonic()
+    if sleep_sec > 0.0:
+        time.sleep(sleep_sec)`;
   }
 
   // ESP32 Arduino C++ 1 Hz with NTP sync, FreeRTOS decoupled sampler/sender & bounded RAM ring buffer (PR33)
