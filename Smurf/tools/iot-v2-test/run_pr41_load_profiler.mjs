@@ -36,6 +36,8 @@ const MID_RUN_RECONCILE = process.env.MID_RUN_RECONCILE === "1";
 const MID_RUN_RECONCILE_EVERY_SEC = Math.max(15, Number(process.env.MID_RUN_RECONCILE_EVERY_SEC || 30));
 const MIN_FREE_DISK_GB = Number(process.env.MIN_FREE_DISK_GB || 8);
 const MAX_VM_PCT = Number(process.env.MAX_VM_PCT || 96);
+const STRICT_ACCEPTANCE = process.env.STRICT_ACCEPTANCE !== "0" && !process.argv.includes("--no-strict");
+const SIMULATE_GATE_FAIL = process.env.PR44_SIMULATE_GATE_FAIL === "1";
 const OUT_FILE = path.resolve(
   process.env.PR41_OUT_FILE || `docs/testing/iot-v2/pr41/profile_${DEVICE_COUNT}dev_${DURATION_SEC}s_${DISPATCH_MODE}.json`,
 );
@@ -390,7 +392,8 @@ async function main() {
   const uniquePersistedInPg = readOnlyAudit.pgAudit.tables.ingest_receipts.uniqueEventIds;
   const notSent = Math.max(0, nominalExpected - totalAttempted);
   const savedButClientTimedOut = Math.max(0, uniquePersistedInPg - totalConfirmed);
-  const sentNotSeenAtServer = Math.max(0, totalAttempted - uniquePersistedInPg);
+  const unpersistedAfterAttempt = Math.max(0, totalAttempted - uniquePersistedInPg);
+  const sentNotSeenAtServer = unpersistedAfterAttempt === 0 ? 0 : null;
 
   const sLag = schedLag.summary();
   const sPerA = srvPersistA.summary();
@@ -400,19 +403,33 @@ async function main() {
   // Evaluate against the EXACT unchanged matrix thresholds (04-nghiem-thu.md / PR35)!
   const gateFailures = [];
   if (abortedEarly) gateFailures.push(`ABORTED_EARLY:${abortReason}`);
+  if (SIMULATE_GATE_FAIL) gateFailures.push("SIMULATED_PR44_GATE_FAILURE");
   if (totalConfirmed !== nominalExpected) gateFailures.push(`CONFIRMED_MISMATCH:${totalConfirmed}/${nominalExpected}`);
   if (uniquePersistedInPg !== nominalExpected) gateFailures.push(`PG_PERSISTED_MISMATCH:${uniquePersistedInPg}/${nominalExpected}`);
-  if (Object.values(readOnlyAudit.pgAudit.crossTableParity).some(v => v !== 0)) gateFailures.push("CROSS_TABLE_PARITY_MISMATCH");
+  if (!readOnlyAudit.acceptance?.passed) {
+    gateFailures.push(...(readOnlyAudit.acceptance?.failureReasons || ["PG_AUDIT_FAILED"]));
+  }
   if (wsStatsA.crossTenantLeaks + wsStatsB.crossTenantLeaks > 0) gateFailures.push("CROSS_TENANT_WS_LEAK");
   if (wsStatsA.seen + wsStatsB.seen !== nominalExpected) gateFailures.push(`WS_MISMATCH:${wsStatsA.seen + wsStatsB.seen}/${nominalExpected}`);
-  if (sLag.p95 > 250) gateFailures.push(`SCHED_LAG_P95:${sLag.p95}>250`);
-  if (sPerA.p95 > 500) gateFailures.push(`SRV_PERSIST_A_P95:${sPerA.p95}>500`);
-  if (sPerB.p95 > 500) gateFailures.push(`SRV_PERSIST_B_P95:${sPerB.p95}>500`);
-  if (wsStatsA.latencyMs.p95 > 2000 || wsStatsB.latencyMs.p95 > 2000) gateFailures.push(`WS_P95_EXCEEDED:${wsStatsA.latencyMs.p95}/${wsStatsB.latencyMs.p95}`);
-  if (wsStatsA.latencyMs.p99 > 5000 || wsStatsB.latencyMs.p99 > 5000) gateFailures.push(`WS_P99_EXCEEDED:${wsStatsA.latencyMs.p99}/${wsStatsB.latencyMs.p99}`);
+  if (sLag.p95 == null) gateFailures.push("MISSING_METRIC:SCHED_LAG_P95");
+  else if (sLag.p95 > 250) gateFailures.push(`SCHED_LAG_P95:${sLag.p95}>250`);
+  if (sPerA.p95 == null) gateFailures.push("MISSING_METRIC:SRV_PERSIST_A_P95");
+  else if (sPerA.p95 > 500) gateFailures.push(`SRV_PERSIST_A_P95:${sPerA.p95}>500`);
+  if (sPerB.p95 == null) gateFailures.push("MISSING_METRIC:SRV_PERSIST_B_P95");
+  else if (sPerB.p95 > 500) gateFailures.push(`SRV_PERSIST_B_P95:${sPerB.p95}>500`);
+  if (wsStatsA.latencyMs.p95 == null || wsStatsB.latencyMs.p95 == null) gateFailures.push("MISSING_METRIC:WS_P95");
+  else if (wsStatsA.latencyMs.p95 > 2000 || wsStatsB.latencyMs.p95 > 2000) gateFailures.push(`WS_P95_EXCEEDED:${wsStatsA.latencyMs.p95}/${wsStatsB.latencyMs.p95}`);
+  if (wsStatsA.latencyMs.p99 == null || wsStatsB.latencyMs.p99 == null) gateFailures.push("MISSING_METRIC:WS_P99");
+  else if (wsStatsA.latencyMs.p99 > 5000 || wsStatsB.latencyMs.p99 > 5000) gateFailures.push(`WS_P99_EXCEEDED:${wsStatsA.latencyMs.p99}/${wsStatsB.latencyMs.p99}`);
+  const accountingEquationCheck =
+    totalConfirmed + savedButClientTimedOut + unpersistedAfterAttempt + notSent === nominalExpected;
+  if (!accountingEquationCheck) gateFailures.push("ACCOUNTING_EQUATION_MISMATCH");
+
+  const gatePassed = gateFailures.length === 0;
+  const exitCode = STRICT_ACCEPTANCE && !gatePassed ? 1 : 0;
 
   const report = {
-    pr: "PR41",
+    pr: "PR44_PROFILER",
     bootId,
     config: {
       deviceCount: DEVICE_COUNT,
@@ -424,6 +441,7 @@ async function main() {
       dispatchMode: DISPATCH_MODE,
       midRunReconcile: MID_RUN_RECONCILE,
       midRunReconcileEverySec: MID_RUN_RECONCILE ? MID_RUN_RECONCILE_EVERY_SEC : null,
+      strictAcceptanceMode: STRICT_ACCEPTANCE,
       totalWallMs,
       abortedEarly,
       abortReason,
@@ -432,15 +450,20 @@ async function main() {
       nominalExpected,
       notSent,
       clientAttempted: totalAttempted,
+      serverReceived: null,
+      serverReceivedStatus: "NOT_MEASURED",
       clientConfirmed: totalConfirmed,
       httpFailuresByCode: failuresByCode,
       uniquePersistedInPg,
       savedButClientTimedOut,
+      unpersistedAfterAttempt,
       sentNotSeenAtServer,
+      dropLocationStatus: unpersistedAfterAttempt === 0 ? "NO_UNPERSISTED_SAMPLES" : "UNDETERMINED_NO_SERVER_INGRESS_LOG",
       wsDeliveredA: wsStatsA.seen,
       wsDeliveredB: wsStatsB.seen,
       wsDuplicates: wsStatsA.duplicates + wsStatsB.duplicates,
       crossTenantWsLeaks: wsStatsA.crossTenantLeaks + wsStatsB.crossTenantLeaks,
+      accountingEquationCheck,
     },
     stageLatenciesMs: {
       clientScheduleLag: sLag,
@@ -455,11 +478,16 @@ async function main() {
       serverPgPoolWait: serverMetricsRightAfterLoad?.pgPool?.workerPool || null,
       serverPgTx: serverMetricsRightAfterLoad?.ingest?.txLatencyMs || null,
       serverOutboxPublishLag: serverMetricsRightAfterLoad?.outbox?.publishLagMs || null,
+      serverOutboxDbMarkLag: serverMetricsRightAfterLoad?.outbox?.dbMarkLagMs || null,
+      serverOutboxProcessAckLag: serverMetricsRightAfterLoad?.outbox?.processAckLagMs || null,
+      serverOutboxLagComparisonWindow: serverMetricsRightAfterLoad?.outbox?.lagComparisonWindow || null,
       serverOutboxBatchFlush: serverMetricsRightAfterLoad?.outbox?.batchFlushMs || null,
       midRunReconcileQueryMs: midRunReconcileTimingsMs,
     },
     matrixGateEvaluation: {
-      passed: gateFailures.length === 0,
+      passed: gatePassed,
+      exitCode,
+      strictAcceptanceMode: STRICT_ACCEPTANCE,
       thresholds: { scheduleLagP95Ms: 250, serverPersistP95Ms: 500, wsP95Ms: 2000, wsP99Ms: 5000 },
       failures: gateFailures,
       browserSessionsStatus: "NOT_MEASURED_ZERO_BROWSER_STEP",
@@ -472,12 +500,14 @@ async function main() {
     },
   };
 
+  // PR44: ALWAYS save JSON report BEFORE exiting (even when gate fails in strict acceptance mode)!
   fs.mkdirSync(path.dirname(OUT_FILE), { recursive: true });
   fs.writeFileSync(OUT_FILE, JSON.stringify(report, null, 2) + "\n", "utf8");
   console.log(JSON.stringify({
     bootId,
     config: `${DEVICE_COUNT}dev x ${DURATION_SEC}s (${DISPATCH_MODE}, midReconcile=${MID_RUN_RECONCILE})`,
-    gatePassed: report.matrixGateEvaluation.passed,
+    gatePassed,
+    exitCode,
     gateFailures,
     confirmed: `${totalConfirmed}/${nominalExpected}`,
     pgPersisted: uniquePersistedInPg,
@@ -486,13 +516,20 @@ async function main() {
     srvPersistP95: `${sPerA.p95}/${sPerB.p95}`,
     pgPoolWaitP95: report.stageLatenciesMs.serverPgPoolWait?.waitMsP95 ?? null,
     pgTxP95: report.stageLatenciesMs.serverPgTx?.p95 ?? null,
-    outboxLagP95: report.stageLatenciesMs.serverOutboxPublishLag?.p95 ?? null,
+    outboxDbMarkLagP95: report.stageLatenciesMs.serverOutboxDbMarkLag?.p95 ?? null,
+    outboxProcessAckLagP95: report.stageLatenciesMs.serverOutboxProcessAckLag?.p95 ?? null,
+    outboxWindowSharedSamples: report.stageLatenciesMs.serverOutboxLagComparisonWindow?.sharedSampleCount ?? null,
     wsP95: `${wsStatsA.latencyMs.p95}/${wsStatsB.latencyMs.p95}`,
     serverElLagP95: report.stageLatenciesMs.serverEventLoopLag?.p95 ?? null,
     loadGenElLagP95: loadGenEventLoopLagMs.p95,
     midRunReconcileQueryMs: midRunReconcileTimingsMs,
     outFile: OUT_FILE,
   }, null, 2));
+
+  if (exitCode !== 0) {
+    console.error(`PR44_PROFILER_STRICT_FAIL (exit=${exitCode}): ${JSON.stringify(gateFailures)}`);
+    process.exit(exitCode);
+  }
 }
 
 main().catch(err => {
