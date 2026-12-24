@@ -1713,11 +1713,12 @@ def build_rag_v2_router(
                             llm_status = "VALIDATION_FALLBACK"
                             generation_source = "deterministic_fallback_after_validation_failure"
                             llm_meta["validation_failures"] = validation_failures
+                            safe_reason_codes = list(dict.fromkeys(f.split(":", 1)[0] for f in validation_failures))
                             final_answer = "\n\n".join(
                                 deterministic_parts
                                 + [
                                     "(Phản hồi từ mô hình ngôn ngữ chưa khớp đầy đủ bằng chứng xác thực hoặc bị cắt dở — "
-                                    f"hệ thống tự động giữ dữ liệu cảm biến trực tiếp. Lý do: {', '.join(validation_failures)}.)"
+                                    f"hệ thống tự động giữ dữ liệu cảm biến trực tiếp. Lý do: {', '.join(safe_reason_codes)}.)"
                                 ]
                             )
                     except (ValueError, TypeError) as parse_err:

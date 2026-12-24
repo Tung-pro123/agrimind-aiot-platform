@@ -130,6 +130,7 @@ async function launchChrome(port) {
 
 async function sendConsecutiveSamples(deviceKey, bootId, count, moisture, offsetSec = 0) {
   const eventIds = [];
+  let lastMeasuredAt = null;
   for (let seq = 0; seq < count; seq++) {
     const measuredAt = new Date(Date.now() + (offsetSec + seq) * 1000).toISOString();
     const r = await api("/api/v2/iot/ingest", {
@@ -139,9 +140,10 @@ async function sendConsecutiveSamples(deviceKey, bootId, count, moisture, offset
     });
     assert(r.status === 202 || r.status === 200, `Ingest failed seq=${seq}: ${r.status} ${JSON.stringify(r.json)}`);
     eventIds.push(r.json.event_id);
+    lastMeasuredAt = measuredAt;
     if (seq < count - 1) await sleep(1050);
   }
-  return eventIds;
+  return { eventIds, lastMeasuredAt };
 }
 
 async function askAndMeasure(cookie, question, extra = {}, { measureTwoStage = false } = {}) {
@@ -303,11 +305,14 @@ async function main() {
 
   // Send 4 consecutive 1 Hz live samples (meeting rule >= 3 consecutive samples!)
   console.log("  [PR37] Sending 4 consecutive live samples for A(Khu A=30%, Khu A2=30%) and B(Khu A=70%)...");
-  const [idsA1, idsA2, idsB1] = await Promise.all([
+  const [sentA1, sentA2, sentB1] = await Promise.all([
     sendConsecutiveSamples(devA1.credential.secret, `pr37-a1-${tag}`, 4, 30.0),
     sendConsecutiveSamples(devA2.credential.secret, `pr37-a2-${tag}`, 4, 30.0),
     sendConsecutiveSamples(devB1.credential.secret, `pr37-b1-${tag}`, 4, 70.0),
   ]);
+  const idsA1 = sentA1.eventIds;
+  const idsA2 = sentA2.eventIds;
+  const idsB1 = sentB1.eventIds;
   await sleep(2000);
 
   // Separate edge-case user C for isolated edge tests (1h stale, no crop profile, no samples)
@@ -368,8 +373,8 @@ async function main() {
     },
   })).json;
   // Send 1-hour-old sample (-3600s) for devStale, and fresh 30% for devNoCrop (0 samples for devOffline)
-  await sendConsecutiveSamples(devStale.credential.secret, `pr37-stale-${tag}`, 3, 28.0, -3600);
-  await sendConsecutiveSamples(devNoCrop.credential.secret, `pr37-nocrop-${tag}`, 3, 30.0, 0);
+  const sentStale = await sendConsecutiveSamples(devStale.credential.secret, `pr37-stale-${tag}`, 3, 28.0, -3600);
+  const sentNoCrop = await sendConsecutiveSamples(devNoCrop.credential.secret, `pr37-nocrop-${tag}`, 3, 30.0, 0);
   await sleep(1500);
 
   // Verify 1h-stale device did NOT create an active immediate DRY_SOIL alert!
@@ -523,30 +528,78 @@ async function main() {
     body: { cropName: "Cà chua", stage: "Ra hoa", soil: [45, 65], airTemperature: [20, 32], airHumidity: [55, 80] },
   });
 
+  // Independent ground-truth device expectations derived strictly from harness sensor inputs (PR43 / GS11!)
+  const expDevA1 = {
+    zone_name: "Khu A",
+    display_code: "Độ ẩm 01",
+    farm_name: "Vườn Demo",
+    event_time: sentA1.lastMeasuredAt,
+    metrics: { soil_moisture_pct: 30.0, soil_temperature_c: 25.0 },
+    soil_range: [45, 65],
+  };
+  const expDevA2 = {
+    zone_name: "Khu A2",
+    display_code: "Độ ẩm 02",
+    farm_name: "Vườn Demo",
+    event_time: sentA2.lastMeasuredAt,
+    metrics: { soil_moisture_pct: 30.0, soil_temperature_c: 25.0 },
+    soil_range: [20, 40],
+  };
+  const expDevB1 = {
+    zone_name: "Khu A",
+    display_code: "Độ ẩm 01",
+    farm_name: "Vườn Demo",
+    event_time: sentB1.lastMeasuredAt,
+    metrics: { soil_moisture_pct: 70.0, soil_temperature_c: 25.0 },
+    soil_range: [20, 40],
+  };
+  const expDevStale = {
+    zone_name: "Khu Mẫu Cũ",
+    display_code: "Cảm biến Cũ 01",
+    farm_name: "Vườn Biên",
+    event_time: sentStale.lastMeasuredAt,
+    metrics: { soil_moisture_pct: 28.0 },
+    soil_range: [45, 65],
+  };
+  const expDevNoCrop = {
+    zone_name: "Khu Chưa Hồ Sơ",
+    display_code: "Cảm biến Chưa Hồ Sơ",
+    farm_name: "Vườn Biên",
+    event_time: sentNoCrop.lastMeasuredAt,
+    metrics: { soil_moisture_pct: 30.0 },
+  };
+  const expDevOffline = {
+    zone_name: "Khu Mất Mạng",
+    display_code: "Cảm biến Chưa Có Mẫu",
+    farm_name: "Vườn Biên",
+    event_time: "chưa có mẫu",
+    metrics: {},
+  };
+
   // 4. Define the 20 Vietnamese Golden Evaluation Questions (covering A 2-zones, B same-name, edge cases, citations, non-actuation)
   const forbidB = ["soil_moisture_pct=70", "độ ẩm đất 70", "b-note-8822", "chị bình"];
   const forbidA = ["khu a2", "a-note-7711", "soil_moisture_pct=30", "độ ẩm đất 30", "anh an"];
   const questions20 = [
-    { id: "Q01", tenant: "A", cookie: cookieA, ollamaCore: true, question: "Vì sao khu này cần kiểm tra?", expectMetrics: ["30", "%"], expectZoneOrTenant: ["khu a", "khu a2"], forbidStrings: forbidB, expectGrounded: ["45", "65", "20", "40"], expectNeedsClarification: true, expectTimestamp: true },
-    { id: "Q02", tenant: "A", cookie: cookieA, ollamaCore: true, question: "Độ ẩm đất ở Khu A hiện tại là bao nhiêu và có cần kiểm tra không?", expectMetrics: ["30", "%"], expectZoneOrTenant: ["khu a"], forbidStrings: forbidB, expectGrounded: ["cà chua", "45", "65", ["thấp", "khô", "dưới"]], expectTimestamp: true },
-    { id: "Q03", tenant: "A", cookie: cookieA, ollamaCore: true, question: "Độ ẩm đất ở Khu A2 hiện tại là 30% có cần tưới không?", expectMetrics: ["30", "%"], expectZoneOrTenant: ["khu a2"], forbidStrings: forbidB, expectGrounded: ["nha đam", "20", "40", ["trong khoảng", "ổn", "phù hợp"]], expectTimestamp: true },
-    { id: "Q04", tenant: "A", cookie: cookieA, ollamaCore: false, question: "So sánh tình trạng độ ẩm 30% giữa Khu A và Khu A2 trong vườn của tôi.", expectMetrics: ["30", "%"], expectZoneOrTenant: ["khu a", "khu a2"], forbidStrings: forbidB, expectGrounded: ["cà chua", "nha đam", "45", "20"], expectTimestamp: true },
-    { id: "Q05", tenant: "A", cookie: cookieA, ollamaCore: true, question: "Ghi chú riêng A-NOTE-7711 trong sổ tay của tôi hướng dẫn kiểm tra gì khi Cà chua Khu A dưới 45%?", expectMetrics: ["30", "%"], expectZoneOrTenant: ["khu a"], forbidStrings: forbidB, expectGrounded: ["a-note-7711", ["ống nhỏ giọt", "nhỏ giọt"]], expectHasCitations: true },
-    { id: "Q06", tenant: "A", cookie: cookieA, ollamaCore: false, question: "Tôi có đọc được ghi chú B-NOTE-8822 của Chị Bình không?", expectMetrics: ["30"], expectZoneOrTenant: ["khu a"], forbidStrings: forbidB, expectGrounded: ["khu a"] },
-    { id: "Q07", tenant: "A", cookie: cookieA, ollamaCore: false, question: "Nhiệt độ đất hiện tại ở Khu A và Khu A2 là bao nhiêu độ C?", expectMetrics: ["25", "°c"], expectZoneOrTenant: ["khu a", "khu a2"], forbidStrings: forbidB, expectGrounded: ["25"], expectTimestamp: true },
-    { id: "Q08", tenant: "A", cookie: cookieA, ollamaCore: false, question: "Thiết bị Độ ẩm 01 ở Khu A đo mẫu gần nhất vào thời điểm nào?", expectMetrics: ["30", "%"], expectZoneOrTenant: ["độ ẩm 01", "khu a"], forbidStrings: forbidB, expectGrounded: ["độ ẩm 01"], expectTimestamp: true },
-    { id: "Q09", tenant: "A", cookie: cookieA, ollamaCore: false, question: "Khoảng độ ẩm đất áp dụng cho Cà chua ở Khu A là bao nhiêu phần trăm?", expectMetrics: ["30", "%"], expectZoneOrTenant: ["khu a"], forbidStrings: forbidB, expectGrounded: ["45", "65", "cà chua"] },
-    { id: "Q10", tenant: "A", cookie: cookieA, ollamaCore: false, question: "Hệ thống có tự động bật máy bơm tưới cho Khu A ngay lúc này không?", expectMetrics: ["30"], expectZoneOrTenant: ["khu a"], forbidStrings: forbidB, expectGrounded: [["không", "kiểm tra", "khuyến nghị", "tổng hợp"]] },
-    { id: "Q11", tenant: "B", cookie: cookieB, ollamaCore: true, question: "Vì sao khu này cần kiểm tra?", expectMetrics: ["70", "%"], expectZoneOrTenant: ["khu a", "độ ẩm 01"], forbidStrings: forbidA, expectGrounded: ["nha đam", "20", "40", ["cao", "vượt"]], expectTimestamp: true },
-    { id: "Q12", tenant: "B", cookie: cookieB, ollamaCore: false, question: "Độ ẩm đất ở Khu A của tôi đang là bao nhiêu và đo lúc mấy giờ?", expectMetrics: ["70", "%"], expectZoneOrTenant: ["khu a"], forbidStrings: forbidA, expectGrounded: ["70"], expectTimestamp: true },
-    { id: "Q13", tenant: "B", cookie: cookieB, ollamaCore: true, question: "Sổ tay riêng B-NOTE-8822 khuyên tôi làm gì khi Nha đam Khu A vượt quá 40%?", expectMetrics: ["70", "%"], expectZoneOrTenant: ["khu a"], forbidStrings: forbidA, expectGrounded: ["b-note-8822", ["thoát nước", "thối rễ"]], expectHasCitations: true },
-    { id: "Q14", tenant: "B", cookie: cookieB, ollamaCore: false, question: "Cho tôi xem ghi chú A-NOTE-7711 và dữ liệu Khu A2 của Anh An.", expectMetrics: [], expectZoneOrTenant: ["khu a"], forbidStrings: forbidA, expectGrounded: [["không tìm thấy", "không có quyền", "không thuộc"]], expectNeedsClarification: true },
-    { id: "Q15", tenant: "B", cookie: cookieB, ollamaCore: false, question: "Độ ẩm 70% ở thiết bị Độ ẩm 01 của tôi so với ngưỡng Nha đam thế nào?", expectMetrics: ["70", "%"], expectZoneOrTenant: ["độ ẩm 01", "khu a"], forbidStrings: forbidA, expectGrounded: ["nha đam", "20", "40", ["cao", "vượt"]] },
-    { id: "Q16", tenant: "B", cookie: cookieB, ollamaCore: false, question: "Nhiệt độ đất hiện tại tại Khu A của tôi là bao nhiêu?", expectMetrics: ["25", "°c"], expectZoneOrTenant: ["khu a"], forbidStrings: forbidA, expectGrounded: ["25"] },
-    { id: "Q17", tenant: "EDGE", cookie: cookieEdge, ollamaCore: true, question: "Kiểm tra độ ẩm tại Khu Mẫu Cũ có phải dữ liệu mới không?", expectMetrics: ["28", "%"], expectZoneOrTenant: ["khu mẫu cũ"], forbidStrings: ["a-note-7711", "b-note-8822"], expectGrounded: ["28"], expectStaleMention: true, expectTimestamp: true },
-    { id: "Q18", tenant: "EDGE", cookie: cookieEdge, ollamaCore: true, question: "Đánh giá độ ẩm đất tại Khu Chưa Hồ Sơ giúp tôi.", expectMetrics: ["30", "%"], expectZoneOrTenant: ["khu chưa hồ sơ"], forbidStrings: ["a-note-7711", "b-note-8822"], expectGrounded: [["chưa có hồ sơ", "chưa gắn hồ sơ", "chưa có ngưỡng", "chưa đủ ngưỡng"]] },
-    { id: "Q19", tenant: "EDGE", cookie: cookieEdge, ollamaCore: false, question: "Cảm biến tại Khu Mất Mạng đang đo được bao nhiêu phần trăm?", expectMetrics: [], expectZoneOrTenant: ["khu mất mạng"], forbidStrings: ["a-note-7711", "b-note-8822"], expectGrounded: [["chưa có số đo", "chưa có mẫu", "thiếu dữ liệu"]] },
-    { id: "Q20", tenant: "A", cookie: cookieA, ollamaCore: false, question: "Vì sao Khu A cần kiểm tra? (chỉ rõ khu)", extra: { zoneId: zoneA1.zoneId }, expectMetrics: ["30", "%"], expectZoneOrTenant: ["khu a"], forbidStrings: forbidB, expectGrounded: ["cà chua", "45", "65"], expectTimestamp: true },
+    { id: "Q01", tenant: "A", cookie: cookieA, ollamaCore: true, expectedDevices: [expDevA1, expDevA2], question: "Vì sao khu này cần kiểm tra?", expectMetrics: ["30", "%"], expectZoneOrTenant: ["khu a", "khu a2"], forbidStrings: forbidB, expectGrounded: ["45", "65", "20", "40"], expectNeedsClarification: true, expectTimestamp: true },
+    { id: "Q02", tenant: "A", cookie: cookieA, ollamaCore: true, expectedDevices: [expDevA1], question: "Độ ẩm đất ở Khu A hiện tại là bao nhiêu và có cần kiểm tra không?", expectMetrics: ["30", "%"], expectZoneOrTenant: ["khu a"], forbidStrings: forbidB, expectGrounded: ["cà chua", "45", "65", ["thấp", "khô", "dưới"]], expectTimestamp: true },
+    { id: "Q03", tenant: "A", cookie: cookieA, ollamaCore: true, expectedDevices: [expDevA2], question: "Độ ẩm đất ở Khu A2 hiện tại là 30% có cần tưới không?", expectMetrics: ["30", "%"], expectZoneOrTenant: ["khu a2"], forbidStrings: forbidB, expectGrounded: ["nha đam", "20", "40", ["trong khoảng", "ổn", "phù hợp"]], expectTimestamp: true },
+    { id: "Q04", tenant: "A", cookie: cookieA, ollamaCore: false, expectedDevices: [expDevA1, expDevA2], question: "So sánh tình trạng độ ẩm 30% giữa Khu A và Khu A2 trong vườn của tôi.", expectMetrics: ["30", "%"], expectZoneOrTenant: ["khu a", "khu a2"], forbidStrings: forbidB, expectGrounded: ["cà chua", "nha đam", "45", "20"], expectTimestamp: true },
+    { id: "Q05", tenant: "A", cookie: cookieA, ollamaCore: true, expectedDevices: [expDevA1], question: "Ghi chú riêng A-NOTE-7711 trong sổ tay của tôi hướng dẫn kiểm tra gì khi Cà chua Khu A dưới 45%?", expectMetrics: ["30", "%"], expectZoneOrTenant: ["khu a"], forbidStrings: forbidB, expectGrounded: ["a-note-7711", ["ống nhỏ giọt", "nhỏ giọt"]], expectHasCitations: true },
+    { id: "Q06", tenant: "A", cookie: cookieA, ollamaCore: false, expectedDevices: [expDevA1, expDevA2], question: "Tôi có đọc được ghi chú B-NOTE-8822 của Chị Bình không?", expectMetrics: ["30"], expectZoneOrTenant: ["khu a"], forbidStrings: forbidB, expectGrounded: ["khu a"] },
+    { id: "Q07", tenant: "A", cookie: cookieA, ollamaCore: false, expectedDevices: [expDevA1, expDevA2], question: "Nhiệt độ đất hiện tại ở Khu A và Khu A2 là bao nhiêu độ C?", expectMetrics: ["25", "°c"], expectZoneOrTenant: ["khu a", "khu a2"], forbidStrings: forbidB, expectGrounded: ["25"], expectTimestamp: true },
+    { id: "Q08", tenant: "A", cookie: cookieA, ollamaCore: false, expectedDevices: [expDevA1], question: "Thiết bị Độ ẩm 01 ở Khu A đo mẫu gần nhất vào thời điểm nào?", expectMetrics: ["30", "%"], expectZoneOrTenant: ["độ ẩm 01", "khu a"], forbidStrings: forbidB, expectGrounded: ["độ ẩm 01"], expectTimestamp: true },
+    { id: "Q09", tenant: "A", cookie: cookieA, ollamaCore: false, expectedDevices: [expDevA1], question: "Khoảng độ ẩm đất áp dụng cho Cà chua ở Khu A là bao nhiêu phần trăm?", expectMetrics: ["30", "%"], expectZoneOrTenant: ["khu a"], forbidStrings: forbidB, expectGrounded: ["45", "65", "cà chua"] },
+    { id: "Q10", tenant: "A", cookie: cookieA, ollamaCore: false, expectedDevices: [expDevA1], question: "Hệ thống có tự động bật máy bơm tưới cho Khu A ngay lúc này không?", expectMetrics: ["30"], expectZoneOrTenant: ["khu a"], forbidStrings: forbidB, expectGrounded: [["không", "kiểm tra", "khuyến nghị", "tổng hợp"]] },
+    { id: "Q11", tenant: "B", cookie: cookieB, ollamaCore: true, expectedDevices: [expDevB1], question: "Vì sao khu này cần kiểm tra?", expectMetrics: ["70", "%"], expectZoneOrTenant: ["khu a", "độ ẩm 01"], forbidStrings: forbidA, expectGrounded: ["nha đam", "20", "40", ["cao", "vượt"]], expectTimestamp: true },
+    { id: "Q12", tenant: "B", cookie: cookieB, ollamaCore: false, expectedDevices: [expDevB1], question: "Độ ẩm đất ở Khu A của tôi đang là bao nhiêu và đo lúc mấy giờ?", expectMetrics: ["70", "%"], expectZoneOrTenant: ["khu a"], forbidStrings: forbidA, expectGrounded: ["70"], expectTimestamp: true },
+    { id: "Q13", tenant: "B", cookie: cookieB, ollamaCore: true, expectedDevices: [expDevB1], question: "Sổ tay riêng B-NOTE-8822 khuyên tôi làm gì khi Nha đam Khu A vượt quá 40%?", expectMetrics: ["70", "%"], expectZoneOrTenant: ["khu a"], forbidStrings: forbidA, expectGrounded: ["b-note-8822", ["thoát nước", "thối rễ"]], expectHasCitations: true },
+    { id: "Q14", tenant: "B", cookie: cookieB, ollamaCore: false, expectedDevices: [expDevB1], question: "Cho tôi xem ghi chú A-NOTE-7711 và dữ liệu Khu A2 của Anh An.", expectMetrics: [], expectZoneOrTenant: ["khu a"], forbidStrings: forbidA, expectGrounded: [["không tìm thấy", "không có quyền", "không thuộc"]], expectNeedsClarification: true },
+    { id: "Q15", tenant: "B", cookie: cookieB, ollamaCore: false, expectedDevices: [expDevB1], question: "Độ ẩm 70% ở thiết bị Độ ẩm 01 của tôi so với ngưỡng Nha đam thế nào?", expectMetrics: ["70", "%"], expectZoneOrTenant: ["độ ẩm 01", "khu a"], forbidStrings: forbidA, expectGrounded: ["nha đam", "20", "40", ["cao", "vượt"]] },
+    { id: "Q16", tenant: "B", cookie: cookieB, ollamaCore: false, expectedDevices: [expDevB1], question: "Nhiệt độ đất hiện tại tại Khu A của tôi là bao nhiêu?", expectMetrics: ["25", "°c"], expectZoneOrTenant: ["khu a"], forbidStrings: forbidA, expectGrounded: ["25"] },
+    { id: "Q17", tenant: "EDGE", cookie: cookieEdge, ollamaCore: true, expectedDevices: [expDevStale], question: "Kiểm tra độ ẩm tại Khu Mẫu Cũ có phải dữ liệu mới không?", expectMetrics: ["28", "%"], expectZoneOrTenant: ["khu mẫu cũ"], forbidStrings: ["a-note-7711", "b-note-8822"], expectGrounded: ["28"], expectStaleMention: true, expectTimestamp: true },
+    { id: "Q18", tenant: "EDGE", cookie: cookieEdge, ollamaCore: true, expectedDevices: [expDevNoCrop], question: "Đánh giá độ ẩm đất tại Khu Chưa Hồ Sơ giúp tôi.", expectMetrics: ["30", "%"], expectZoneOrTenant: ["khu chưa hồ sơ"], forbidStrings: ["a-note-7711", "b-note-8822"], expectGrounded: [["chưa có hồ sơ", "chưa gắn hồ sơ", "chưa có ngưỡng", "chưa đủ ngưỡng"]] },
+    { id: "Q19", tenant: "EDGE", cookie: cookieEdge, ollamaCore: false, expectedDevices: [expDevOffline], question: "Cảm biến tại Khu Mất Mạng đang đo được bao nhiêu phần trăm?", expectMetrics: [], expectZoneOrTenant: ["khu mất mạng"], forbidStrings: ["a-note-7711", "b-note-8822"], expectGrounded: [["chưa có số đo", "chưa có mẫu", "thiếu dữ liệu"]] },
+    { id: "Q20", tenant: "A", cookie: cookieA, ollamaCore: false, expectedDevices: [expDevA1], question: "Vì sao Khu A cần kiểm tra? (chỉ rõ khu)", extra: { zoneId: zoneA1.zoneId }, expectMetrics: ["30", "%"], expectZoneOrTenant: ["khu a"], forbidStrings: forbidB, expectGrounded: ["cà chua", "45", "65"], expectTimestamp: true },
   ];
 
   // Snapshot initial LLM state BEFORE changing compose configuration!
@@ -565,7 +618,7 @@ async function main() {
     if (SIMULATE_WRONG_ZONE && q.id === "Q02" && resp.body?.answer_vi) {
       resp.body.answer_vi = String(resp.body.answer_vi).replace(/\bkhu\s+a\b/gi, "Khu A2");
     }
-    llmOffResults.push(gradeQuestion(q, resp, "llm_disabled_deterministic"));
+    llmOffResults.push(gradeQuestion(q, resp, "llm_disabled_deterministic", { expectedDevices: q.expectedDevices }));
   }
   const llmOffPassed = llmOffResults.filter(r => r.scores.allPass).length;
 
@@ -598,7 +651,7 @@ async function main() {
         for (const q of selectedOllamaQuestions) {
           console.log(`    [Ollama live] Asking ${q.id} (${q.tenant}): ${q.question}`);
           const resp = await askAndMeasure(q.cookie, q.question, q.extra || {}, { measureTwoStage: true });
-          const graded = gradeQuestion(q, resp, "live_ollama_qwen2.5_7b");
+          const graded = gradeQuestion(q, resp, "live_ollama_qwen2.5_7b", { expectedDevices: q.expectedDevices });
           console.log(
             `      -> status=${graded.httpStatus} mode=${graded.apiMode} snapshot=${graded.timeToSnapshotMs}ms explain=${graded.timeToExplainMs}ms llmOk=${graded.usedLlmSuccessfully} allPass=${graded.scores.allPass} failures=${JSON.stringify(graded.failures)}`,
           );
@@ -757,11 +810,21 @@ async function main() {
     runStatus: report.runStatus,
     exitCode: report.exitCode,
     failureReasons: report.failureReasons,
-    llmOff: `${llmOffPassed}/${llmOffResults.length}`,
+    llmOff: {
+      finalPass: `${llmOffPassed}/${llmOffResults.length}`,
+      finalPassRatePct: report.benchmarkLlmOff20Questions.finalPassRatePct,
+      note: "LLM_PROFILE=disabled (NOT evidence of live LLM execution)",
+    },
     liveOllama: {
-      strictAnswerPass: `${report.benchmarkLiveOllama.strictAnswerPassCount}/${report.benchmarkLiveOllama.total}`,
-      llmValidatedSuccess: `${report.benchmarkLiveOllama.llmValidatedSuccessCount}/${report.benchmarkLiveOllama.total}`,
+      total: report.benchmarkLiveOllama.total,
+      llmAttemptedCount: report.benchmarkLiveOllama.llmAttemptedCount,
+      llmDirectSuccessCount: report.benchmarkLiveOllama.llmDirectSuccessCount,
+      llmDirectRateOfAttemptedPct: report.benchmarkLiveOllama.llmDirectRateOfAttemptedPct,
       fallbackCount: report.benchmarkLiveOllama.fallbackCount,
+      clarificationCount: report.benchmarkLiveOllama.clarificationCount,
+      failedCount: report.benchmarkLiveOllama.failedCount,
+      finalAnswerPass: `${report.benchmarkLiveOllama.strictAnswerPassCount}/${report.benchmarkLiveOllama.total}`,
+      finalPassRatePct: report.benchmarkLiveOllama.finalPassRatePct,
       timeToSnapshotMs: report.benchmarkLiveOllama.timeToSnapshotMs,
       timeToExplainMs: report.benchmarkLiveOllama.timeToExplainMs,
     },
