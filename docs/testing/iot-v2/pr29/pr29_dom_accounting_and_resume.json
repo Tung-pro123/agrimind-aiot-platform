@@ -1,6 +1,6 @@
 {
   "passed": true,
-  "verifiedAt": "2026-12-23T15:05:00.918Z",
+  "verifiedAt": "2026-12-23T16:00:07.262Z",
   "unitAccountingAndEdgeCases": {
     "over99sAndIdentical7010": {
       "passed": true,
@@ -44,9 +44,9 @@
     "offlineReconnectCaughtUpExactId": true,
     "domSecretLeakDetected": false,
     "eventIds": [
-      "evt-1be37ce2-ec6c-481f-8dc5-d8095390feb5",
-      "evt-e6933e87-336e-4975-9ed9-fb1bbb3e9b66",
-      "evt-e3e9f6da-902c-401c-a4c6-860b15f509bd"
+      "evt-246ab9bb-9b17-48d4-bb66-8e42e8ba21d5",
+      "evt-401922ae-964c-4192-a637-749490bd1310",
+      "evt-12ecc2b9-1d52-4688-a2ce-6287413e4f56"
     ]
   },
   "cliNegativeAndSubprocessResume": {
@@ -78,7 +78,7 @@
     },
     "realSubprocessCheckpointResume": {
       "passed": true,
-      "bootId": "load-20261223-my09kdnb",
+      "bootId": "load-20261223-my0bj98a",
       "part1Window": [
         0,
         10

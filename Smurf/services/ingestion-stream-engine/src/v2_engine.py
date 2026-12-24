@@ -90,6 +90,8 @@ class DeviceBootSeqDedup:
         self._fallback_ids: dict[tuple[str, str, str], dict[int, set[str]]] = {}
         # Pre-v4 unbucketed intervals loaded from a v3 checkpoint (pruned once stream watermark advances safely)
         self._legacy_unbucketed: dict[tuple[str, str, str], dict[str, list[list[int]]]] = {}
+        # Exact horizon timestamp per device after which all pre-v4 unbucketed/fallback[-1] keys can safely retire
+        self._legacy_retire_after: dict[tuple[str, str, str], float] = {}
         self.memory_cap_rejections = 0
 
     @staticmethod
@@ -134,9 +136,28 @@ class DeviceBootSeqDedup:
         for boots in self._buckets.get(dev_key, {}).values():
             for ivs in boots.values():
                 total += len(ivs)
+        for ivs in self._legacy_unbucketed.get(dev_key, {}).values():
+            total += len(ivs)
         for s in self._fallback_ids.get(dev_key, {}).values():
             total += len(s)
         return total
+
+    def has_legacy_keys(self, stream_key: tuple[str, str, str]) -> bool:
+        return (stream_key in self._legacy_unbucketed) or (
+            stream_key in self._fallback_ids and -1 in self._fallback_ids[stream_key]
+        )
+
+    def set_legacy_retire_horizon(self, stream_key: tuple[str, str, str], upper_ts: float) -> None:
+        """Sets the minimum `safe_before_ts` required before retiring pre-v4 unbucketed & fallback[-1] keys."""
+        if not self.has_legacy_keys(stream_key):
+            return
+        if upper_ts > 0.0:
+            ceil_end = float(math.ceil(upper_ts / self.bucket_sec) * self.bucket_sec)
+        else:
+            ceil_end = 0.0
+        prev = self._legacy_retire_after.get(stream_key)
+        if prev is None or ceil_end > prev:
+            self._legacy_retire_after[stream_key] = ceil_end
 
     def _bucket_for(self, ev_ts: float | None) -> int:
         if ev_ts is None:
@@ -236,7 +257,9 @@ class DeviceBootSeqDedup:
 
     def prune_before(self, stream_key: tuple[str, str, str], safe_before_ts: float) -> int:
         """Drops event-time buckets whose upper bound `(bucket_idx + 1) * bucket_sec <= safe_before_ts`.
-        Returns total pruned buckets."""
+        Legacy pre-v4 unbucketed & fallback[-1] keys are ONLY retired once `safe_before_ts` crosses
+        `self._legacy_retire_after[stream_key]` (guaranteeing EVERY open window that could contain a
+        pre-v4 key has closed and aged past sliding cutoff). Returns total pruned units."""
         pruned = 0
         dev_buckets = self._buckets.get(stream_key)
         if dev_buckets:
@@ -250,20 +273,24 @@ class DeviceBootSeqDedup:
         fb_buckets = self._fallback_ids.get(stream_key)
         if fb_buckets:
             for b_idx in list(fb_buckets.keys()):
-                # Do not prune sentinel -1 unless stream has pruned at least one full post-upgrade bucket
                 if b_idx >= 0 and (b_idx + 1) * self.bucket_sec <= safe_before_ts:
                     del fb_buckets[b_idx]
                     pruned += 1
             if not fb_buckets:
                 del self._fallback_ids[stream_key]
 
-        if pruned > 0 and stream_key in self._legacy_unbucketed:
-            # Once a full post-upgrade hour bucket has closed & aged past sliding cutoff, pre-v4 unbucketed keys are retired
-            del self._legacy_unbucketed[stream_key]
-            if stream_key in self._fallback_ids:
-                self._fallback_ids[stream_key].pop(-1, None)
-                if not self._fallback_ids[stream_key]:
-                    del self._fallback_ids[stream_key]
+        if self.has_legacy_keys(stream_key):
+            retire_ts = self._legacy_retire_after.get(stream_key)
+            if retire_ts is not None and safe_before_ts >= retire_ts:
+                if stream_key in self._legacy_unbucketed:
+                    del self._legacy_unbucketed[stream_key]
+                    pruned += 1
+                if stream_key in self._fallback_ids and -1 in self._fallback_ids[stream_key]:
+                    self._fallback_ids[stream_key].pop(-1, None)
+                    pruned += 1
+                    if not self._fallback_ids[stream_key]:
+                        del self._fallback_ids[stream_key]
+                self._legacy_retire_after.pop(stream_key, None)
         return pruned
 
     def dump_state(self) -> dict[str, Any]:
@@ -295,12 +322,19 @@ class DeviceBootSeqDedup:
                 for dk, boots in self._legacy_unbucketed.items()
                 if boots
             }
+        if self._legacy_retire_after:
+            out["legacy_retire_after"] = {
+                enc(dk): float(ts)
+                for dk, ts in self._legacy_retire_after.items()
+                if self.has_legacy_keys(dk)
+            }
         return out
 
     def load_state(self, data: dict[str, Any]) -> None:
         self._buckets.clear()
         self._fallback_ids.clear()
         self._legacy_unbucketed.clear()
+        self._legacy_retire_after.clear()
         self.memory_cap_rejections = int(data.get("memory_cap_rejections", 0))
 
         if data.get("fmt") == "bucketed_v1" or "buckets" in data:
@@ -325,6 +359,10 @@ class DeviceBootSeqDedup:
                 self._legacy_unbucketed[dk] = {
                     str(boot): [[int(a), int(b)] for a, b in ivs] for boot, ivs in (leg_raw or {}).items()
                 }
+            for dk_raw, ret_ts in (data.get("legacy_retire_after") or {}).items():
+                dk = tuple(json.loads(dk_raw))
+                if self.has_legacy_keys(dk):
+                    self._legacy_retire_after[dk] = float(ret_ts)
             return
 
         # Backward compatibility with PR24 v3 checkpoints (`devices` + `fallback_ids` unbucketed)
@@ -734,6 +772,20 @@ class CapabilitySignalDetectorV2:
             "state": {json.dumps(list(k)): v for k, v in self._state.items()},
         }
 
+    def ensure_legacy_retire_horizons(self, extra_max_ts: dict[tuple[str, str, str], float] | None = None) -> None:
+        legacy_keys = set(self._seq_dedup._legacy_unbucketed.keys()) | {
+            dk for dk, fb in self._seq_dedup._fallback_ids.items() if -1 in fb
+        }
+        for dk in legacy_keys:
+            upper = max(
+                float(self._stream_max_ts.get(dk, 0.0)),
+                float((extra_max_ts or {}).get(dk, 0.0)),
+            )
+            for skey, st in self._state.items():
+                if (skey[0], skey[1], skey[5]) == dk:
+                    upper = max(upper, float(st.get("last_ts", 0.0)))
+            self._seq_dedup.set_legacy_retire_horizon(dk, upper)
+
     def load_state(self, data: dict[str, Any]) -> None:
         if "seq_dedup" in data and isinstance(data["seq_dedup"], dict):
             self._seq_dedup.load_state(data["seq_dedup"])
@@ -743,6 +795,7 @@ class CapabilitySignalDetectorV2:
         self._stream_max_ts = {tuple(json.loads(k)): float(v) for k, v in (data.get("stream_max_ts") or {}).items()}
         self._device_binding = {tuple(json.loads(k)): tuple(v) for k, v in (data.get("device_binding") or {}).items()}
         self._state = {tuple(json.loads(k)): dict(v) for k, v in (data.get("state") or {}).items()}
+        self.ensure_legacy_retire_horizons()
 
 
 def _new_win_acc() -> dict[str, Any]:
@@ -1160,6 +1213,26 @@ class ScopedWindowManagerV2:
             "late_dropped_from_closed": self.late_dropped_from_closed,
         }
 
+    def ensure_legacy_retire_horizons(self, max_seen_map: dict[tuple[str, str, str], float] | None = None) -> None:
+        """Computes the exact safe retirement horizon for pre-v4 unbucketed & fallback[-1] keys
+        from the maximum timestamp across stream watermarks, open windows, sliding buffers, and closed watermarks."""
+        legacy_keys = set(self._seq_dedup._legacy_unbucketed.keys()) | {
+            dk for dk, fb in self._seq_dedup._fallback_ids.items() if -1 in fb
+        }
+        for dk in legacy_keys:
+            upper = float((max_seen_map or {}).get(dk, 0.0))
+            for sc in self._stream_scopes.get(dk, ()):
+                for win_idx in self._hourly.get(sc, ()):
+                    upper = max(upper, float((win_idx + 1) * self.hourly_sec))
+                for win_idx in self._tumbling.get(sc, ()):
+                    upper = max(upper, float((win_idx + 1) * self.tumbling_sec))
+                for ts, _ in self._sliding_buf.get(sc, ()):
+                    upper = max(upper, float(ts))
+            for cw_key, cw_val in self._closed_watermark.items():
+                if cw_key[:3] == dk:
+                    upper = max(upper, float(cw_val))
+            self._seq_dedup.set_legacy_retire_horizon(dk, upper)
+
     def load_state(self, data: dict[str, Any]) -> None:
         def dec(s: str) -> tuple:
             return tuple(json.loads(s))
@@ -1195,6 +1268,7 @@ class ScopedWindowManagerV2:
         else:
             self._seq_dedup.load_state({})
             self._seq_dedup.load_legacy_seen_ids(data.get("seen_events") or [], is_signal_format=False)
+        self.ensure_legacy_retire_horizons()
         self.late_dropped_from_closed = int(data.get("late_dropped_from_closed", 0))
 
 
@@ -1343,6 +1417,8 @@ class StreamEngineV2:
         self.watermarks.load_state(checkpoint.get("watermarks") or {})
         self.signals.load_state(checkpoint.get("signals") or {})
         self.windows.load_state(checkpoint.get("windows") or {})
+        self.signals.ensure_legacy_retire_horizons(self.watermarks._max_seen)
+        self.windows.ensure_legacy_retire_horizons(self.watermarks._max_seen)
         self.future_skew_rejected = int(checkpoint.get("future_skew_rejected", 0))
         self.stale_alerts_suppressed = int(checkpoint.get("stale_alerts_suppressed", 0))
 

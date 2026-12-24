@@ -631,12 +631,27 @@ export class DomObservationAccountant {
       visited.add(next);
       const obs = this.domObservedByEventId.get(next);
       if (obs) {
-        // Must prove the superseding rendered sample is genuinely newer!
+        // GS02: Match MultiTenantDashboard.tsx exact time-first ordering:
+        //   1. Strictly newer event_time -> valid superseder
+        //   2. Same event_time -> valid ONLY if boot changed or (same boot and strictly higher seq)
+        //   3. Strictly older event_time -> NEVER valid, even with higher seq!
         const targetSeq = obs.seq ?? this.seqByEventId.get(next);
-        const newerBySeq = targetSeq != null && targetSeq > sample.seq;
-        const newerByTime =
-          obs.eventTimeMs != null && sample.eventTimeMs != null && obs.eventTimeMs >= sample.eventTimeMs;
-        if (newerBySeq || newerByTime) {
+        const targetBoot = obs.bootId || this.bootId;
+        const sameBoot = Boolean(targetBoot && sample.bootId && targetBoot === sample.bootId);
+        const hasBothTimes = Number.isFinite(obs.eventTimeMs) && Number.isFinite(sample.eventTimeMs);
+        let isStrictlyNewer = false;
+        if (hasBothTimes) {
+          if (obs.eventTimeMs > sample.eventTimeMs) {
+            isStrictlyNewer = true;
+          } else if (obs.eventTimeMs === sample.eventTimeMs) {
+            isStrictlyNewer = sameBoot ? targetSeq != null && targetSeq > sample.seq : true;
+          } else {
+            isStrictlyNewer = false;
+          }
+        } else {
+          isStrictlyNewer = sameBoot && targetSeq != null && targetSeq > sample.seq;
+        }
+        if (isStrictlyNewer) {
           return {
             supersededEventId: sample.eventId,
             supersededSeq: sample.seq,

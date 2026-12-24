@@ -192,6 +192,56 @@ class PR28ExactDedupTests(unittest.TestCase):
         # Original seq=0 is STILL remembered as duplicate!
         self.assertFalse(dedup.add_seq("A", "live", "d0", "b0", 0, ev_ts=BASE.timestamp() + 6))
 
+    def test_gs01_legacy_v3_and_fallback_retire_only_after_all_open_windows_expire(self):
+        """GS01: Pruning hour 0 must NOT drop legacy v3 unbucketed or fallback[-1] keys still belonging
+        to an open hour 1 window (both continuous and across v4 checkpoint restart), AND must cleanly
+        retire them once hour 1 closes and ages past the sliding retention cutoff (bounded memory)."""
+        # Build v3 checkpoint containing hour-0 (s=3599) + hour-1 (s=3601) + fallback event_id (no boot/seq)
+        eng0 = v2.StreamEngineV2(delay_sec=5.0)
+        eng0.process_event(_ev(3599, tenant_id="A", device_id="D", boot_id="boot-A", seq=1, moisture=50.0), now_ts=BASE.timestamp() + 3599)
+        eng0.process_event(_ev(3601, tenant_id="A", device_id="D", boot_id="boot-A", seq=2, moisture=30.0), now_ts=BASE.timestamp() + 3601)
+        fb_ev = _ev(3602, tenant_id="A", device_id="D", boot_id=None, seq=None, moisture=40.0)
+        fb_ev["event_id"] = "legacy-fb-hour1"
+        fb_ev.pop("boot_id", None)
+        fb_ev.pop("seq", None)
+        eng0.process_event(fb_ev, now_ts=BASE.timestamp() + 3602)
+
+        v3_state = json.loads(json.dumps(eng0.dump_checkpoint()))
+        v3_state["version"] = 3
+        dk_str = json.dumps(["A", "live", "D"], separators=(",", ":"))
+        for part in ("windows", "signals"):
+            v3_state[part]["seq_dedup"] = {
+                "devices": {dk_str: {"boot-A": [[1, 2]]}},
+                "fallback_ids": {dk_str: ["legacy-fb-hour1"]},
+            }
+
+        for restart in (False, True):
+            eng = v2.StreamEngineV2(delay_sec=5.0)
+            eng.load_checkpoint(v3_state)
+            # Late hour-0 sample creates post-upgrade bucket 0; s=4250 prunes bucket 0 while hour 1 is still open!
+            eng.process_event(_ev(3598, tenant_id="A", device_id="D", boot_id="boot-A", seq=0, moisture=50.0), now_ts=BASE.timestamp() + 3602)
+            eng.process_event(_ev(4250, tenant_id="A", device_id="D", boot_id="boot-A", seq=3, moisture=60.0), now_ts=BASE.timestamp() + 4250)
+            if restart:
+                ckpt_v4 = json.loads(json.dumps(eng.dump_checkpoint()))
+                self.assertEqual(ckpt_v4["version"], 4)
+                self.assertIn("legacy_retire_after", ckpt_v4["windows"]["seq_dedup"])
+                eng = v2.StreamEngineV2(delay_sec=5.0)
+                eng.load_checkpoint(ckpt_v4)
+
+            # Both seq-based replay (s=3601, seq=2) AND fallback event_id replay MUST still be rejected!
+            eng.process_event(_ev(3601, tenant_id="A", device_id="D", boot_id="boot-A", seq=2, moisture=30.0), now_ts=BASE.timestamp() + 4251)
+            eng.process_event(fb_ev, now_ts=BASE.timestamp() + 4252)
+
+            # Close hour 1 (s=7206) -> must have exact 3 unique hour-1 samples: 30, 40, 60 (avg=43.33), NOT 5!
+            _, wins = eng.process_event(_ev(7206, tenant_id="A", device_id="D", boot_id="boot-A", seq=4, moisture=50.0), now_ts=BASE.timestamp() + 7206)
+            h1 = [(w["record_count"], w["metrics"]["soil_moisture_pct_avg"]) for w in wins if w["window_type"] == "HOURLY_1H"]
+            self.assertEqual(h1, [(3, 43.33)], f"restart={restart}: got {h1}")
+
+            # Once watermark advances past hour 1 end + sliding cutoff (s=7900), legacy keys & fallback[-1] MUST retire!
+            eng.process_event(_ev(7900, tenant_id="A", device_id="D", boot_id="boot-A", seq=5, moisture=50.0), now_ts=BASE.timestamp() + 7900)
+            self.assertFalse(eng.windows._seq_dedup.has_legacy_keys(("A", "live", "D")))
+            self.assertEqual(eng.windows._seq_dedup._legacy_retire_after, {})
+
 
 def measure_pr28():
     results = {}

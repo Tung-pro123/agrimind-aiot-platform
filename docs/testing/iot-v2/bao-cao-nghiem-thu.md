@@ -216,14 +216,17 @@ Mốc gốc trước đợt này: `41f6d2d`. Toàn bộ bài kiểm thử độc
 | **PR31** | P1 | **Mốc 1 (3 thứ tự `a_first`, `reverse`, `interleaved` x 120s x 100 thiết bị = 36.000 mẫu, 50 WS + 1 Chrome DOM):** 100% đủ PG/outbox/WS, `48/48` WS phụ sống đến cuối, `120/120` quan sát DOM trực tiếp mỗi lượt (p95 `920–1.075 ms`, persist p95 `85–310 ms`, `0` rò rỉ). **Mốc 2 (công cụ nhiều trình duyệt thật `run_multi_browser_soak.mjs`):** Đạt **4 phiên Chrome tách biệt** x 100 thiết bị x 120s (`12.000/12.000`, p95 DOM xấu nhất `800 ms`, `2/2` ngắt/nối mạng tự bắt kịp, Chrome RAM `1,75 GiB`); ghi nhận trung thực ngưỡng bão hòa máy khách ở **10 phiên Chrome** (`3,23 GiB` RAM vượt RAM trống laptop `3,07 GiB` trong khi 8 container máy chủ `< 15%` CPU / `< 1 GiB` RAM). **Restart sống vs liên tục:** `900/900` cả 2 lượt, phục hồi offset checkpoint `v4` sau `4,37 s`. **Khôi phục DB mới sau PR28:** `178,50 MB` (`5,69 s` dump / `12,61 s` restore), khớp 10/10 bảng (`110.062` raw/receipts, `13.874` windows, checkpoint `v4`), `0` rò rỉ RLS | `9094479`, [pr31/README.md](pr31/README.md), [pr31/m2_4browsers_120s_100dev.json](pr31/m2_4browsers_120s_100dev.json), [pr31/pr31_restart_vs_continuous.json](pr31/pr31_restart_vs_continuous.json), [pr31/pr31_post_pr28_restore_parity.json](pr31/pr31_post_pr28_restore_parity.json) |
 | **PR32** | P2 | Rà soát & bổ sung gợi ý UX tại chỗ trên `/settings` (không tạo wizard trùng); chạy diễn tập **Client Python HTTPS-TLS (TLSv1.3)** & **Python MQTT-TLS (`18883`)**: mỗi bên `5` live + **ngắt mạng 30 giây đệm cục bộ `30` mẫu** → gửi bù **`30/30`** (`0` mất) + reboot + gửi lặp idempotent = **`36/36` khớp PG**; xoay khóa (`401/202`), tạm dừng/mở lại (`403/202`), mẫu cũ 15 phút (`OFFLINE/isStale`) vs mới (`ONLINE`). Demo 2 tài khoản cùng tên `"Độ ẩm 01"` (`30%` vs `70%`, bão mô phỏng có nhãn chỉ ở A, khách `401`, tắt LLM) kèm **3 ảnh chụp đã kiểm tra không rò rỉ khóa** và hướng dẫn thao tác từng nút | PR32 (nhánh `feat/pr32-*`), [09-huong-dan-thuc-hanh-va-demo.md](../../engineering/iot-da-nguoi-dung/09-huong-dan-thuc-hanh-va-demo.md), [pr32/README.md](pr32/README.md), [pr32/pr32_onboarding_tls_and_demo.json](pr32/pr32_onboarding_tls_and_demo.json) |
 
-### 9.2 Hồi quy toàn phần sau PR32
+### 9.2 Hồi quy toàn phần sau PR32 (kèm đóng GS01 & GS02 từ rà soát độc lập)
 
+- `docs/testing/iot-v2/review_gs01_migration.py` (**GS01** — nâng cấp `v3→v4` giữ khóa cũ qua `legacy_retire_after` bền vững trong checkpoint, dọn an toàn cả `_legacy_unbucketed` và `fallback[-1]` sau khi mọi cửa sổ mở hết hạn): **ĐẠT (`[(2, 45.0)]` cho cả `restart=False` & `restart=True`)**
+- `docs/testing/iot-v2/review_gs02_dom.mjs` (**GS02** — `_resolveProvenSuperseder` theo thứ tự ưu tiên `event_time` trước, `seq` sau giống Dashboard): **ĐẠT 4/4**
 - `node Smurf/tools/iot-v2-test/run_t00.mjs`: **12/12 ĐẠT**
 - `review_stream_cases` + `review_pr18_recovery` + `review_pr23_stream` (`R01–R14`): **12/12 ĐẠT** (`0,767s`)
 - `docs/testing/iot-v2/review_after_pr27.py`: **10/10 ĐẠT** (`0,790s`)
-- Stream Engine `unittest discover`: **35/35 ĐẠT** (`1,822s`)
+- Stream Engine `unittest discover`: **36/36 ĐẠT** (`1,992s`, gồm ca mới kiểm tra GS01 cả nhánh `fallback[-1]` và thu hồi bộ nhớ hữu hạn)
 - `docs/testing/iot-v2/review_mqtt_ack.py`: **ĐẠT** (`120 / 121 / 2`)
 - `review_pr23_alert_pg.ps1` & `review_late_pg.ps1`: **ĐẠT** (`[('RAIN','CLOSED'),('STORM','CLOSED')]`, `[(60, 30.0)] → [(60, 30.0)]`)
+- `Smurf/tools/iot-v2-test/test_pr29_dom_accounting.mjs`: **ĐẠT**
 - Agent Core `pytest`: **225 passed, 3 skipped** (`36,61s`)
 - `tsc --noEmit` (`web-backend` & `web-frontend`): **0 lỗi**
 - Demo cũ một người dùng (`smurf_platform` cổng `3000/8000` & `smurf_database.sqlite`): **Giữ nguyên vẹn (`HTTP 200`)**
