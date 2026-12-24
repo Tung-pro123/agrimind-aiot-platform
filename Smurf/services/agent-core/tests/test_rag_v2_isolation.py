@@ -772,6 +772,128 @@ class RagV2PR16Tests(unittest.TestCase):
         self.assertIn("MISSING_NO_PROFILE_NOTICE", noprof_bad["validation_failures"])
         self.assertIn("Chưa có hồ sơ cây trồng", noprof_bad["answer_vi"])
 
+    def test_9_pr42_sample_bound_grounding_edge_matrix(self):
+        """PR42 (GS10): Soil vs air 30%, two consecutive samples, UTC vs UTC+7 & midnight rollover, wrong date, conflicting times, negated verdict, reversed range, negative moisture."""
+        class _StaticLLM:
+            def __init__(self, answer_vi: str):
+                self.answer_vi = answer_vi
+
+            def chat(self, **kwargs):
+                return SimpleNamespace(
+                    ok=True,
+                    model="qwen2.5-7b-mock",
+                    provider="local",
+                    duration_ms=20,
+                    content=json.dumps({"answer_vi": self.answer_vi, "cited_sources": [], "confidence": "HIGH"}),
+                    error_message=None,
+                )
+
+        def ask_with(llm, snap, question, zone_id=None):
+            with patch.dict(os.environ, {"INTERNAL_SERVICE_TOKEN": TOKEN, "LLM_PROFILE": "local"}):
+                c = self._client(llm_client=llm)
+                r = c.post(
+                    "/api/v2/rag/ask",
+                    headers={"X-Internal-Service-Token": TOKEN},
+                    json={"tenant_id": "tenant-A", "user_id": "1", "zone_id": zone_id, "question": question, "farm_snapshot": snap},
+                )
+                self.assertEqual(r.status_code, 200)
+                return r.json()
+
+        # 1) Soil=30% & Air=30% in same zone (different thresholds: soil 20-40% IN_RANGE vs air 55-80% LOW)
+        snap_soil_and_air = {
+            "zones": [{"zone_id": "z2", "zone_name": "Khu A2", "farm_id": "f1", "farm_name": "Vườn Demo", "crop_name": "Nha đam", "soil_min": 20.0, "soil_max": 40.0}],
+            "devices": [
+                {
+                    "device_id": "d-soil", "zone_id": "z2", "farm_id": "f1", "display_code": "Đầu dò Đất",
+                    "zone_name": "Khu A2", "farm_name": "Vườn Demo", "timezone": "Asia/Ho_Chi_Minh",
+                    "event_time": "2026-12-24T08:00:00Z", "age_sec": 2, "is_stale": False,
+                    "metrics_json": {"soil_moisture_pct": 30.0},
+                    "crop_name": "Nha đam", "stage": "Sinh trưởng", "profile_version": 2,
+                    "soil_min": 20.0, "soil_max": 40.0, "air_hum_min": 55.0, "air_hum_max": 80.0,
+                },
+                {
+                    "device_id": "d-air", "zone_id": "z2", "farm_id": "f1", "display_code": "Đầu dò Không Khí",
+                    "zone_name": "Khu A2", "farm_name": "Vườn Demo", "timezone": "Asia/Ho_Chi_Minh",
+                    "event_time": "2026-12-24T08:00:00Z", "age_sec": 2, "is_stale": False,
+                    "metrics_json": {"air_humidity_pct": 30.0},
+                    "crop_name": "Nha đam", "stage": "Sinh trưởng", "profile_version": 2,
+                    "soil_min": 20.0, "soil_max": 40.0, "air_hum_min": 55.0, "air_hum_max": 80.0,
+                },
+            ],
+            "openAlerts": [],
+        }
+        # Asking specifically for soil moisture -> LLM answering ONLY "độ ẩm không khí" MUST be rejected!
+        r_swap = ask_with(
+            _StaticLLM("Độ ẩm không khí tại Khu A2 lúc 08:00 UTC là 30%, trong khoảng 20–40% của Nha đam."),
+            snap_soil_and_air,
+            "Độ ẩm đất tại Khu A2 hiện tại là bao nhiêu?",
+            "z2",
+        )
+        self.assertEqual(r_swap["response_category"], "DETERMINISTIC_FALLBACK")
+        self.assertIn("WRONG_METRIC_TYPE:expected_soil_moisture", r_swap["validation_failures"])
+
+        # Valid answer stating soil moisture properly + UTC+7 equivalent (08:00 UTC == 15:00 UTC+7)!
+        r_utc7 = ask_with(
+            _StaticLLM("Độ ẩm đất tại Khu A2 lúc 15:00 UTC+7 là 30%, nằm trong khoảng 20–40% của Nha đam."),
+            snap_soil_and_air,
+            "Độ ẩm đất tại Khu A2 hiện tại là bao nhiêu?",
+            "z2",
+        )
+        self.assertEqual(r_utc7["mode"], "llm_generated_grounded")
+        self.assertEqual(r_utc7["response_category"], "LLM_DIRECT")
+        self.assertFalse(r_utc7["has_stale_data"])
+        self.assertEqual(r_utc7["evidence"]["verified_facts"][0]["profile_version"], 2)
+
+        # 2) Midnight date rollover: 2026-12-24T19:00:00Z == 02:00 UTC+7 ngày 25/12/2026!
+        snap_midnight = {
+            "zones": [{"zone_id": "z2", "zone_name": "Khu A2", "farm_id": "f1", "farm_name": "Vườn Demo", "crop_name": "Nha đam", "soil_min": 20.0, "soil_max": 40.0}],
+            "devices": [{
+                "device_id": "d-soil", "zone_id": "z2", "farm_id": "f1", "display_code": "Đầu dò A2",
+                "zone_name": "Khu A2", "farm_name": "Vườn Demo", "timezone": "Asia/Ho_Chi_Minh",
+                "event_time": "2026-12-24T19:00:00Z", "age_sec": 2, "is_stale": False,
+                "metrics_json": {"soil_moisture_pct": 30.0},
+                "crop_name": "Nha đam", "profile_version": 1, "soil_min": 20.0, "soil_max": 40.0,
+            }],
+            "openAlerts": [],
+        }
+        r_roll_ok = ask_with(
+            _StaticLLM("Độ ẩm đất tại Khu A2 lúc 02:00 UTC+7 ngày 25/12/2026 là 30%, nằm trong khoảng 20–40% của Nha đam."),
+            snap_midnight, "Độ ẩm đất Khu A2?", "z2",
+        )
+        self.assertEqual(r_roll_ok["mode"], "llm_generated_grounded")
+
+        # Wrong date (25/12/2026 paired with UTC instead of UTC+7) MUST be rejected!
+        r_roll_bad = ask_with(
+            _StaticLLM("Độ ẩm đất tại Khu A2 lúc 02:00 UTC ngày 25/12/2026 là 30%, nằm trong khoảng 20–40% của Nha đam."),
+            snap_midnight, "Độ ẩm đất Khu A2?", "z2",
+        )
+        self.assertEqual(r_roll_bad["mode"], "llm_fallback_deterministic")
+
+        # 3) Two consecutive samples on same device: sample moves 08:00 -> 08:01; LLM citing old 08:00 MUST be rejected!
+        snap_next = json.loads(json.dumps(snap_midnight))
+        snap_next["devices"][0]["event_time"] = "2026-12-24T08:01:00Z"
+        r_old_t = ask_with(
+            _StaticLLM("Độ ẩm đất tại Khu A2 lúc 08:00 UTC là 30%, nằm trong khoảng 20–40% của Nha đam."),
+            snap_next, "Độ ẩm đất Khu A2?", "z2",
+        )
+        self.assertEqual(r_old_t["mode"], "llm_fallback_deterministic")
+        self.assertTrue(any("WRONG_TIMESTAMP" in f for f in r_old_t["validation_failures"]))
+
+        # 4) Conflicting times, reversed range 40-20%, negative moisture -30%, negated verdict "không nằm trong khoảng"
+        snap_single = json.loads(json.dumps(snap_midnight))
+        snap_single["devices"][0]["event_time"] = "2026-12-24T08:00:00Z"
+        for label, bad_txt, expected_err in [
+            ("conflicting_times", "Đo lúc 08:00 UTC và 19:42 UTC: độ ẩm đất Khu A2 là 30%, nằm trong khoảng 20–40% của Nha đam.", "CONFLICTING_TIMESTAMPS"),
+            ("reversed_range", "Độ ẩm đất tại Khu A2 lúc 08:00 UTC là 30%, nằm trong khoảng 40–20% của Nha đam.", "REVERSED_THRESHOLD_RANGE"),
+            ("negative_moisture", "Độ ẩm đất tại Khu A2 lúc 08:00 UTC là -30%, nằm trong khoảng 20–40% của Nha đam.", "NEGATIVE_MOISTURE_VALUE"),
+            ("negated_in_range", "Độ ẩm đất tại Khu A2 lúc 08:00 UTC là 30%, không nằm trong khoảng 20–40% của Nha đam.", "NEGATED_VERDICT_EXPECTED_IN_RANGE"),
+        ]:
+            res = ask_with(_StaticLLM(bad_txt), snap_single, "Độ ẩm đất Khu A2?", "z2")
+            self.assertEqual(res["mode"], "llm_fallback_deterministic", f"{label}: {res}")
+            self.assertEqual(res["response_category"], "DETERMINISTIC_FALLBACK", f"{label}")
+            self.assertTrue(any(expected_err in f for f in res["validation_failures"]), f"{label}: got {res['validation_failures']}")
+            self.assertFalse(res["auto_irrigation_triggered"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,23 @@
+{
+  "verifiedAt": "2026-12-24T13:44:54.846Z",
+  "checks": {
+    "live1HzDriftDuringAiWait": {
+      "ok": true,
+      "cardSeqBefore": "5",
+      "cardSeqAfter": "8",
+      "explanationSampleTimeText": "Mẫu lời giải thích: Độ ẩm A2 @ 20:45:02",
+      "driftNoteVisible": true
+    },
+    "zoneSwitchMidWaitAborted": {
+      "ok": true,
+      "scopeBadge": "Đang hỏi: Vườn PR42 · Khu A2",
+      "stageBadge": "Đã hủy lượt hỏi AI",
+      "screenshot": "docs/testing/iot-v2/pr42/pr42_zone_switch_mid_wait_redacted.png",
+      "secretsZeroLeaks": true
+    },
+    "accountSwitchAtoBClean": {
+      "ok": true
+    }
+  },
+  "passed": true
+}

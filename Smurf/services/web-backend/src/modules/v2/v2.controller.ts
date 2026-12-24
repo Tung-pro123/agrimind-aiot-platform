@@ -917,7 +917,7 @@ export class V2Controller {
       const latest = filterByZones
         ? await client.query(
             `SELECT d.device_id, d.farm_id, d.zone_id, d.display_code, d.name, d.device_type, d.sample_interval_sec,
-                    f.name AS farm_name, z.name AS zone_name,
+                    f.name AS farm_name, f.timezone, z.name AS zone_name,
                     lt.event_time, lt.received_at, lt.metrics_json,
                     cp.crop_name, cp.stage, cp.soil_min, cp.soil_max, cp.air_temp_min, cp.air_temp_max,
                     cp.air_hum_min, cp.air_hum_max, cp.version AS profile_version
@@ -935,7 +935,7 @@ export class V2Controller {
           )
         : await client.query(
             `SELECT d.device_id, d.farm_id, d.zone_id, d.display_code, d.name, d.device_type, d.sample_interval_sec,
-                    f.name AS farm_name, z.name AS zone_name,
+                    f.name AS farm_name, f.timezone, z.name AS zone_name,
                     lt.event_time, lt.received_at, lt.metrics_json,
                     cp.crop_name, cp.stage, cp.soil_min, cp.soil_max, cp.air_temp_min, cp.air_temp_max,
                     cp.air_hum_min, cp.air_hum_max, cp.version AS profile_version

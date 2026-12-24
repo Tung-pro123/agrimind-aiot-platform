@@ -1149,12 +1149,31 @@ export default function MultiTenantDashboard({
                           data-testid="ai-verified-evidence"
                           className="rounded-lg bg-white border border-emerald-200 p-2.5 space-y-1.5"
                         >
-                          <p className="text-[11px] font-semibold text-emerald-900">
-                            Bằng chứng số liệu đã xác thực ({aiAnswer.evidence.devices.length} thiết bị · {Number(aiAnswer.evidence.open_alerts_count || 0)} cảnh báo mở trong phạm vi)
-                          </p>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="text-[11px] font-semibold text-emerald-900">
+                              Bằng chứng số liệu đã xác thực ({aiAnswer.evidence.devices.length} thiết bị · {Number(aiAnswer.evidence.open_alerts_count || 0)} cảnh báo mở trong phạm vi)
+                            </p>
+                            <span
+                              data-testid="ai-explanation-sample-time"
+                              className="font-mono text-[10px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-1.5 py-0.5"
+                            >
+                              Mẫu lời giải thích:{" "}
+                              {aiAnswer.evidence.devices
+                                .map((ed: any) =>
+                                  ed.event_time ? `${ed.display_code} @ ${displayTime(ed.event_time)}` : `${ed.display_code} @ chưa có mẫu`,
+                                )
+                                .join(" · ")}
+                            </span>
+                          </div>
                           {aiAnswer.evidence.devices.map((ed: any, idx: number) => {
                             const soil = ed.metrics?.soil_moisture_pct;
                             const rng = Array.isArray(ed.soil_range) && ed.soil_range.length === 2 ? ed.soil_range : null;
+                            const liveDev = devices.find(d => d.deviceId === ed.device_id);
+                            const liveAdvanced = Boolean(
+                              liveDev?.eventTime &&
+                                ed.event_time &&
+                                Date.parse(liveDev.eventTime) > Date.parse(ed.event_time),
+                            );
                             let vLabel = ed.crop_name ? "" : "Chưa có hồ sơ cây";
                             if (typeof soil === "number" && rng) {
                               vLabel =
@@ -1170,6 +1189,7 @@ export default function MultiTenantDashboard({
                                 data-testid={`ai-evidence-dev-${ed.device_id || idx}`}
                                 data-zone-id={ed.zone_id || ""}
                                 data-event-time={ed.event_time || ""}
+                                data-live-advanced={liveAdvanced ? "true" : "false"}
                                 className="flex flex-wrap items-center justify-between gap-2 text-[11px] border-t border-slate-100 pt-1"
                               >
                                 <span className="text-slate-800">
@@ -1178,10 +1198,14 @@ export default function MultiTenantDashboard({
                                   {typeof soil === "number" ? ` · Độ ẩm đất: ${soil}%` : ""}
                                   {ed.crop_name ? ` · ${ed.crop_name}` : ""}
                                   {vLabel ? ` · ${vLabel}` : ""}
+                                  {ed.profile_version ? ` (v${ed.profile_version})` : ""}
                                 </span>
                                 <span className="font-mono text-[10px] text-slate-500">
                                   Đo lúc: {ed.event_time ? displayTime(ed.event_time) : "chưa có mẫu"}
                                   {ed.is_stale ? " · DỮ LIỆU CŨ" : ""}
+                                  {liveAdvanced && liveDev?.eventTime
+                                    ? ` · Dashboard mới nhất: ${displayTime(liveDev.eventTime)}`
+                                    : ""}
                                 </span>
                               </div>
                             );
