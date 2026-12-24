@@ -202,6 +202,30 @@ _COMPARE_MARKERS = (
 )
 
 
+def _safe_snippet(text: str, max_chars: int = 300) -> str:
+    """Truncate a RAG chunk cleanly without leaving unclosed brackets, quotes, or mid-word cuts."""
+    s = _norm_ws(text)
+    if len(s) > max_chars:
+        cut = s[:max_chars]
+        # Prefer cutting at last sentence boundary or space
+        last_sp = cut.rfind(" ")
+        if last_sp > max_chars // 2:
+            cut = cut[:last_sp]
+        s = cut.rstrip(" ,;:-–—/([{")
+    # Balance any unclosed brackets/quotes left by slicing
+    for open_ch, close_ch in (("(", ")"), ("[", "]"), ("{", "}")):
+        while s.count(open_ch) > s.count(close_ch):
+            idx = s.rfind(open_ch)
+            if idx < 0:
+                break
+            s = s[:idx].rstrip(" ,;:-–—/([{")
+    if s.count('"') % 2 != 0:
+        idx = s.rfind('"')
+        if idx >= 0:
+            s = s[:idx].rstrip(" ,;:-–—/")
+    return s + ("..." if len(_norm_ws(text)) > len(s) else "")
+
+
 def _norm_ws(text: str) -> str:
     return re.sub(r"\s+", " ", (text or "")).strip()
 
@@ -343,7 +367,7 @@ def _resolve_zone_scope(
             "ambiguous_zones": [z["zone_name"] for z in catalog],
             "unknown_mentions": unknown_mentions,
             "clarification_message": (
-                f"Không tìm thấy khu \"{', '.join(unknown_mentions)}\" trong tài khoản của bạn. "
+                f"Không tìm thấy khu trồng bạn nêu trong tài khoản của bạn. "
                 f"Các khu hiện có: {avail}. Vui lòng chọn hoặc nêu đúng tên khu bạn muốn kiểm tra."
             ),
             "catalog": catalog,
@@ -1189,7 +1213,7 @@ def build_rag_v2_router(
                 deterministic_parts.append("Cảnh báo đang mở trong phạm vi hỏi:\n" + "\n".join(alert_lines))
 
             if verified_chunks and scope_status not in ("UNKNOWN_ZONE", "ZONE_CONFLICT", "AMBIGUOUS_DUPLICATE_ZONE_NAME"):
-                doc_lines = [f"• [{c.src_id}] ({c.title}): {c.content[:320]}" for c in verified_chunks[:3]]
+                doc_lines = [f"• [{c.src_id}] ({c.title}): {_safe_snippet(c.content, 300)}" for c in verified_chunks[:3]]
                 deterministic_parts.append("Tài liệu tham chiếu thuộc phạm vi của bạn:\n" + "\n".join(doc_lines))
 
             citations = (

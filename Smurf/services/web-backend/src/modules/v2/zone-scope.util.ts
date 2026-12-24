@@ -165,7 +165,7 @@ export function resolveZoneScope(
       ambiguousZones: catalog.map(z => z.zone_name),
       unknownMentions,
       clarificationMessage:
-        `Không tìm thấy khu "${unknownMentions.join(', ')}" trong tài khoản của bạn. ` +
+        `Không tìm thấy khu trồng bạn nêu trong tài khoản của bạn. ` +
         `Các khu hiện có: ${avail}. Vui lòng chọn hoặc nêu đúng tên khu bạn muốn kiểm tra.`,
     };
   }
