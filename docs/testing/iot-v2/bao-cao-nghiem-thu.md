@@ -276,3 +276,46 @@ Mốc gốc trước đợt này: `cf07598`. Toàn bộ bài tái hiện mới (
 2. **T18 — Mốc tải mục tiêu 100 thiết bị + 50 trình duyệt Chrome thật / 30 phút (`180k`) / 8 giờ (`2,88M`):** **CHƯA ĐẠT / CÒN MỞ** trên laptop dùng chung (`15,71 GiB` RAM, commit ảo `93–97%`, `C:` trống `12,5–17,1 GB`); cần máy khách tách biệt ≥ `32 GiB` RAM và máy chủ SSD trống ≥ `40 GiB`.
 3. **Cải thiện độ chính xác Ollama 7B ở tình huống đa khu nội bộ (`Q03`) và chuỗi JSON có ngoặc kép (`Q17`):** đã ghi rõ nguyên nhân và giải pháp trong [pr37/README.md](pr37/README.md) để xử lý ở đợt sau.
 4. **TLS tên miền công khai Internet & Tự xóa dữ liệu (`auto-purge`):** giữ nguyên trạng thái chưa triển khai công khai và tắt `auto-purge`.
+
+---
+
+## 11. Đợt cập nhật sau PR37 (PR38–PR41 · Đóng GS06, GS07, GS08 & Phân tích nguyên nhân gốc GS09)
+
+Mốc gốc trước đợt này: `8f8e160`. Đã tái hiện lỗi gốc (`review_after_pr37.py`: **1/5 PASS, 4 FAIL**; `review_pr37_grader.mjs`: **2/5 PASS, 3 FAIL** — lưu tại [pr38/baseline_before_pr38.json](pr38/baseline_before_pr38.json)), triển khai lần lượt PR38 → PR41 trên từng nhánh riêng và gộp vào `main` cục bộ (**chưa push**, không sửa báo cáo cũ, không xóa dữ liệu, không đổi cấu hình PostgreSQL/Windows OS).
+
+### 11.1 Tổng hợp kết quả PR38–PR41
+
+| PR | Mức | Kết quả đã xác minh thực tế | Commit & Bằng chứng |
+| --- | --- | --- | --- |
+| **PR38 (GS06)** | P0 | Triển khai chọn đúng khu có ranh giới Unicode/gạch nối (`Khu A` ≠ `Khu A2` ≠ `Khu A20` ≠ `Khu A-2`, viết hoa, nhiều dấu cách) xuyên suốt 3 lớp (`MultiTenantDashboard.tsx` → `zone-scope.util.ts` / `v2.controller.ts` → `rag_v2.py`). Lọc thiết bị, hồ sơ cây, tài liệu riêng khác khu, **tài liệu công khai khác cây** và lọc cảnh báo **trước `LIMIT 10`** (kiểm chứng `12` cảnh báo mới ở `Khu A` không che `1` cảnh báo cũ ở `Khu A2`), đồng bộ nguyên tắc cho `buildLocalGroundedAnswer` khi `agent-core-v2` tạm dừng. UI hiển thị `ai-zone-select` (gồm khu trống & 2 vườn trùng tên khu) + `ai-scope-badge`, gửi cùng `zoneId` ở cả Bước 1 & Bước 2, tự `abort()` khi đổi khu giữa chừng. Đạt 4/4 ca chọn khu trong `review_after_pr37.py`, 7/7 `test_rag_v2_isolation.py`, và **PASS** toàn bộ E2E + Chrome (`test_pr38_zone_scoping.mjs`) | `3fca6f8`, [pr38/README.md](pr38/README.md), [pr38/baseline_before_pr38.json](pr38/baseline_before_pr38.json), [pr38/pr38_evidence.json](pr38/pr38_evidence.json) |
+| **PR39 (GS07)** | P0 | Bổ sung `evidence.verified_facts` tính bằng mã (`LOW`/`HIGH`/`IN_RANGE`/`NO_PROFILE`/`NO_DATA`), khối bằng chứng UI bền vững khi chờ/hủy + cảnh báo trôi mẫu giữa Bước 1 và Bước 2, cùng bộ kiểm chứng hậu sinh `_validate_llm_answer(...)` chặn câu cụt ngoặc/dấu câu, sai cây, sai ngưỡng, ngược chiều cao/thấp, sai đơn vị `°C`, trích dẫn nguồn không tồn tại `SRC-999`, thiếu giờ đo, thiếu cảnh báo dữ liệu cũ (đã loại trừ tên khu `"Khu Mẫu Cũ"` trước khi kiểm tra) hoặc tự nhận bật máy bơm. Gắn nhãn `[Nguồn đo xác thực]` giữ tên thiết bị (Q11) mà không bịa thêm số liệu; tách rõ `llm_attempted / llm_replied / llm_validated_ok / used_deterministic_fallback`. Đạt **5/5 OK** `review_after_pr37.py`, **8/8 PASS** `test_rag_v2_isolation.py`, và chạy đối chứng Ollama thật `qwen2.5:7b` cho `Q03`, `Q11`, `Q17` (Q11 `llm_validated_ok=true`, không còn câu cụt, tự khôi phục `LLM_PROFILE=disabled`) | `24c6f75`, [pr39/README.md](pr39/README.md), [pr39/pr39_live_ollama_q03_q11_q17.json](pr39/pr39_live_ollama_q03_q11_q17.json) |
+| **PR40 (GS08)** | P1 | Tách hàm chấm thuần [ai_eval_grader.mjs](../../../Smurf/tools/iot-v2-test/ai_eval_grader.mjs) và đổi [review_pr37_grader.mjs](review_pr37_grader.mjs) sang `import` trực tiếp (giữ nguyên 5 đầu vào & nhãn mong đợi → **5/5 PASS**). Khớp chính xác số/đơn vị (`30%`/`30.0%`/`30,0%` ≠ `130%`/`30°C`), ranh giới khu (`Khu A` ≠ `Khu A2`), giờ đo hiển thị (không dùng `evidence.devices[0].event_time` metadata), kiểm tra ngày, chặn kết luận ngược & câu cụt trên toàn văn trước khi cắt `answerPreview`, tách độc lập `correctTenant` vs `correctZone` vs `hasDeviceName`, không tính fallback là thành công của Ollama, đo `timeToSnapshotMs` vs `timeToExplainMs`, và trả **`exitCode = 1`** khi sai khu (`neg_wrong_zone`) hoặc khôi phục thất bại (`neg_restore_fail`). Kết quả chạy đầy đủ: **20/20** LLM tắt (`0` rò rỉ) + **8/8** câu cốt lõi Ollama thật `qwen2.5:7b` đạt chất lượng cuối (`3/8` sinh trực tiếp `llm_validated_ok=true`: Q02/Q05/Q17; `1` làm rõ tức thì Q01; `4` fallback xác định an toàn; `timeToSnapshotMs p50 = 158 ms`, `restoredVerified = true`) | `a3d9331`, [pr40/README.md](pr40/README.md), [pr40/run_full_20q_ollama8/ai_eval_report.json](pr40/run_full_20q_ollama8/ai_eval_report.json), [pr40/neg_wrong_zone/ai_eval_report.json](pr40/neg_wrong_zone/ai_eval_report.json), [pr40/neg_restore_fail/ai_eval_report.json](pr40/neg_restore_fail/ai_eval_report.json) |
+| **PR41 (GS09)** | P1 | Xây công cụ đối soát chỉ đọc `audit_boot_reconciliation.mjs` (kiểm toán lại `soak-mb-my1apa8k` của PR36: khớp tuyệt đối 3 bảng **`1.524/1.524/1.524`**, `0` trùng, phương trình `618 + 906 + 10.476 + 0 = 12.000` đúng 100%, `max_seq=47`, `1.524` WS / `0` DOM) và bổ sung quan sát thuần vào `/api/v2/metrics` (`eventLoopDelayMs`, `workerPool.waitMs`, `txLatencyMs`, `outbox.publishLagMs`). Đo thang 0 trình duyệt `10 → 25 → 50 → 100` thiết bị và cô lập từng yếu tố: (a) truy vấn đối soát giữa chừng tốn `262–315 ms/lần`, đẩy `pgPoolWait` +52% (`63→96 ms`) và `outboxLag` +39%; (b) phát dồn đồng loạt `burst` tranh `workerPool=48` (`pgPoolWait p95 = 100 ms`, `pgTx p95 = 140 ms`, `serverPersist p95 = 130/145 ms`) so với phát rải đều `staggered` 1 Hz (`pgPoolWait p95 = 0 ms`, `pgTx p95 = 22 ms`, **`serverPersist p95 = 18/17 ms`**); (c) ở 0 trình duyệt sau khi tách guard tài nguyên sang bất đồng bộ và không chạy Ollama nền (VM `86–88%`), cả **`100 dev × 120s` burst** và **staggered** đều **PASS 100%** ma trận gốc (`12.000/12.000`, `0` lỗi, `schedLag 15/9 ms`, `ws p95 145–165 ms`, `serverEL p95 = 20,9–22,7 ms`). Kiểm toán đĩa: PG `701,6 MB` (bảng `stream_checkpoints` phình `237,8 MB`), `pg_wal 1,01 GiB`, Redpanda `140,7 MB`, `C:` trống `22,16 GB` | `d372890`, [pr41/README.md](pr41/README.md), [pr41/audit_pr36_soak_mb_my1apa8k.json](pr41/audit_pr36_soak_mb_my1apa8k.json), [pr41/step_07_100dev_120s_0b_burst_clean_loop.json](pr41/step_07_100dev_120s_0b_burst_clean_loop.json), [pr41/step_08_100dev_120s_0b_staggered_clean_loop.json](pr41/step_08_100dev_120s_0b_staggered_clean_loop.json) |
+
+### 11.2 Kết quả hồi quy toàn hệ thống sau PR41 (`HEAD = d372890`)
+
+- `python docs/testing/iot-v2/review_after_pr32.py` (**GS03 + GS04**): **3/3 OK**
+- `node docs/testing/iot-v2/review_pr31_gate.mjs` (**GS05**): **7/7 ĐẠT**
+- `Smurf\services\agent-core\.venv\Scripts\python.exe docs\testing\iot-v2\review_after_pr37.py` (**GS06 + GS07**): **5/5 OK**
+- `node docs/testing/iot-v2/review_pr37_grader.mjs` (**GS08**): **5/5 ĐẠT**
+- `node Smurf/tools/iot-v2-test/test_pr40_grader_unit.mjs`: **PASS**
+- `node Smurf/tools/iot-v2-test/test_pr35_soak_gate.mjs`: **18/18 ĐẠT** + kiểm tra mã thoát CLI
+- `node docs/testing/iot-v2/review_gs02_dom.mjs` (**GS02**): **4/4 ĐẠT**
+- `python Smurf/tools/iot-v2-test/test_pr13_retry.py`: **7/7 OK**
+- `python Smurf/tools/iot-v2-test/test_pr33_https_timing.py`: **9/9 PASS**
+- `python docs/testing/iot-v2/review_mqtt_ack.py`: **ĐẠT (`120 / 121 / 2`)**
+- `node Smurf/tools/iot-v2-test/run_t00.mjs`: **12/12 PASS**
+- Bộ 5 unittest độc lập (`review_stream_cases`, `review_pr18_recovery`, `review_pr23_stream`, `review_after_pr27`, `review_gs01_migration`): **15/15 OK**
+- Agent Core `pytest`: **227 passed, 4 skipped** (`41,12s`)
+- `npx tsc --noEmit --incremental false` (`web-backend` & `web-frontend`): **0 lỗi**
+- `review_pr23_alert_pg.ps1` & `review_late_pg.ps1`: **ĐẠT** (`[('RAIN','CLOSED'),('STORM','CLOSED')]`, `[(60, 30.0)] → [(60, 30.0)]`)
+- Demo cũ (`smurf_database.sqlite`) còn nguyên vẹn; stack `agrimind_v2_test` ở trạng thái `OK` / `PG=READY` / `LLM_PROFILE=disabled`.
+
+### 11.3 Hạng mục còn mở / CHƯA KIỂM CHỨNG sau PR41 (trung thực giữ nguyên trạng thái mở)
+
+1. **T16 — Phần cứng ESP32 vật lý thật:** **CHƯA KIỂM CHỨNG** (thiếu bo mạch vật lý).
+2. **T18 — Mốc tải đa trình duyệt (`4 / 10 / 50` Chrome thật đồng thời) ở 100 thiết bị:** trên máy tính 15,71 GiB dùng chung vẫn giữ trạng thái **MỞ / CHƯA ĐẠT** (cần máy tạo tải + máy mở Chrome tách biệt khỏi máy chủ Docker; mốc 0 trình duyệt `100 dev × 120s` đã đạt 100% ma trận gốc ở PR41).
+3. **Chạy bền bỉ 30 phút (`180k` mẫu) & 8 giờ (`2,88M` mẫu) ở 100 thiết bị:** giữ **MỞ** (cần kế hoạch xử lý phình bảng `stream_checkpoints` `237,8 MB` / `outbox` `225,8 MB` có kiểm chứng trước và dư địa đĩa ≥ `40 GiB` trên ổ Docker/PG).
+4. **Mở rộng 20/20 câu liên tiếp bằng Ollama thật & tối ưu tốc độ suy luận CPU-only:** mới chạy đủ `20/20` LLM tắt + `8/8` câu cốt lõi Ollama thật `qwen2.5:7b` (`3/8` sinh trực tiếp qua hậu kiểm do giới hạn CPU/RAM ~35–90s/câu).
+5. **TLS tên miền công khai Internet & Tự xóa dữ liệu (`auto-purge`):** giữ **TẮT / CHƯA TRIỂN KHAI CÔNG KHAI**.
+
