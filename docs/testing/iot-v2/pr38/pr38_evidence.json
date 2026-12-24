@@ -1,0 +1,54 @@
+{
+  "runAt": "2026-12-24T09:49:03.558Z",
+  "runTag": "my1dqf9i",
+  "checks": {
+    "same30_both_zones_A2_clean": {
+      "ok": true,
+      "mode": "grounded_deterministic_llm_off",
+      "resolvedZones": [
+        "36eebdcf-f6d5-42e3-9bb3-fd7f71eede7d"
+      ]
+    },
+    "cross_tenant_zone_id_rejected_404": {
+      "ok": true,
+      "status": 404
+    },
+    "sql_filter_before_limit_10": {
+      "ok": true,
+      "noisyZoneAInserted": 12,
+      "zoneA2AlertReturnedById": 1,
+      "zoneA2AlertReturnedByText": 1
+    },
+    "nestjs_fallback_parity_agent_paused": {
+      "ok": true,
+      "fbA2Mode": "rule_fallback_llm_offline",
+      "fbUnknownStatus": "UNKNOWN_ZONE",
+      "fbConflictStatus": "ZONE_CONFLICT",
+      "fbDupStatus": "AMBIGUOUS_DUPLICATE_ZONE_NAME",
+      "fbEmptyDevices": 0
+    }
+  },
+  "chromeWalkthrough": {
+    "ok": true,
+    "zoneOptionsCountA": 6,
+    "q1_khuA2": {
+      "scopeStatus": "SINGLE_ZONE",
+      "resolvedZones": "36eebdcf-f6d5-42e3-9bb3-fd7f71eede7d"
+    },
+    "q2_khuA": {
+      "scopeStatus": "SINGLE_ZONE",
+      "resolvedZones": "0eb41a1f-c727-441e-ad50-7b78b9fa9ce7"
+    },
+    "q3_khuA20": {
+      "scopeStatus": "UNKNOWN_ZONE"
+    },
+    "q4_compare": {
+      "scopeStatus": "MULTI_ZONE_COMPARE"
+    },
+    "uiConflictStatus": "ZONE_CONFLICT",
+    "stage1And2IdenticalZoneId": true,
+    "midWaitZoneSwitchAbortedStage2": true,
+    "accountSwitchAtoBIsolated": true
+  },
+  "passed": true
+}

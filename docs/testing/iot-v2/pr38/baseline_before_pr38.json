@@ -1,0 +1,25 @@
+{
+  "pr": "PR38_BASELINE_BEFORE_FIX",
+  "commit": "8f8e160",
+  "recordedAt": "2026-12-24T09:33:45Z",
+  "commands": [
+    "python -B -X utf8 docs/testing/iot-v2/review_after_pr32.py (EXIT=0, 3/3 PASS)",
+    "node docs/testing/iot-v2/review_pr31_gate.mjs (EXIT=0, 7/7 PASS)",
+    "Smurf/services/agent-core/.venv/Scripts/python.exe -B -X utf8 docs/testing/iot-v2/review_after_pr37.py (EXIT=1, 1/5 PASS, 4 FAIL)",
+    "node docs/testing/iot-v2/review_pr37_grader.mjs (EXIT=1, 2/5 PASS, 3 FAIL)"
+  ],
+  "review_after_pr37": {
+    "test_control_request_without_zone": "PASS",
+    "test_explicit_zone_filters_devices_and_alerts": "FAIL (evidence.devices had ['z1','z2'] instead of ['z2'])",
+    "test_zone_in_text_excludes_other_zone_from_model": "FAIL (DRY_ONLY_Z1 and Cà chua leaked into model prompt for Khu A2)",
+    "test_unknown_zone_not_mistaken_for_a_prefix": "FAIL (Khu A20 matched Khu A prefix without requesting clarification)",
+    "test_incomplete_answer_is_not_marked_grounded": "FAIL (GS07, scheduled for PR39: truncated text returned verbatim)"
+  },
+  "review_pr37_grader": {
+    "correct": "PASS",
+    "no facts": "PASS",
+    "wrong zone": "FAIL (Khu A2 accepted for Khu A)",
+    "wrong number": "FAIL (130% accepted for 30%)",
+    "missing time in answer": "FAIL (accepted via metadata despite missing visible time)"
+  }
+}

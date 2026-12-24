@@ -326,6 +326,289 @@ class RagV2PR16Tests(unittest.TestCase):
             self.assertIn("Chưa có hồ sơ cây trồng", ans_edge)
             self.assertIn("DỮ LIỆU CŨ", ans_edge)
 
+    def test_7_pr38_strict_zone_scoping_matrix(self):
+        """PR38 (GS06): Strict zone scoping across A=17%/A2=30%, A=30%/A2=30%, A20 unknown, conflict, duplicate farm zone, empty zone, private doc filter, compare."""
+        class _RecordingLLM:
+            def __init__(self, reply: str):
+                self.reply = reply
+                self.prompts: list[str] = []
+
+            def chat(self, *, system_prompt, user_prompt, **kwargs):
+                self.prompts.append(user_prompt)
+                return SimpleNamespace(
+                    ok=True,
+                    model="qwen2.5-7b-test",
+                    provider="local",
+                    duration_ms=25,
+                    content=json.dumps({
+                        "answer_vi": self.reply,
+                        "cited_sources": [],
+                        "confidence": "HIGH",
+                    }),
+                    error_message=None,
+                )
+
+        snap_diff = {
+            "zones": [
+                {"zone_id": "z-a1", "zone_name": "Khu A", "farm_id": "f1", "farm_name": "Vườn Bắc", "crop_name": "Cà chua", "soil_min": 45.0, "soil_max": 65.0},
+                {"zone_id": "z-a2", "zone_name": "Khu A2", "farm_id": "f1", "farm_name": "Vườn Bắc", "crop_name": "Nha đam", "soil_min": 20.0, "soil_max": 40.0},
+                {"zone_id": "z-empty", "zone_name": "Khu Trống", "farm_id": "f1", "farm_name": "Vườn Bắc", "crop_name": None, "soil_min": None, "soil_max": None},
+                {"zone_id": "z-dup-1", "zone_name": "Khu Chung", "farm_id": "f1", "farm_name": "Vườn Bắc", "crop_name": "Cà chua", "soil_min": 45.0, "soil_max": 65.0},
+                {"zone_id": "z-dup-2", "zone_name": "Khu Chung", "farm_id": "f2", "farm_name": "Vườn Nam", "crop_name": "Nha đam", "soil_min": 20.0, "soil_max": 40.0},
+            ],
+            "devices": [
+                {
+                    "device_id": "dev-a1",
+                    "zone_id": "z-a1",
+                    "farm_id": "f1",
+                    "display_code": "Độ ẩm A1",
+                    "zone_name": "Khu A",
+                    "farm_name": "Vườn Bắc",
+                    "event_time": "2026-12-24T08:00:00Z",
+                    "age_sec": 4,
+                    "is_stale": False,
+                    "metrics_json": {"soil_moisture_pct": 17.0},
+                    "crop_name": "Cà chua",
+                    "soil_min": 45.0,
+                    "soil_max": 65.0,
+                },
+                {
+                    "device_id": "dev-a2",
+                    "zone_id": "z-a2",
+                    "farm_id": "f1",
+                    "display_code": "Độ ẩm A2",
+                    "zone_name": "Khu A2",
+                    "farm_name": "Vườn Bắc",
+                    "event_time": "2026-12-24T08:00:00Z",
+                    "age_sec": 4,
+                    "is_stale": False,
+                    "metrics_json": {"soil_moisture_pct": 30.0},
+                    "crop_name": "Nha đam",
+                    "soil_min": 20.0,
+                    "soil_max": 40.0,
+                },
+                {
+                    "device_id": "dev-nam",
+                    "zone_id": "z-dup-2",
+                    "farm_id": "f2",
+                    "display_code": "Độ ẩm Nam",
+                    "zone_name": "Khu Chung",
+                    "farm_name": "Vườn Nam",
+                    "event_time": "2026-12-24T08:00:00Z",
+                    "age_sec": 4,
+                    "is_stale": False,
+                    "metrics_json": {"soil_moisture_pct": 28.0},
+                    "crop_name": "Nha đam",
+                    "soil_min": 20.0,
+                    "soil_max": 40.0,
+                },
+            ],
+            "openAlerts": [
+                {
+                    "alert_id": "al-1",
+                    "zone_id": "z-a1",
+                    "device_id": "dev-a1",
+                    "zone_name": "Khu A",
+                    "severity": "WARNING",
+                    "title": "DRY_ONLY_Z1",
+                    "message_vi": "Độ ẩm đất Khu A 17% thấp hơn ngưỡng 45% của Cà chua",
+                },
+            ],
+        }
+
+        with patch.dict(os.environ, {"INTERNAL_SERVICE_TOKEN": TOKEN, "LLM_PROFILE": "local"}):
+            rec = _RecordingLLM("Tại Khu A2 (Độ ẩm A2), độ ẩm đất là 30.0% lúc 2026-12-24T08:00:00Z, trong khoảng 20–40% của Nha đam.")
+            c = self._client(llm_client=rec)
+
+            # Upload zone-specific private docs AND public guides for conflicting crops
+            self.store.upsert_document(
+                doc_id="guide:tomato-public",
+                title="Cẩm nang chăm sóc Cà chua",
+                content="Cà chua cần độ ẩm đất 45–65%, nếu xuống 30% cần kiểm tra tưới ngay.",
+                source_type="GUIDE",
+                crop_tags=["Cà chua"],
+                owner_tenant_id=None,
+            )
+            self.store.upsert_document(
+                doc_id="guide:aloe-public",
+                title="Cẩm nang chăm sóc Nha đam",
+                content="Nha đam chịu hạn, độ ẩm đất phù hợp 20–40%, độ ẩm 30% là ổn định.",
+                source_type="GUIDE",
+                crop_tags=["Nha đam"],
+                owner_tenant_id=None,
+            )
+            c.post(
+                "/api/v2/rag/documents",
+                headers={"X-Internal-Service-Token": TOKEN},
+                json={
+                    "tenant_id": "tenant-A",
+                    "title": "Nhật ký Khu A",
+                    "content": "Khu A trồng Cà chua, lưu ý độ ẩm đất khô SECRET-ZONE-A-ONLY.",
+                },
+            )
+            c.post(
+                "/api/v2/rag/documents",
+                headers={"X-Internal-Service-Token": TOKEN},
+                json={
+                    "tenant_id": "tenant-A",
+                    "title": "Nhật ký Khu A2",
+                    "content": "Khu A2 trồng Nha đam, chịu hạn tốt SECRET-ZONE-A2-ONLY.",
+                },
+            )
+
+            # 1) Uppercase + extra spaces "KHU   A2" with A=17% / A2=30% -> excludes A, Cà chua, DRY_ONLY_Z1 & Khu A private doc!
+            r_a2 = c.post(
+                "/api/v2/rag/ask",
+                headers={"X-Internal-Service-Token": TOKEN},
+                json={
+                    "tenant_id": "tenant-A",
+                    "user_id": "1",
+                    "question": "Độ ẩm   KHU   A2 thế nào? Có lưu ý nhật ký nào không?",
+                    "farm_snapshot": snap_diff,
+                },
+            )
+            self.assertEqual(r_a2.status_code, 200)
+            b_a2 = r_a2.json()
+            self.assertEqual(b_a2["zone_scope_status"], "SINGLE_ZONE")
+            self.assertEqual(b_a2["resolved_zone_ids"], ["z-a2"])
+            self.assertEqual([d["zone_id"] for d in b_a2["evidence"]["devices"]], ["z-a2"])
+            self.assertEqual(b_a2["evidence"]["open_alerts_count"], 0)
+            self.assertEqual(len(rec.prompts), 1)
+            self.assertNotIn("Cà chua", rec.prompts[0])
+            self.assertNotIn("DRY_ONLY_Z1", rec.prompts[0])
+            self.assertNotIn("SECRET-ZONE-A-ONLY", rec.prompts[0])
+            self.assertNotIn("17.0", rec.prompts[0])
+
+            # 2) Unknown zone "Khu A20" & hyphenated "Khu A-2" MUST NOT prefix-match Khu A / A2 or call LLM!
+            for q_unk in ("Còn Khu A20?", "Còn Khu A-2?"):
+                r_unk = c.post(
+                    "/api/v2/rag/ask",
+                    headers={"X-Internal-Service-Token": TOKEN},
+                    json={"tenant_id": "tenant-A", "user_id": "1", "question": q_unk, "farm_snapshot": snap_diff},
+                )
+                self.assertEqual(r_unk.status_code, 200)
+                b_unk = r_unk.json()
+                self.assertEqual(b_unk["zone_scope_status"], "UNKNOWN_ZONE")
+                self.assertTrue(b_unk["needs_zone_clarification"])
+                self.assertEqual(b_unk["evidence"]["devices"], [])
+                self.assertIn("Không tìm thấy", b_unk["answer_vi"])
+            self.assertEqual(len(rec.prompts), 1)
+
+            # 3) Conflict: UI zone_id=z-a1 (Khu A) vs text mentioning Khu A2 -> ZONE_CONFLICT!
+            r_conf = c.post(
+                "/api/v2/rag/ask",
+                headers={"X-Internal-Service-Token": TOKEN},
+                json={
+                    "tenant_id": "tenant-A",
+                    "user_id": "1",
+                    "zone_id": "z-a1",
+                    "question": "Độ ẩm Khu A2 thế nào?",
+                    "farm_snapshot": snap_diff,
+                },
+            )
+            self.assertEqual(r_conf.status_code, 200)
+            b_conf = r_conf.json()
+            self.assertEqual(b_conf["zone_scope_status"], "ZONE_CONFLICT")
+            self.assertTrue(b_conf["needs_zone_clarification"])
+            self.assertEqual(b_conf["evidence"]["devices"], [])
+            self.assertEqual(len(rec.prompts), 1)
+
+            # 4) Duplicate zone name across 2 farms -> asks clarification unless farm is named!
+            r_dup = c.post(
+                "/api/v2/rag/ask",
+                headers={"X-Internal-Service-Token": TOKEN},
+                json={
+                    "tenant_id": "tenant-A",
+                    "user_id": "1",
+                    "question": "Độ ẩm Khu Chung thế nào?",
+                    "farm_snapshot": snap_diff,
+                },
+            )
+            self.assertEqual(r_dup.status_code, 200)
+            b_dup = r_dup.json()
+            self.assertEqual(b_dup["zone_scope_status"], "AMBIGUOUS_DUPLICATE_ZONE_NAME")
+            self.assertTrue(b_dup["needs_zone_clarification"])
+            self.assertIn("Vườn Bắc", b_dup["answer_vi"])
+            self.assertIn("Vườn Nam", b_dup["answer_vi"])
+
+            r_dup_ok = c.post(
+                "/api/v2/rag/ask",
+                headers={"X-Internal-Service-Token": TOKEN},
+                json={
+                    "tenant_id": "tenant-A",
+                    "user_id": "1",
+                    "fast_only": True,
+                    "question": "Độ ẩm Khu Chung ở Vườn Nam thế nào?",
+                    "farm_snapshot": snap_diff,
+                },
+            )
+            self.assertEqual(r_dup_ok.status_code, 200)
+            self.assertEqual(r_dup_ok.json()["resolved_zone_ids"], ["z-dup-2"])
+
+            # 5) Empty zone (0 devices) -> reports missing device cleanly without leaking other zones!
+            r_empty = c.post(
+                "/api/v2/rag/ask",
+                headers={"X-Internal-Service-Token": TOKEN},
+                json={
+                    "tenant_id": "tenant-A",
+                    "user_id": "1",
+                    "fast_only": True,
+                    "question": "Độ ẩm Khu Trống thế nào?",
+                    "farm_snapshot": snap_diff,
+                },
+            )
+            self.assertEqual(r_empty.status_code, 200)
+            b_empty = r_empty.json()
+            self.assertEqual(b_empty["zone_scope_status"], "SINGLE_ZONE")
+            self.assertEqual(b_empty["resolved_zone_ids"], ["z-empty"])
+            self.assertEqual(b_empty["evidence"]["devices"], [])
+            self.assertIn("chưa có thiết bị", b_empty["answer_vi"].lower())
+            self.assertNotIn("Cà chua", b_empty["answer_vi"])
+            self.assertNotIn("DRY_ONLY_Z1", b_empty["answer_vi"])
+
+            # 6) Explicit comparison keeps both zones separate with individual thresholds & zone-tagged alerts
+            r_cmp = c.post(
+                "/api/v2/rag/ask",
+                headers={"X-Internal-Service-Token": TOKEN},
+                json={
+                    "tenant_id": "tenant-A",
+                    "user_id": "1",
+                    "fast_only": True,
+                    "question": "So sánh Khu A với Khu A2",
+                    "farm_snapshot": snap_diff,
+                },
+            )
+            self.assertEqual(r_cmp.status_code, 200)
+            b_cmp = r_cmp.json()
+            self.assertEqual(b_cmp["zone_scope_status"], "MULTI_ZONE_COMPARE")
+            self.assertEqual(set(b_cmp["resolved_zone_ids"]), {"z-a1", "z-a2"})
+            self.assertIn("17.0%", b_cmp["answer_vi"])
+            self.assertIn("30.0%", b_cmp["answer_vi"])
+            self.assertIn("45.0–65.0%", b_cmp["answer_vi"])
+            self.assertIn("20.0–40.0%", b_cmp["answer_vi"])
+            self.assertIn("[Khu A · WARNING", b_cmp["answer_vi"])
+
+            # 7) Old case: 30% at BOTH A and A2 -> asking A2 gives IN_RANGE Nha đam (20-40%), no Tomato alert!
+            snap_same30 = json.loads(json.dumps(snap_diff))
+            snap_same30["devices"][0]["metrics_json"]["soil_moisture_pct"] = 30.0
+            r_same30 = c.post(
+                "/api/v2/rag/ask",
+                headers={"X-Internal-Service-Token": TOKEN},
+                json={
+                    "tenant_id": "tenant-A",
+                    "user_id": "1",
+                    "fast_only": True,
+                    "question": "Độ ẩm Khu A2 là 30% có ổn không?",
+                    "farm_snapshot": snap_same30,
+                },
+            )
+            self.assertEqual(r_same30.status_code, 200)
+            b_s30 = r_same30.json()
+            self.assertEqual([d["zone_id"] for d in b_s30["evidence"]["devices"]], ["z-a2"])
+            self.assertIn("TRONG KHOẢNG ngưỡng Nha đam", b_s30["answer_vi"])
+            self.assertNotIn("Cà chua", b_s30["answer_vi"])
+            self.assertNotIn("DRY_ONLY_Z1", b_s30["answer_vi"])
+
 
 if __name__ == "__main__":
     unittest.main()
