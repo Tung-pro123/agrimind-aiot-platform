@@ -1,0 +1,14 @@
+{
+  "pr": "PR34_BASELINE_BEFORE_FIX",
+  "commit": "cf07598",
+  "recordedAt": "2026-12-24T07:51:30Z",
+  "command": "python -X utf8 -B docs/testing/iot-v2/review_after_pr32.py",
+  "results": {
+    "test_no_publish_until_broker_confirms_ack_subscription": {
+      "status": "FAIL",
+      "expected": [],
+      "actual": [[0.0, 0], [1.0, 1], [2.0, 2]],
+      "rootCause": "on_connect treated local subscribe() return code rc==0 as proof of subscription without waiting for broker on_subscribe SUBACK."
+    }
+  }
+}

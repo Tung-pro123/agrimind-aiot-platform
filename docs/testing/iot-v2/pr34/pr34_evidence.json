@@ -1,0 +1,85 @@
+{
+  "pr": "PR34",
+  "issue": "GS04",
+  "verifiedAt": "2026-12-24T08:07:32.608Z",
+  "passed": true,
+  "offlineSubackMatrix": {
+    "no_suback": {
+      "publishes": 0,
+      "bufferedPending": 12,
+      "subackTimeouts": 1,
+      "subscribeCalls": 2
+    },
+    "rejected_suback_0x80": {
+      "publishes": 0,
+      "bufferedPending": 4,
+      "subackRejected": 1
+    },
+    "wrong_mid_then_granted": {
+      "publishesBeforeGrant": 0,
+      "staleSubacksIgnored": 1,
+      "subackOk": 1,
+      "saved": 12,
+      "uniqueServerRows": 12,
+      "pendingRemaining": 0
+    },
+    "reconnect_stale_suback_and_lost_ack": {
+      "publishesBeforeNewSuback": 0,
+      "staleSubacksIgnored": 1,
+      "staleAcksIgnored": 1,
+      "subackOk": 2,
+      "saved": 25,
+      "uniqueServerRows": 25,
+      "pendingRemaining": 0
+    }
+  },
+  "liveExportedMqttSnippet": {
+    "deviceId": "4950d4c6-f75b-4cec-b668-bfc399a78b59",
+    "broker": "127.0.0.1:18883 (MQTT-TLS verifying ca.crt)",
+    "bootId": "boot-b318968e",
+    "stats": {
+      "measured": 14,
+      "pending": 0,
+      "saved": 14,
+      "conflicts": 0,
+      "permanent_errors": 0,
+      "rejected": 0,
+      "dropped_gap_count": 0,
+      "missed_ticks": 0,
+      "retries": 0,
+      "suback_ok": 1,
+      "suback_rejected": 0,
+      "suback_timeouts": 0,
+      "stale_subacks_ignored": 0,
+      "stale_acks_ignored": 0
+    },
+    "pendingRemainingAtStop": 0,
+    "pgReceiptsCount": 14,
+    "pgRawCount": 14,
+    "exactPgParity": true,
+    "note": "Executed exact unmodified output of generateV2OneHzSnippet('mqtt', ...) against live Mosquitto TLS broker."
+  },
+  "liveExportedHttpsSnippet": {
+    "deviceId": "f0ba38ab-4a93-4834-bdd5-7bdeb5637121",
+    "transport": "HTTPS TLS 1.2/1.3 verifying local ca.crt -> live web-backend-v2",
+    "bootId": "boot-b037cc8c",
+    "stats": {
+      "measured": 12,
+      "pending": 0,
+      "saved": 12,
+      "retries": 0,
+      "conflicts": 0,
+      "permanent_errors": 0,
+      "rejected": 0,
+      "dropped_gap_count": 0,
+      "missed_ticks": 0,
+      "auth_revoked": false
+    },
+    "pendingRemainingAtStop": 0,
+    "pgReceiptsCount": 12,
+    "pgRawCount": 12,
+    "exactPgParity": true,
+    "note": "Executed exact unmodified output of generateV2OneHzSnippet('python', ...) against live HTTPS-TLS proxy & web-backend-v2."
+  },
+  "hardwareNote": "Physical ESP32 hardware (T16) remains CHUA KIEM CHUNG — no board attached."
+}

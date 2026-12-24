@@ -264,14 +264,32 @@ class VirtualClock:
         return SimThread
 
 
-def run_mqtt_sim(snippet: str, duration_sec: float, publish_handler):
+def run_mqtt_sim(
+    snippet: str,
+    duration_sec: float,
+    publish_handler,
+    *,
+    auto_suback: bool = True,
+    suback_codes: list | None = None,
+    sub_hook=None,
+):
+    """Run the exact web-exported MQTT snippet under a deterministic virtual clock.
+
+    - `auto_suback=True` (default for normal cases): delivers broker `on_subscribe(mid, [1])`
+      right after `subscribe()` returns `(0, mid)`.
+    - `auto_suback=False`: withholds `SUBACK` unless `sub_hook` or `publish_handler` explicitly
+      calls `client.on_subscribe(...)` (dedicated negative mock for GS04).
+    """
     clock = 0.0
     acks: list[tuple] = []
+    queued_subacks: list[tuple] = []
     client_ref = []
     ns: dict = {"__name__": "__main__"}
 
     class FakeClient:
         def __init__(self, *a, **kw):
+            self._next_mid = 0
+            self.subscribe_calls: list[tuple[float, int, str]] = []
             client_ref.append(self)
 
         def username_pw_set(self, *a, **kw):
@@ -285,9 +303,26 @@ def run_mqtt_sim(snippet: str, duration_sec: float, publish_handler):
 
         def loop_start(self):
             self.on_connect(self, None, {}, 0, None)
+            self._flush_subacks()
 
-        def subscribe(self, *a, **kw):
-            return 0, 1
+        def _flush_subacks(self):
+            while queued_subacks:
+                c, mid, codes = queued_subacks.pop(0)
+                if getattr(c, "on_subscribe", None):
+                    c.on_subscribe(c, None, mid, codes, None)
+
+        def subscribe(self, topic, *a, **kw):
+            self._next_mid += 1
+            mid = self._next_mid
+            self.subscribe_calls.append((round(clock, 3), mid, topic))
+            if sub_hook is not None:
+                res = sub_hook(clock, self, mid, topic)
+                if res is not None:
+                    queued_subacks.append((self, res[0], res[1]))
+            elif auto_suback:
+                codes = list(suback_codes) if suback_codes is not None else [1]
+                queued_subacks.append((self, mid, codes))
+            return 0, mid
 
         def publish(self, topic, payload, **kw):
             data = json.loads(payload)
@@ -299,10 +334,14 @@ def run_mqtt_sim(snippet: str, duration_sec: float, publish_handler):
     def tick(sec):
         nonlocal clock
         clock += max(0.001, sec)
+        if client_ref:
+            client_ref[0]._flush_subacks()
         while acks:
             c, m = acks.pop(0)
             c.on_message(c, None, m)
-        publish_handler(clock, client_ref[0], None)
+        if client_ref:
+            publish_handler(clock, client_ref[0], None)
+            client_ref[0]._flush_subacks()
         if clock >= duration_sec:
             raise Finished
 
@@ -319,6 +358,7 @@ def run_mqtt_sim(snippet: str, duration_sec: float, publish_handler):
             exec(snippet, ns)
         except Finished:
             pass
+    ns["_client"] = client_ref[0] if client_ref else None
     return ns
 
 
@@ -456,6 +496,113 @@ class PR13RetryTests(unittest.TestCase):
         self.assertEqual(len(server_saved), ns["stats"]["saved"])
         self.assertGreaterEqual(len(server_saved), 89)
         self.assertEqual(ns["stats"]["dropped_gap_count"], 0)
+        self.assertEqual(ns["stats"]["suback_ok"], 2, "Expected SUBACK both initially and after reconnect")
+
+    def test_pr34_mqtt_suback_gating_rejection_wrong_mid_reconnect_and_ack_edges(self):
+        """PR34/GS04: Zero publish without SUBACK, on rejection (0x80), wrong/stale mid, reconnect stale SUBACK, timeout retry, & ACK edge cases."""
+        # 1. No SUBACK -> 0 publishes, samples buffered in pending, timeout logs & re-subscribes after 10s
+        sent_no_sub: list[int] = []
+
+        def no_sub_handler(now, client, data):
+            if data is not None:
+                sent_no_sub.append(data["seq"])
+            return 0, None
+
+        ns_no = run_mqtt_sim(self.mqtt_snippet, 12.0, no_sub_handler, auto_suback=False)
+        self.assertEqual(sent_no_sub, [], "Must publish ZERO telemetry without broker SUBACK")
+        self.assertEqual(len(ns_no["pending"]), 12, "Must keep collecting samples into bounded queue while waiting")
+        self.assertGreaterEqual(ns_no["stats"]["suback_timeouts"], 1, "Must alert & retry after SUBACK timeout")
+        self.assertGreaterEqual(len(ns_no["_client"].subscribe_calls), 2)
+
+        # 2. Rejected SUBACK (0x80 = 128 failure) -> 0 publishes, suback_rejected == 1
+        sent_rej: list[int] = []
+        ns_rej = run_mqtt_sim(
+            self.mqtt_snippet,
+            4.0,
+            lambda now, client, data: (sent_rej.append(data["seq"]) if data else None) or (0, None),
+            auto_suback=True,
+            suback_codes=[128],
+        )
+        self.assertEqual(sent_rej, [], "Rejected SUBACK (0x80) must NOT allow telemetry publishing")
+        self.assertEqual(ns_rej["stats"]["suback_rejected"], 1)
+        self.assertEqual(len(ns_rej["pending"]), 4)
+
+        # 3. Wrong mid -> ignored & 0 publishes; then matching mid granted at t=3 -> drains ALL buffered samples
+        sent_mid: list[tuple[float, int]] = []
+        mid_db: dict[tuple[str, int], dict] = {}
+        wrong_sent = {"done": False}
+        right_sent = {"done": False}
+
+        def wrong_then_right_handler(now, client, data):
+            if data is None:
+                if now >= 1.0 and not wrong_sent["done"]:
+                    wrong_sent["done"] = True
+                    client.on_subscribe(client, None, 999, [1], None)  # wrong mid!
+                if now >= 3.0 and not right_sent["done"]:
+                    right_sent["done"] = True
+                    req_mid = client.subscribe_calls[-1][1]
+                    client.on_subscribe(client, None, req_mid, [1], None)  # matching mid!
+                return 0, None
+            sent_mid.append((round(now, 3), data["seq"]))
+            key = (data["boot_id"], data["seq"])
+            mid_db[key] = data
+            return 0, {"boot_id": data["boot_id"], "seq": data["seq"], "status": "ACCEPTED", "code": 202}
+
+        ns_mid = run_mqtt_sim(self.mqtt_snippet, 12.0, wrong_then_right_handler, auto_suback=False)
+        self.assertTrue(all(t >= 3.0 for t, _ in sent_mid), f"Published before valid SUBACK: {sent_mid[:5]}")
+        self.assertEqual(ns_mid["stats"]["stale_subacks_ignored"], 1)
+        self.assertEqual(ns_mid["stats"]["suback_ok"], 1)
+        self.assertEqual(len(ns_mid["pending"]), 0)
+        self.assertEqual(len(mid_db), 12)
+        self.assertEqual(ns_mid["stats"]["saved"], 12)
+
+        # 4. Reconnect: clear old subscription, ignore stale SUBACK from connection #1, withhold publish until new SUBACK, then drain + verify duplicate/wrong-session ACK handling
+        rec_db: dict[tuple[str, int], dict] = {}
+        published_during_unsub: list[int] = []
+        state = {"phase": 0, "mid1": None, "mid2": None, "dropped_ack_once": False}
+
+        def reconnect_handler(now, client, data):
+            if data is None:
+                if now >= 0.0 and state["phase"] == 0:
+                    state["mid1"] = client.subscribe_calls[-1][1]
+                    client.on_subscribe(client, None, state["mid1"], [1], None)
+                    state["phase"] = 1
+                elif now >= 4.0 and state["phase"] == 1:
+                    client.on_disconnect(client, None, None, 1, None)
+                    client.on_connect(client, None, {}, 0, None)  # requests mid2, no SUBACK yet
+                    state["mid2"] = client.subscribe_calls[-1][1]
+                    # Inject stale SUBACK from connection #1 (mid1) — MUST be ignored!
+                    client.on_subscribe(client, None, state["mid1"], [1], None)
+                    state["phase"] = 2
+                elif now >= 8.0 and state["phase"] == 2:
+                    # Grant new SUBACK for connection #2 (mid2)
+                    client.on_subscribe(client, None, state["mid2"], [1], None)
+                    state["phase"] = 3
+                return 0, None
+
+            if state["phase"] == 2:
+                published_during_unsub.append(data["seq"])
+            key = (data["boot_id"], data["seq"])
+            # Simulate lost ACK after DB save on seq=5, plus duplicate & wrong-boot ACKs!
+            if data["seq"] == 5 and not state["dropped_ack_once"]:
+                state["dropped_ack_once"] = True
+                rec_db[key] = data
+                # Also inject a bogus ACK for wrong boot_id (must be ignored!)
+                return 0, {"boot_id": "wrong-boot", "seq": 5, "status": "ACCEPTED", "code": 202}
+            if key in rec_db:
+                self.assertEqual(rec_db[key], data)
+                return 0, {"boot_id": data["boot_id"], "seq": data["seq"], "status": "DUPLICATE_IGNORED", "code": 200}
+            rec_db[key] = data
+            return 0, {"boot_id": data["boot_id"], "seq": data["seq"], "status": "ACCEPTED", "code": 202}
+
+        ns_rec = run_mqtt_sim(self.mqtt_snippet, 25.0, reconnect_handler, auto_suback=False)
+        self.assertEqual(published_during_unsub, [], "Must NOT publish after reconnect until new SUBACK arrives!")
+        self.assertGreaterEqual(ns_rec["stats"]["stale_subacks_ignored"], 1)
+        self.assertGreaterEqual(ns_rec["stats"]["stale_acks_ignored"], 1)
+        self.assertEqual(ns_rec["stats"]["suback_ok"], 2)
+        self.assertEqual(len(ns_rec["pending"]), 0)
+        self.assertEqual(len(rec_db), 25)
+        self.assertEqual(ns_rec["stats"]["saved"], 25)
 
     def test_mqtt_outage_overflow_reports_gap_and_bounds_queue(self):
         """340s outage exceeds MAX_PENDING=300: queue stays <=300 and dropped_gap_count accurately reports gaps."""

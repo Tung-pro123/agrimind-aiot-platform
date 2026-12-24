@@ -60,15 +60,15 @@ services:
         chmod 0644 /mosquitto/auth/passwd /mosquitto/auth/aclfile
         mosquitto -c /mosquitto/config/mosquitto.conf &
         MPID=$$!
-        LAST=""
+        LAST=$$(cat /mosquitto/auth/.reload_seq 2>/dev/null || true)
         while kill -0 $$MPID 2>/dev/null; do
+          sleep 1
           CUR=$$(cat /mosquitto/auth/.reload_seq 2>/dev/null || true)
           if [ -n "$$CUR" ] && [ "$$CUR" != "$$LAST" ]; then
             LAST="$$CUR"
             chmod 0644 /mosquitto/auth/passwd /mosquitto/auth/aclfile 2>/dev/null || true
             kill -HUP $$MPID 2>/dev/null || true
           fi
-          sleep 1
         done
         wait $$MPID
     volumes:

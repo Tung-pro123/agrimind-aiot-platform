@@ -38,7 +38,7 @@ class Finished(Exception):
 
 class Client:
     def __init__(self, *args, **kwargs):
-        pass
+        self._sub_mid = 0
 
     def username_pw_set(self, *args, **kwargs):
         pass
@@ -53,7 +53,11 @@ class Client:
         self.on_connect(self, None, {}, 0, None)
 
     def subscribe(self, *args, **kwargs):
-        return 0, 1
+        self._sub_mid += 1
+        mid = self._sub_mid
+        # PR34: Normal broker grants QoS 1 SUBACK via on_subscribe after subscribe() returns (0, mid)
+        pending_subacks.append((self, mid, [1]))
+        return 0, mid
 
     def publish(self, topic, payload, **kwargs):
         data = json.loads(payload)
@@ -65,8 +69,15 @@ class Client:
         return types.SimpleNamespace(rc=0, mid=len(sent))
 
 
+pending_subacks = []
+
+
 def tick(seconds):
     global clock
+    while pending_subacks:
+        client, mid, rcs = pending_subacks.pop(0)
+        if getattr(client, "on_subscribe", None):
+            client.on_subscribe(client, None, mid, rcs, None)
     clock += max(0.001, seconds)
     while acks:
         client, message = acks.pop(0)
