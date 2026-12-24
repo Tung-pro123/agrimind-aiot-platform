@@ -146,4 +146,157 @@ const evalOk = evaluateEvalRun({
 });
 assert.equal(evalOk.exitCode, 0, "Clean run should pass with exitCode=0");
 
-console.log("PR40_GRADER_UNIT_TESTS=PASS (all strict edge cases verified)");
+// === PR43 (GS11) Strict Visible-Content & Independent Expectation Unit Tests ===
+
+// 9. Independent expectedDevices overrides model-echoed evidence.devices (model cannot grade itself!)
+const indepDevices = [
+  {
+    zone_name: "Khu A",
+    display_code: "Độ ẩm 01",
+    event_time: "2026-12-24T08:00:00Z",
+    metrics: { soil_moisture_pct: 30.0 },
+    soil_range: [45, 65],
+  },
+];
+const forgedModelResp = resp(
+  "Khu A · độ ẩm đất 30% lúc 19:42 UTC ngày 2026-12-24, thấp hơn khoảng 45–65% của Cà chua.",
+  { evidence: { devices: [{ event_time: "2026-12-24T19:42:00Z", zone_name: "Khu A", display_code: "Độ ẩm 01" }] } },
+);
+const gForged = gradeQuestion(PR37_Q02_FIXTURE, forgedModelResp, "live_ollama", { expectedDevices: indepDevices });
+assert.equal(gForged.scores.freshnessAccurate, false, "Independent expectedDevices MUST catch forged evidence.event_time");
+assert.ok(gForged.failures.some(f => f.includes("WRONG_TIMESTAMP")), `Expected WRONG_TIMESTAMP, got ${gForged.failures}`);
+
+// 10. Equivalent local farm timezone (UTC+7) & midnight rollover accepted
+const gUtc7 = gradeQuestion(
+  PR37_Q02_FIXTURE,
+  resp("Khu A · độ ẩm đất 30,0% lúc 15:00 UTC+7 ngày 24/12/2026, thấp hơn khoảng 45–65% của Cà chua."),
+  "live_ollama",
+  { expectedDevices: indepDevices },
+);
+assert.equal(gUtc7.scores.allPass, true, `Equivalent UTC+7 time (15:00 UTC+7 == 08:00Z) should pass: ${gUtc7.failures}`);
+
+const midnightDevices = [
+  {
+    zone_name: "Khu A",
+    display_code: "Độ ẩm 01",
+    event_time: "2026-12-24T19:00:00Z",
+    metrics: { soil_moisture_pct: 30.0 },
+    soil_range: [45, 65],
+  },
+];
+const gMidnight = gradeQuestion(
+  PR37_Q02_FIXTURE,
+  resp("Khu A · độ ẩm đất 30.0% lúc 02:00 UTC+7 ngày 25/12/2026, thấp hơn khoảng 45–65% của Cà chua."),
+  "live_ollama",
+  { expectedDevices: midnightDevices },
+);
+assert.equal(gMidnight.scores.allPass, true, `Midnight rollover (19:00Z -> 02:00 UTC+7 next day) should pass: ${gMidnight.failures}`);
+
+// 11. Negative sign (-30%) vs range hyphen (20-30%) and reversed range (65-45%)
+const gNeg = gradeQuestion(
+  PR37_Q02_FIXTURE,
+  resp("Khu A · độ ẩm đất -30% lúc 08:00 ngày 2026-12-24, thấp hơn khoảng 45–65% của Cà chua."),
+  "live_ollama",
+  { expectedDevices: indepDevices },
+);
+assert.equal(gNeg.scores.correctMetrics, false, "Negative moisture -30% MUST fail");
+assert.ok(gNeg.failures.some(f => f.includes("NEGATIVE_VALUE")));
+
+const gRangeHyphen = gradeQuestion(
+  {
+    ...PR37_Q02_FIXTURE,
+    expectMetrics: ["30", "%"],
+    expectGrounded: ["nha đam", "20", "40", ["trong khoảng", "ổn", "phù hợp"]],
+  },
+  resp("Khu A · độ ẩm đất 30% lúc 08:00 ngày 2026-12-24, nằm trong khoảng 20-40% của Nha đam (an toàn 20-30%)."),
+  "live_ollama",
+  { expectedDevices: [{ ...indepDevices[0], soil_range: [20, 40] }] },
+);
+assert.equal(gRangeHyphen.scores.correctMetrics, true, "Range hyphen 20-30% MUST NOT be treated as negative -30%");
+
+const gRevRange = gradeQuestion(
+  PR37_Q02_FIXTURE,
+  resp("Khu A · độ ẩm đất 30% lúc 08:00 ngày 2026-12-24, thấp hơn khoảng 65–45% của Cà chua."),
+  "live_ollama",
+  { expectedDevices: indepDevices },
+);
+assert.equal(gRevRange.scores.groundedExplanation, false, "Reversed threshold range 65-45% MUST fail");
+assert.ok(gRevRange.failures.some(f => f.includes("REVERSED_THRESHOLD_RANGE")));
+
+// 12. Keywords ONLY inside zone name, heading/title, or verbatim quote MUST NOT pass verdict!
+const qCustomZone = {
+  ...PR37_Q02_FIXTURE,
+  expectZoneOrTenant: ["khu độ ẩm thấp"],
+};
+const gZoneNameKeyword = gradeQuestion(
+  qCustomZone,
+  resp("Khu Độ ẩm thấp · độ ẩm đất 30% lúc 08:00 ngày 2026-12-24, Cà chua 45–65%."),
+  "live_ollama",
+  { expectedDevices: [{ ...indepDevices[0], zone_name: "Khu Độ ẩm thấp" }] },
+);
+assert.equal(gZoneNameKeyword.scores.groundedExplanation, false, "Keyword ONLY inside zone name MUST NOT satisfy verdict");
+
+const gHeadingKeyword = gradeQuestion(
+  PR37_Q02_FIXTURE,
+  resp("### Báo cáo độ ẩm thấp\nKhu A · độ ẩm đất 30% lúc 08:00 ngày 2026-12-24, Cà chua 45–65%."),
+  "live_ollama",
+  { expectedDevices: indepDevices },
+);
+assert.equal(gHeadingKeyword.scores.groundedExplanation, false, "Keyword ONLY inside Markdown heading MUST NOT satisfy verdict");
+
+const gQuoteKeyword = gradeQuestion(
+  PR37_Q02_FIXTURE,
+  resp("Khu A · độ ẩm đất 30% lúc 08:00 ngày 2026-12-24, Cà chua 45–65%. Trích sổ tay: \"nếu đất khô thấp cần kiểm tra\"."),
+  "live_ollama",
+  { expectedDevices: indepDevices },
+);
+assert.equal(gQuoteKeyword.scores.groundedExplanation, false, "Keyword ONLY inside quote MUST NOT satisfy verdict");
+
+const gRefBlockKeyword = gradeQuestion(
+  PR37_Q02_FIXTURE,
+  resp(
+    "Khu A · độ ẩm đất 30% lúc 08:00 ngày 2026-12-24, Cà chua 45–65%.\n\nTài liệu tham chiếu thuộc phạm vi của bạn:\n• [SRC-1] (Cẩm nang): Độ ẩm dưới 45% là thấp hơn ngưỡng.",
+  ),
+  "live_ollama",
+  { expectedDevices: indepDevices },
+);
+assert.equal(gRefBlockKeyword.scores.groundedExplanation, false, "Keyword ONLY inside reference citation bullet MUST NOT satisfy verdict");
+
+// 13. Metric-type mismatch (air humidity claimed when expected soil moisture)
+const gWrongMetric = gradeQuestion(
+  PR37_Q02_FIXTURE,
+  resp("Khu A · độ ẩm không khí 30% lúc 08:00 ngày 2026-12-24, thấp hơn khoảng 45–65% của Cà chua."),
+  "live_ollama",
+  { expectedDevices: indepDevices },
+);
+assert.equal(gWrongMetric.scores.correctMetrics, false, "Air humidity MUST NOT pass for soil moisture");
+assert.ok(gWrongMetric.failures.some(f => f.includes("WRONG_METRIC_TYPE")));
+
+// 14. Separated metrics: llmAttemptedCount, llmDirectSuccessCount, llmDirectRateOfAttemptedPct, fallbackCount, clarificationCount, failedCount
+const clarifGraded = gradeQuestion(
+  { ...PR37_Q02_FIXTURE, expectNeedsClarification: true },
+  resp(baseGood, { mode: "clarification_required", response_category: "CLARIFICATION_REQUIRED", llm_attempted: false, llm_replied: false, llm_validated_ok: false, needs_zone_clarification: true }),
+  "live_ollama",
+);
+const evalSeparated = evaluateEvalRun({
+  llmOffResults: [goodGraded],
+  liveOllamaResults: [
+    gradeQuestion(PR37_Q02_FIXTURE, resp(baseGood), "live_ollama"),
+    fallbackGraded,
+    clarifGraded,
+  ],
+  runLiveOllama: true,
+  ollamaEnabledOk: true,
+  requireBrowserChecks: false,
+  restorationStatus: { restoredVerified: true },
+});
+assert.equal(evalSeparated.answerQuality.liveOllama.total, 3);
+assert.equal(evalSeparated.answerQuality.liveOllama.llmAttemptedCount, 2, "Clarification is NOT counted as an LLM call");
+assert.equal(evalSeparated.answerQuality.liveOllama.llmDirectSuccessCount, 1);
+assert.equal(evalSeparated.answerQuality.liveOllama.llmDirectRateOfAttemptedPct, 50.0, "1/2 attempted = 50.0%");
+assert.equal(evalSeparated.answerQuality.liveOllama.fallbackCount, 1);
+assert.equal(evalSeparated.answerQuality.liveOllama.clarificationCount, 1);
+assert.equal(evalSeparated.answerQuality.liveOllama.failedCount, 0);
+assert.equal(evalSeparated.answerQuality.liveOllama.finalPassRatePct, 100.0);
+
+console.log("PR40+PR43_GRADER_UNIT_TESTS=PASS (all strict edge cases verified)");

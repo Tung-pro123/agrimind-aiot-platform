@@ -894,6 +894,28 @@ class RagV2PR16Tests(unittest.TestCase):
             self.assertTrue(any(expected_err in f for f in res["validation_failures"]), f"{label}: got {res['validation_failures']}")
             self.assertFalse(res["auto_irrigation_triggered"])
 
+        # 5) Raw LLM text / unbalanced bracket in cited_sources MUST NOT leak into user-visible fallback footer!
+        class _BadCiteLLM:
+            def chat(self, **kwargs):
+                return SimpleNamespace(
+                    ok=True,
+                    content=json.dumps({
+                        "answer_vi": "Độ ẩm đất tại Khu A2 lúc 08:00 UTC là 30%, nằm trong khoảng 20–40% của Nha đam.",
+                        "cited_sources": ["DỮ LIỆU CŨ | [UNBALANCED_BRACKET_RAW_TEXT"],
+                        "confidence": "HIGH",
+                    }, ensure_ascii=False),
+                    provider="fake",
+                    model="fake-bad-cite",
+                    duration_ms=10,
+                    error_message=None,
+                )
+
+        r_bad_cite = ask_with(_BadCiteLLM(), snap_single, "Độ ẩm đất Khu A2?", "z2")
+        self.assertEqual(r_bad_cite["mode"], "llm_fallback_deterministic")
+        self.assertNotIn("UNBALANCED_BRACKET_RAW_TEXT", r_bad_cite["answer_vi"])
+        self.assertEqual(r_bad_cite["answer_vi"].count("["), r_bad_cite["answer_vi"].count("]"))
+        self.assertIn("NONEXISTENT_CITATION", r_bad_cite["answer_vi"])
+
 
 if __name__ == "__main__":
     unittest.main()
