@@ -57,6 +57,9 @@ const DISCONNECT_TEST_COUNT =
 const CHUNK_SEQ_SIZE = Math.max(10, Number(process.env.CHUNK_SEQ_SIZE || 60));
 const PAGE_SIZE = Math.max(500, Number(process.env.RECONCILE_PAGE_SIZE || 5000));
 const MIN_FREE_DISK_GB = Number(process.env.MIN_FREE_DISK_GB || 8);
+const MAX_VM_PCT = Number(process.env.MAX_VM_PCT || 95);
+const DISPATCH_MODE = (process.env.DISPATCH_MODE || "burst").toLowerCase(); // "burst" | "staggered"
+const POST_RUN_ONLY_RECONCILE = process.env.POST_RUN_ONLY_RECONCILE === "1";
 const OUT_FILE = process.env.SOAK_OUT_FILE || "docs/testing/iot-v2/pr31/m2_multi_browser_soak.json";
 const CHECKPOINT_FILE = process.env.SOAK_CHECKPOINT_FILE || "";
 
@@ -95,13 +98,14 @@ async function getHostResourceSnapshot() {
   let hostCommitUsedMb = null;
   let hostCommitLimitMb = null;
   let hostCpuPct = null;
+  let ollamaRunning = false;
   try {
     const { stdout } = await execFileAsync(
       "powershell",
       [
         "-NoProfile",
         "-Command",
-        "$os=Get-CimInstance Win32_OperatingSystem; $cpu=(Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average; @{ c=[math]::Round((Get-PSDrive C).Free/1GB,2); d=[math]::Round((Get-PSDrive D).Free/1GB,2); chromeMb=[math]::Round(((Get-Process chrome -ErrorAction SilentlyContinue | Measure-Object WorkingSet64 -Sum).Sum)/1MB,1); vmUsedMb=[math]::Round(($os.TotalVirtualMemorySize-$os.FreeVirtualMemory)/1024,1); vmLimitMb=[math]::Round($os.TotalVirtualMemorySize/1024,1); cpuPct=[math]::Round([double]$cpu,1) } | ConvertTo-Json -Compress",
+        "$os=Get-CimInstance Win32_OperatingSystem; $cpu=(Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average; $ol=(Get-Process ollama -ErrorAction SilentlyContinue | Measure-Object).Count -gt 0; @{ c=[math]::Round((Get-PSDrive C).Free/1GB,2); d=[math]::Round((Get-PSDrive D).Free/1GB,2); chromeMb=[math]::Round(((Get-Process chrome -ErrorAction SilentlyContinue | Measure-Object WorkingSet64 -Sum).Sum)/1MB,1); vmUsedMb=[math]::Round(($os.TotalVirtualMemorySize-$os.FreeVirtualMemory)/1024,1); vmLimitMb=[math]::Round($os.TotalVirtualMemorySize/1024,1); cpuPct=[math]::Round([double]$cpu,1); ollama=$ol } | ConvertTo-Json -Compress",
       ],
       { encoding: "utf8" },
     );
@@ -112,6 +116,13 @@ async function getHostResourceSnapshot() {
     hostCommitUsedMb = parsed.vmUsedMb ?? null;
     hostCommitLimitMb = parsed.vmLimitMb ?? null;
     hostCpuPct = parsed.cpuPct ?? null;
+    ollamaRunning = Boolean(parsed.ollama);
+  } catch {}
+
+  let dockerDf = [];
+  try {
+    const { stdout } = await execFileAsync("docker", ["system", "df", "--format", "{{json .}}"], { encoding: "utf8" });
+    dockerDf = stdout.split(/\r?\n/).filter(Boolean).map(l => JSON.parse(l));
   } catch {}
 
   let containerStats = [];
@@ -164,11 +175,17 @@ async function getHostResourceSnapshot() {
     hostFreeRamGb: Number((os.freemem() / 1024 ** 3).toFixed(2)),
     hostVirtualMemUsedMb: hostCommitUsedMb,
     hostVirtualMemLimitMb: hostCommitLimitMb,
+    hostVirtualMemUsedPct:
+      hostCommitUsedMb !== null && hostCommitLimitMb
+        ? Number(((hostCommitUsedMb / hostCommitLimitMb) * 100).toFixed(1))
+        : null,
     hostCpuPct,
+    ollamaProcessRunning: ollamaRunning,
     loadGenNodeHeapMb: Number((process.memoryUsage().heapUsed / 1024 ** 2).toFixed(2)),
     loadGenNodeRssMb: Number((process.memoryUsage().rss / 1024 ** 2).toFixed(2)),
     chromeHostWorkingSetMb: chromeWorkingSetMb,
     dockerContainers: containerStats,
+    dockerDf,
     db: dbSnap,
     redpandaDataBytes,
   };
@@ -557,6 +574,9 @@ async function main() {
   if (preflight.freeDiskCGb !== null && preflight.freeDiskCGb < MIN_FREE_DISK_GB) {
     throw new Error(`DISK SAFETY ABORT BEFORE START: C: free=${preflight.freeDiskCGb} GB < ${MIN_FREE_DISK_GB} GB`);
   }
+  if (preflight.hostVirtualMemUsedPct !== null && preflight.hostVirtualMemUsedPct > MAX_VM_PCT) {
+    throw new Error(`MEMORY SAFETY ABORT BEFORE START: VM=${preflight.hostVirtualMemUsedPct}% > ${MAX_VM_PCT}%`);
+  }
 
   const tag = Date.now().toString(36);
   const bootId = `soak-mb-${tag}`;
@@ -742,6 +762,7 @@ async function main() {
       saveCheckpointMarker(CHECKPOINT_FILE, { bootId, reconciledThroughChunk: cIdx, totalsA, totalsB, intervalSnapshots });
     };
 
+    await api("/api/v2/metrics?reset=1", { cookie: userA.cookie });
     const startedAt = Date.now();
     const activeInflight = new Set();
     let pendingReconcile = Promise.resolve();
@@ -751,7 +772,7 @@ async function main() {
 
     for (let sec = 0; sec < DURATION_SEC; sec++) {
       if (abortedEarlyForDisk) {
-        console.warn(`DISK SAFETY ABORT TRIGGERED at sec=${sec}!`);
+        console.warn(`DISK/RESOURCE SAFETY ABORT TRIGGERED at sec=${sec}!`);
         break;
       }
       executedSec = sec + 1;
@@ -775,20 +796,25 @@ async function main() {
       const accA = ensureMap(acceptedChunksA, cIdx, Map);
       const accB = ensureMap(acceptedChunksB, cIdx, Map);
       const cInf = ensureMap(chunkInflight, cIdx, Set);
-      const measuredAt = new Date().toISOString();
+      const measuredAtBase = Date.now();
+      const spacingMs = DISPATCH_MODE === "staggered" ? 1000 / allDevices.length : 0;
 
-      for (const dev of allDevices) {
+      for (let devIdx = 0; devIdx < allDevices.length; devIdx++) {
+        const dev = allDevices[devIdx];
         const bizKey = `${dev.deviceId}|${sec}`;
         if (dev.owner === "A") nomA.add(bizKey);
         else nomB.add(bizKey);
         const moisture = Number(((dev.owner === "A" ? 30 : 70) + ((sec % 120) / 100)).toFixed(2));
+        const offsetMs = spacingMs > 0 ? Math.floor(devIdx * spacingMs) : 0;
+        const measuredAt = new Date(measuredAtBase + offsetMs).toISOString();
         const watched = sessionsByDeviceId.get(dev.deviceId);
-        if (watched) {
-          for (const s of watched) {
-            s.accountant.recordSent({ seq: sec, bootId, sentAtMs: Date.now(), eventTimeIso: measuredAt });
-          }
-        }
         const p = (async () => {
+          if (offsetMs > 0) await sleep(offsetMs);
+          if (watched) {
+            for (const s of watched) {
+              s.accountant.recordSent({ seq: sec, bootId, sentAtMs: Date.now(), eventTimeIso: measuredAt });
+            }
+          }
           const t0 = Date.now();
           try {
             const r = await api("/api/v2/iot/ingest", {
@@ -829,7 +855,7 @@ async function main() {
         });
       }
 
-      if (cIdx > lastReconciledChunk + 1 && sec % CHUNK_SEQ_SIZE === 5) {
+      if (!POST_RUN_ONLY_RECONCILE && cIdx > lastReconciledChunk + 1 && sec % CHUNK_SEQ_SIZE === 5) {
         const closeIdx = lastReconciledChunk + 1;
         pendingReconcile = pendingReconcile.then(() => reconcileAndEvict(closeIdx));
       }
@@ -837,6 +863,7 @@ async function main() {
 
     while (activeInflight.size > 0) await Promise.all(Array.from(activeInflight));
     const totalWallMs = Date.now() - startedAt;
+    const serverMetricsRightAfterLoad = (await api("/api/v2/metrics", { cookie: userA.cookie })).json;
     await pendingReconcile;
 
     const totalChunks = Math.ceil(executedSec / CHUNK_SEQ_SIZE);
@@ -888,6 +915,8 @@ async function main() {
         durationSecExecuted: executedSec,
         realIsolatedChromeSessions: BROWSER_SESSIONS,
         chromeProcessesUsed: browsers.length,
+        dispatchMode: DISPATCH_MODE,
+        postRunOnlyReconcile: POST_RUN_ONLY_RECONCILE,
         disconnectReconnectTestedSessions: DISCONNECT_TEST_COUNT,
         minFreeDiskGbGuard: MIN_FREE_DISK_GB,
       },
@@ -914,6 +943,9 @@ async function main() {
         serverPersistB: srvPersistB.summary(),
         wsEndToEndA: wsA.tr.latencyHist.summary(),
         wsEndToEndB: wsB.tr.latencyHist.summary(),
+        serverOutboxDbMarkLag: serverMetricsRightAfterLoad?.outbox?.dbMarkLagMs || null,
+        serverOutboxProcessAckLag: serverMetricsRightAfterLoad?.outbox?.processAckLagMs || null,
+        serverOutboxLagComparisonWindow: serverMetricsRightAfterLoad?.outbox?.lagComparisonWindow || null,
       },
       browserSessionSummary: {
         totalIsolatedBrowsers: sessionReports.length,
