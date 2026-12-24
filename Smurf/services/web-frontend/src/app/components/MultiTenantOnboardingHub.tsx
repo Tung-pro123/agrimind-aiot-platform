@@ -872,9 +872,15 @@ export default function MultiTenantOnboardingHub() {
                     </div>
                     {snippetLang === "esp32" && (
                       <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-950">
-                        <strong>Giới hạn bộ đệm ESP32 mẫu:</strong> Hàng đợi gửi bù mặc định nằm trong <strong>RAM (tối đa 30 mẫu ≈ 30 giây ở 1 Hz)</strong> và sẽ mất nếu mất điện/reset phần cứng. Khi đầy, mẫu cũ nhất bị loại và tăng biến đếm khoảng trống <code>droppedGapCount</code>.
+                        <strong>Giới hạn bộ đệm ESP32 mẫu:</strong> Tác vụ đo và tác vụ gửi HTTPS được tách bằng FreeRTOS (<code>senderTask</code>). Hàng đợi gửi bù mặc định nằm trong <strong>RAM (tối đa 30 mẫu ≈ 30 giây ở 1 Hz)</strong> và sẽ mất nếu mất điện/reset phần cứng. Khi đầy, mẫu cũ nhất bị loại và tăng <code>droppedGapCount</code>. Cần kiểm thử trực tiếp trên bo mạch thật cùng chứng chỉ <code>ROOT_CA_PEM</code>.
                       </div>
                     )}
+                    <div
+                      data-testid="revoked-key-recovery-guide"
+                      className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-700"
+                    >
+                      <strong>Khi khóa bị thu hồi (<code>HTTP 401/403</code> hoặc MQTT <code>REJECTED 401/403</code>):</strong> Bộ gửi tự dừng lặp (<code>auth_revoked=True</code>) để tránh gửi vô ích. Để nối lại, bấm biểu tượng <strong>Thay khóa</strong> trên thẻ thiết bị ở trên, sao chép bí mật 1 lần mới, cập nhật biến môi trường <code>AGRIMIND_DEVICE_KEY</code> / <code>AGRIMIND_MQTT_SECRET</code> (hoặc <code>secrets.h</code>) rồi khởi động lại bộ gửi.
+                    </div>
                     <pre className="rounded-xl bg-slate-900 text-emerald-100 p-3.5 text-[11px] font-mono overflow-x-auto max-h-60">
                       <code>{snippetText}</code>
                     </pre>

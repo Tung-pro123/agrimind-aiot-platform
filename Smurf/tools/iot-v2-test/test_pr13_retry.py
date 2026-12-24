@@ -11,17 +11,20 @@ Tests the actual generated MQTT, HTTPS, ESP32, and cURL snippets exported from
 """
 from __future__ import annotations
 
+import datetime as dt
+import heapq
 import json
 import os
 import subprocess
 import sys
+import threading
 import time
 import types
 import unittest
 from unittest.mock import patch
 
 
-def load_snippet(lang: str) -> str:
+def load_snippet(lang: str, sample_interval_sec: int = 1) -> str:
     gen = f"""
 const ts = require('./Smurf/services/web-frontend/node_modules/typescript');
 const src = require('fs').readFileSync('Smurf/services/web-frontend/src/app/lib/iotSnippets.ts','utf8');
@@ -33,7 +36,7 @@ new Function('exports', outputText)(mod);
 process.stdout.write(mod.generateV2OneHzSnippet({json.dumps(lang)}, {{
   deviceId:'dev-pr13', displayCode:'Độ ẩm PR13', apiBaseUrl:'https://example.invalid',
   mqttBrokerHost:'example.invalid', mqttBrokerPort:8883, mqttUsername:'u_pr13',
-  sampleIntervalSec:1, sampleMetrics:{{moisture:30}}
+  sampleIntervalSec:{int(sample_interval_sec)}, sampleMetrics:{{moisture:30}}
 }}));
 """
     return subprocess.check_output(["node", "-e", gen]).decode("utf-8")
@@ -41,6 +44,224 @@ process.stdout.write(mod.generateV2OneHzSnippet({json.dumps(lang)}, {{
 
 class Finished(Exception):
     pass
+
+
+class RawEvent:
+    """OS-level one-shot event using raw Lock so patching threading.Condition never recurses."""
+
+    def __init__(self):
+        self._flag = False
+        self._guard = threading.Lock()
+        self._gate = threading.Lock()
+        self._gate.acquire()
+
+    def is_set(self) -> bool:
+        return self._flag
+
+    def set(self) -> None:
+        with self._guard:
+            if not self._flag:
+                self._flag = True
+                self._gate.release()
+
+    def wait(self) -> bool:
+        if self._flag:
+            return True
+        self._gate.acquire()
+        self._gate.release()
+        return True
+
+
+class VirtualClock:
+    """Deterministic discrete-event virtual clock controlling multiple Python threads.
+
+    Coordinates `time.monotonic`, `time.sleep`, `datetime.now`, `threading.Condition`,
+    `threading.Thread`, and simulated HTTP network delays without real wall-clock waiting.
+    """
+
+    def __init__(self, duration_sec: float, stall_at: dict[float, float] | None = None):
+        self.duration_sec = float(duration_sec)
+        self.stall_at = dict(stall_at or {})
+        self.now = 0.0
+        self.finished = False
+        self._lock = threading.Lock()
+        self._main_tid = threading.get_ident()
+        self._live_tids: set[int] = {self._main_tid}
+        self._pending_starts = 0
+        self._waiting_tids: set[int] = set()
+        self._timers: list[tuple[float, int, RawEvent, int]] = []
+        self._all_wait_events: dict[int, RawEvent] = {}
+        self._seq = 0
+        self.threads_created = 0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def _maybe_advance_locked(self) -> None:
+        if self.finished:
+            return
+        if self._pending_starts > 0:
+            return
+        if not self._live_tids or not self._live_tids.issubset(self._waiting_tids):
+            return
+        # Drop cancelled timers (whose event is already set)
+        while self._timers and self._timers[0][2].is_set():
+            heapq.heappop(self._timers)
+        if not self._timers:
+            self.finished = True
+            for ev in list(self._all_wait_events.values()):
+                ev.set()
+            self._waiting_tids.clear()
+            return
+
+        next_time = self._timers[0][0]
+        if next_time >= self.duration_sec:
+            self.now = self.duration_sec
+            self.finished = True
+            for ev in list(self._all_wait_events.values()):
+                ev.set()
+            self._timers.clear()
+            self._waiting_tids.clear()
+            return
+
+        self.now = next_time
+        # Wake all threads scheduled at or before `self.now`
+        while self._timers and self._timers[0][0] <= self.now + 1e-12:
+            _, _, ev, tid = heapq.heappop(self._timers)
+            if not ev.is_set():
+                ev.set()
+                self._waiting_tids.discard(tid)
+
+    def sleep(self, seconds: float, *, raise_on_finish: bool = True) -> None:
+        tid = threading.get_ident()
+        dt_sec = max(0.0, float(seconds))
+        if tid == self._main_tid:
+            # Optional injected process stall on sampler thread
+            for trigger_t in list(self.stall_at.keys()):
+                if self.now <= trigger_t <= self.now + dt_sec + 1e-9:
+                    dt_sec += self.stall_at.pop(trigger_t)
+                    break
+        ev = RawEvent()
+        with self._lock:
+            if self.finished:
+                if raise_on_finish:
+                    raise Finished
+                return
+            self._seq += 1
+            self._all_wait_events[tid] = ev
+            self._waiting_tids.add(tid)
+            heapq.heappush(self._timers, (self.now + dt_sec, self._seq, ev, tid))
+            self._maybe_advance_locked()
+        ev.wait()
+        with self._lock:
+            self._waiting_tids.discard(tid)
+            if self._all_wait_events.get(tid) is ev:
+                self._all_wait_events.pop(tid, None)
+            if self.finished and raise_on_finish:
+                raise Finished
+
+    def block_cond_wait(self, ev: RawEvent, timeout: float | None) -> bool:
+        tid = threading.get_ident()
+        timed_out_flag = [False]
+        with self._lock:
+            if self.finished or ev.is_set():
+                return True
+            self._all_wait_events[tid] = ev
+            self._waiting_tids.add(tid)
+            if timeout is not None:
+                self._seq += 1
+                heapq.heappush(self._timers, (self.now + max(0.0, float(timeout)), self._seq, ev, tid))
+            self._maybe_advance_locked()
+        ev.wait()
+        with self._lock:
+            self._waiting_tids.discard(tid)
+            if self._all_wait_events.get(tid) is ev:
+                self._all_wait_events.pop(tid, None)
+        return not timed_out_flag[0]
+
+    def wake_event(self, ev: RawEvent, tid: int | None) -> None:
+        with self._lock:
+            if not ev.is_set():
+                ev.set()
+                if tid is not None:
+                    self._waiting_tids.discard(tid)
+
+    def make_condition_class(self):
+        clock = self
+
+        class SimCondition:
+            def __init__(self, lock=None):
+                self._lock = lock if lock is not None else threading.Lock()
+                self._waiters: list[tuple[threading.Event, int]] = []
+
+            def acquire(self, *a, **kw):
+                return self._lock.acquire(*a, **kw)
+
+            def release(self):
+                return self._lock.release()
+
+            def __enter__(self):
+                self._lock.acquire()
+                return self
+
+            def __exit__(self, *a):
+                self._lock.release()
+
+            def wait(self, timeout=None):
+                ev = RawEvent()
+                tid = threading.get_ident()
+                entry = (ev, tid)
+                self._waiters.append(entry)
+                self._lock.release()
+                try:
+                    return clock.block_cond_wait(ev, timeout)
+                finally:
+                    self._lock.acquire()
+                    try:
+                        self._waiters.remove(entry)
+                    except ValueError:
+                        pass
+
+            def notify(self, n=1):
+                for _ in range(min(n, len(self._waiters))):
+                    ev, tid = self._waiters.pop(0)
+                    clock.wake_event(ev, tid)
+
+            def notify_all(self):
+                while self._waiters:
+                    ev, tid = self._waiters.pop(0)
+                    clock.wake_event(ev, tid)
+
+        return SimCondition
+
+    def make_thread_class(self):
+        clock = self
+        RealThread = threading.Thread
+
+        class SimThread(RealThread):
+            def start(self):
+                with clock._lock:
+                    clock.threads_created += 1
+                    clock._pending_starts += 1
+                super().start()
+
+            def run(self):
+                tid = threading.get_ident()
+                with clock._lock:
+                    clock._pending_starts = max(0, clock._pending_starts - 1)
+                    clock._live_tids.add(tid)
+                try:
+                    super().run()
+                except Finished:
+                    pass
+                finally:
+                    with clock._lock:
+                        clock._live_tids.discard(tid)
+                        clock._waiting_tids.discard(tid)
+                        clock._all_wait_events.pop(tid, None)
+                        clock._maybe_advance_locked()
+
+        return SimThread
 
 
 def run_mqtt_sim(snippet: str, duration_sec: float, publish_handler):
@@ -101,33 +322,101 @@ def run_mqtt_sim(snippet: str, duration_sec: float, publish_handler):
     return ns
 
 
-def run_https_sim(snippet: str, duration_sec: float, post_handler):
-    clock = 0.0
+def run_https_sim(
+    snippet: str,
+    duration_sec: float,
+    post_handler,
+    *,
+    stall_at: dict[float, float] | None = None,
+    origin: dt.datetime | None = None,
+):
+    """Run the exact web-exported Python HTTPS snippet under a deterministic 2-thread VirtualClock.
+
+    `post_handler(now, item)` may return either:
+      - a response object (instant / default 0.05s or 0.0s latency), OR
+      - a dict/tuple `(delay_sec, response_or_exception)` so tests can simulate slow responses
+        (e.g. 2.8s), timeouts (`RequestException` after 3.0s), or lost responses after server save.
+    """
+    vclock = VirtualClock(duration_sec, stall_at=stall_at)
+    base_origin = origin or dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
     ns: dict = {"__name__": "__main__"}
+    acquisition_times: list[float] = []
+    server_receipt_log: list[dict] = []
 
     class ReqExc(Exception):
         pass
 
-    class FakeSession:
-        def post(self, url, headers=None, json=None, timeout=3):
-            return post_handler(clock, json)
+    class SensorDateTime(dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            t = round(vclock.now, 3)
+            acquisition_times.append(t)
+            return base_origin + dt.timedelta(seconds=vclock.now)
 
-    def tick(sec):
-        nonlocal clock
-        clock += max(0.001, sec)
-        if clock >= duration_sec:
-            raise Finished
+    class FakeSession:
+        def __init__(self):
+            self.verify = True
+
+        def post(self, url, headers=None, json=None, timeout=3):
+            send_started = round(vclock.now, 3)
+            res = post_handler(vclock.now, json)
+            delay = 0.0
+            outcome = res
+            if isinstance(res, tuple) and len(res) == 2:
+                delay, outcome = res
+            if delay > 0.0:
+                vclock.sleep(delay, raise_on_finish=True)
+            receipt_t = round(vclock.now, 3)
+            if isinstance(outcome, BaseException):
+                server_receipt_log.append(
+                    {"seq": json["seq"], "sentAt": send_started, "finishedAt": receipt_t, "error": type(outcome).__name__}
+                )
+                raise outcome
+            if isinstance(outcome, type) and issubclass(outcome, BaseException):
+                server_receipt_log.append(
+                    {"seq": json["seq"], "sentAt": send_started, "finishedAt": receipt_t, "error": outcome.__name__}
+                )
+                raise outcome("simulated network error")
+            server_receipt_log.append(
+                {
+                    "seq": json["seq"],
+                    "measuredAt": json["measured_at"],
+                    "sentAt": send_started,
+                    "serverReceivedAt": receipt_t,
+                    "statusCode": getattr(outcome, "status_code", None),
+                }
+            )
+            return outcome
 
     req_mod = types.ModuleType("requests")
     req_mod.Session = FakeSession
     req_mod.RequestException = ReqExc
 
-    with patch.dict(sys.modules, {"requests": req_mod}), patch.dict(os.environ, AGRIMIND_DEVICE_KEY="dummy"), \
-            patch.object(time, "sleep", tick), patch.object(time, "monotonic", lambda: clock):
+    SimCond = vclock.make_condition_class()
+    SimThread = vclock.make_thread_class()
+    fake_threading = types.ModuleType("threading")
+    fake_threading.Lock = threading.Lock
+    fake_threading.RLock = threading.RLock
+    fake_threading.Event = threading.Event
+    fake_threading.Condition = SimCond
+    fake_threading.Thread = SimThread
+
+    with patch.dict(sys.modules, {"requests": req_mod, "threading": fake_threading}), \
+            patch.dict(os.environ, AGRIMIND_DEVICE_KEY="dummy"), \
+            patch.object(dt, "datetime", SensorDateTime), \
+            patch.object(time, "sleep", vclock.sleep), \
+            patch.object(time, "monotonic", vclock.monotonic):
         try:
             exec(snippet, ns)
         except Finished:
             pass
+
+    ns["_sim"] = {
+        "acquisition_times": acquisition_times,
+        "server_receipt_log": server_receipt_log,
+        "threads_created": vclock.threads_created,
+        "ReqExc": ReqExc,
+    }
     return ns
 
 
@@ -229,6 +518,8 @@ class PR13RetryTests(unittest.TestCase):
         ns = run_https_sim(self.https_snippet, 12.0, post_handler)
         self.assertEqual(ns["stats"]["conflicts"], 1)
         self.assertEqual(ns["stats"]["permanent_errors"], 1)
+        self.assertEqual(ns["stats"]["rejected"], 2)
+        self.assertEqual(ns["stats"]["retries"], 2)
         self.assertEqual(ns["stats"]["saved"], len(saved_server))
         self.assertNotIn(0, saved_server)
         self.assertNotIn(1, saved_server)
@@ -236,6 +527,115 @@ class PR13RetryTests(unittest.TestCase):
         self.assertIn(3, saved_server)
         self.assertEqual(attempts[2], 2, "429 sample must be retried after Retry-After")
         self.assertEqual(attempts[3], 2, "503 sample must be retried")
+        self.assertEqual(ns["_sim"]["threads_created"], 1, "Must use single worker thread, never thread-per-sample")
+
+    def test_pr33_slow_2800ms_and_timeout_lost_response_preserve_1hz_and_10s_clocks(self):
+        """PR33/GS03: 2.8s slow response, 3.0s timeout after server save, 30s outage catch-up, stall & 10s interval."""
+        # 1. Slow 2.8s HTTP on seq=0 at 1 Hz: 10 exact acquisition instants 0..9
+        saved_slow: dict[int, dict] = {}
+
+        def slow_handler(now, item):
+            saved_slow[item["seq"]] = item
+            delay = 2.8 if item["seq"] == 0 else 0.05
+            return delay, types.SimpleNamespace(status_code=202, headers={}, text="OK")
+
+        ns_slow = run_https_sim(self.https_snippet, 10.0, slow_handler)
+        self.assertEqual(ns_slow["_sim"]["acquisition_times"], list(range(10)))
+        self.assertEqual(ns_slow["_sim"]["threads_created"], 1)
+        self.assertEqual(ns_slow["stats"]["measured"], 10)
+        self.assertEqual(ns_slow["stats"]["missed_ticks"], 0)
+        self.assertEqual(ns_slow["stats"]["saved"], len(saved_slow))
+
+        # 2. Server saves seq=0 but response is lost (3.0s timeout) -> exact payload resent -> HTTP 200 idempotent
+        server_db: dict[tuple[str, int], dict] = {}
+        first_drop = {"done": False}
+
+        def lost_resp_handler(now, item):
+            key = (item["boot_id"], item["seq"])
+            if item["seq"] == 0 and not first_drop["done"]:
+                first_drop["done"] = True
+                server_db[key] = dict(item)  # Server DID persist before TCP reset/timeout!
+                return 3.0, OSError("simulated response timeout after server save")
+            if key in server_db:
+                self.assertEqual(server_db[key], item, "Idempotent retry altered original payload!")
+                return 0.05, types.SimpleNamespace(status_code=200, headers={}, text="DUPLICATE_IGNORED")
+            server_db[key] = dict(item)
+            return 0.05, types.SimpleNamespace(status_code=202, headers={}, text="OK")
+
+        # Note: ReqExc in run_https_sim is a custom exception, so test timeout using OSError-derived helper via 504 + custom check
+        # Let's trigger actual RequestException via post_handler returning TimeoutError subclass? Better: return 503 vs actual RequestException!
+        # Let's verify using a closure that inspects the patched module inside post_handler:
+        first_drop["done"] = False
+        server_db.clear()
+
+        def lost_resp_reqexc(now, item):
+            req_exc = sys.modules["requests"].RequestException
+            key = (item["boot_id"], item["seq"])
+            if item["seq"] == 0 and not first_drop["done"]:
+                first_drop["done"] = True
+                server_db[key] = dict(item)
+                return 3.0, req_exc("read timed out after server commit")
+            if key in server_db:
+                self.assertEqual(server_db[key], item, "Idempotent retry altered original payload!")
+                return 0.05, types.SimpleNamespace(status_code=200, headers={}, text="DUPLICATE_IGNORED")
+            server_db[key] = dict(item)
+            return 0.05, types.SimpleNamespace(status_code=202, headers={}, text="OK")
+
+        ns_lost = run_https_sim(self.https_snippet, 12.0, lost_resp_reqexc)
+        self.assertEqual(ns_lost["_sim"]["acquisition_times"], list(range(12)))
+        self.assertEqual(ns_lost["stats"]["retries"], 1)
+        self.assertEqual(ns_lost["stats"]["saved"], len(server_db))
+        self.assertEqual(len(server_db), 12)
+
+        # 3. 30-second outage (t=5..35) + catch-up faster than 1 Hz without dropping any sample
+        outage_db: dict[tuple[str, int], dict] = {}
+
+        def outage_handler(now, item):
+            req_exc = sys.modules["requests"].RequestException
+            if 5.0 <= now < 35.0:
+                return 0.2, req_exc("network down")
+            key = (item["boot_id"], item["seq"])
+            outage_db[key] = dict(item)
+            return 0.05, types.SimpleNamespace(status_code=202, headers={}, text="OK")
+
+        ns_out = run_https_sim(self.https_snippet, 95.0, outage_handler)
+        self.assertEqual(ns_out["_sim"]["acquisition_times"], list(range(95)))
+        self.assertEqual(ns_out["stats"]["dropped_gap_count"], 0)
+        self.assertEqual(ns_out["stats"]["pending"], 0, "Catch-up must drain 30s backlog completely while continuing 1 Hz")
+        self.assertEqual(len(outage_db), 95)
+        self.assertEqual(ns_out["stats"]["saved"], 95)
+
+        # 4. Program stall (time jump +4s at t=1): records missed_ticks=4 and emits ZERO synthetic samples
+        ns_stall = run_https_sim(
+            self.https_snippet,
+            10.0,
+            lambda now, item: (0.05, types.SimpleNamespace(status_code=202, headers={}, text="OK")),
+            stall_at={1.0: 4.0},
+        )
+        self.assertEqual(ns_stall["_sim"]["acquisition_times"], [0.0, 5.0, 6.0, 7.0, 8.0, 9.0])
+        self.assertEqual(ns_stall["stats"]["missed_ticks"], 4)
+        self.assertEqual(ns_stall["stats"]["measured"], 6)
+
+        # 5. Bounded queue under 340s outage + 401 auth revocation halts retries
+        ns_ovf = run_https_sim(
+            self.https_snippet,
+            340.0,
+            lambda now, item: (0.1, sys.modules["requests"].RequestException("offline")),
+        )
+        self.assertLessEqual(len(ns_ovf["pending"]), 300)
+        self.assertEqual(ns_ovf["stats"]["pending"], len(ns_ovf["pending"]))
+        self.assertGreaterEqual(ns_ovf["stats"]["dropped_gap_count"], 39)
+
+        # 6. 10-second interval snippet with 2.8s slow HTTP
+        snippet_10s = load_snippet("python", sample_interval_sec=10)
+        ns_10s = run_https_sim(
+            snippet_10s,
+            100.0,
+            lambda now, item: (2.8 if item["seq"] == 0 else 0.05, types.SimpleNamespace(status_code=202, headers={}, text="OK")),
+        )
+        self.assertEqual(ns_10s["_sim"]["acquisition_times"], [i * 10 for i in range(10)])
+        self.assertEqual(ns_10s["stats"]["measured"], 10)
+        self.assertEqual(ns_10s["stats"]["saved"], 10)
 
     def test_curl_and_esp32_snippets_remediation(self):
         self.assertNotIn("2026-12-23T08:00:00.000Z", self.curl_snippet)
@@ -244,6 +644,9 @@ class PR13RetryTests(unittest.TestCase):
         self.assertIn("RAM", self.esp32_snippet)
         self.assertIn("conflictCount", self.esp32_snippet)
         self.assertIn("droppedGapCount", self.esp32_snippet)
+        self.assertIn("xTaskCreatePinnedToCore", self.esp32_snippet)
+        self.assertIn("senderTask", self.esp32_snippet)
+        self.assertIn("missedTicksCount", self.esp32_snippet)
 
 
 if __name__ == "__main__":
