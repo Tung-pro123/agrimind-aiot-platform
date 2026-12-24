@@ -135,6 +135,7 @@ async function getHostResourceSnapshot() {
     const sql = `SELECT json_build_object(
       'dbBytes', pg_database_size('agrimind_v2'),
       'rawBytes', pg_total_relation_size('telemetry_raw'),
+      'walBytes', (SELECT COALESCE(SUM(size), 0)::bigint FROM pg_ls_waldir()),
       'outboxPending', (SELECT COUNT(*)::int FROM outbox WHERE status = 'PENDING'),
       'streamCheckpoints', COALESCE((
         SELECT json_agg(json_build_object('partition', partition_id, 'lastOffset', last_offset, 'ageSec', ROUND(EXTRACT(EPOCH FROM (now() - updated_at))::numeric, 2)) ORDER BY partition_id)
@@ -142,6 +143,17 @@ async function getHostResourceSnapshot() {
       ), '[]'::json)
     )::text;`;
     dbSnap = JSON.parse(await psqlQuery(sql));
+  } catch {}
+
+  let redpandaDataBytes = null;
+  try {
+    const { stdout } = await execFileAsync(
+      "docker",
+      ["exec", "agrimind_v2_test-redpanda-v2-1", "sh", "-c", "du -sb /var/lib/redpanda/data | cut -f1"],
+      { encoding: "utf8" },
+    );
+    const parsed = Number(stdout.trim());
+    if (Number.isFinite(parsed)) redpandaDataBytes = parsed;
   } catch {}
 
   return {
@@ -158,6 +170,7 @@ async function getHostResourceSnapshot() {
     chromeHostWorkingSetMb: chromeWorkingSetMb,
     dockerContainers: containerStats,
     db: dbSnap,
+    redpandaDataBytes,
   };
 }
 
@@ -413,7 +426,9 @@ async function openIsolatedDashboardSession(browser, sessionIdx, user, probeDevi
         sessionId,
       );
       if (res && res.__cdpError) {
-        throw new Error(`CDP Network.emulateNetworkConditions(${offline}) failed: ${JSON.stringify(res.__cdpError)}`);
+        disconnectProof.cdpErrors = disconnectProof.cdpErrors || [];
+        disconnectProof.cdpErrors.push({ offline, at: new Date().toISOString(), error: res.__cdpError });
+        return;
       }
       const nowMs = Date.now();
       if (offline) {
@@ -477,6 +492,15 @@ async function openIsolatedDashboardSession(browser, sessionIdx, user, probeDevi
         }
       }
       if (res.currentBootId) observedBootIds.add(String(res.currentBootId));
+      if (res.currentEventId) {
+        accountant.recordNewestValueAgeTick({
+          sec: res.currentSeq === "" ? null : Number(res.currentSeq),
+          nowNodeMs: t1,
+          cardEventId: res.currentEventId,
+          cardEventTimeIso: res.currentEventTime,
+          cardReceivedAtIso: res.currentReceivedAt,
+        });
+      }
       return {
         currentEventId: res.currentEventId || null,
         currentBootId: res.currentBootId || null,
@@ -923,6 +947,7 @@ async function main() {
         directDomObservedPct: s.dom.directDomObservedPct,
         accountedCoveragePct: s.dom.accountedCoveragePct,
         serverReceivedToDomMs: s.dom.serverReceivedToDomMs,
+        newestValueAgePerSecMs: s.dom.newestValueAgePerSecMs,
       })),
       storageAndHostResources: {
         dbDeltaBytes,
