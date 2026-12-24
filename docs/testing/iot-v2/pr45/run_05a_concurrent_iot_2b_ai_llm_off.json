@@ -1,0 +1,353 @@
+{
+  "pr": "PR45_CONCURRENT_IOT_BROWSER_AI",
+  "modeLabel": "llm_off",
+  "bootId": "pr45-ai-llm_off-my1nj7rw",
+  "passed": true,
+  "exitCode": 0,
+  "failures": [],
+  "config": {
+    "devicesTotal": 10,
+    "devicesPerTenant": 5,
+    "identicalZoneName": "Khu A",
+    "identicalDeviceName": "Độ ẩm 01",
+    "realChromeBrowsers": 2,
+    "aiQuestionsTotal": 4
+  },
+  "telemetrySummary": {
+    "streamSeconds": 26,
+    "attempted": 260,
+    "confirmed": 260,
+    "failed": 0,
+    "schedLagMs": {
+      "count": 26,
+      "min": 0,
+      "p50": 8,
+      "p95": 64,
+      "p99": 121,
+      "max": 121,
+      "mean": 15.04
+    },
+    "serverPersistMs": {
+      "count": 260,
+      "min": 4,
+      "p50": 7,
+      "p95": 13,
+      "p99": 28,
+      "max": 52,
+      "mean": 8.16
+    },
+    "outboxDbMarkLagMs": {
+      "p50": 88.09,
+      "p95": 156.61,
+      "p99": 160.45,
+      "samples": 260
+    },
+    "outboxProcessAckLagMs": {
+      "p50": 91,
+      "p95": 160,
+      "p99": 164,
+      "samples": 260
+    },
+    "llmCallsDuringPureTelemetryWindow": 0,
+    "totalAgentAskRequestsLogged": 8,
+    "provenZeroLlmCallsPer1HzTelemetry": true
+  },
+  "dashboardContinuity": {
+    "allDomAdvancedDuringAiWait": true,
+    "tenantADomTicksTotal": 24,
+    "tenantBDomTicksTotal": 21,
+    "tenantADomLatencyMs": {
+      "count": 24,
+      "min": 502,
+      "p50": 610,
+      "p95": 625,
+      "p99": 791,
+      "max": 791,
+      "mean": 608.17
+    },
+    "tenantBDomLatencyMs": {
+      "count": 21,
+      "min": 420,
+      "p50": 1050,
+      "p95": 1050,
+      "p99": 1054,
+      "max": 1054,
+      "mean": 997.38
+    },
+    "anyForeignDomLeak": false
+  },
+  "aiSummary": {
+    "totalQuestions": 4,
+    "finalPassCount": 4,
+    "finalPassRatePct": 100,
+    "llmAttemptedCount": 0,
+    "llmDirectSuccessCount": 0,
+    "llmDirectRateOfAttemptedPct": 0,
+    "fallbackCount": 0,
+    "anyCrossTenantAiLeak": false,
+    "timeToSnapshotMs": [
+      {
+        "id": "PR45_A1",
+        "ms": 56
+      },
+      {
+        "id": "PR45_B1",
+        "ms": 65
+      },
+      {
+        "id": "PR45_A2",
+        "ms": 43
+      },
+      {
+        "id": "PR45_B2",
+        "ms": 45
+      }
+    ],
+    "timeToExplainMs": [
+      {
+        "id": "PR45_A1",
+        "ms": 30,
+        "mode": "grounded_deterministic_llm_off",
+        "category": "DETERMINISTIC_LLM_OFF"
+      },
+      {
+        "id": "PR45_B1",
+        "ms": 27,
+        "mode": "grounded_deterministic_llm_off",
+        "category": "DETERMINISTIC_LLM_OFF"
+      },
+      {
+        "id": "PR45_A2",
+        "ms": 31,
+        "mode": "grounded_deterministic_llm_off",
+        "category": "DETERMINISTIC_LLM_OFF"
+      },
+      {
+        "id": "PR45_B2",
+        "ms": 37,
+        "mode": "grounded_deterministic_llm_off",
+        "category": "DETERMINISTIC_LLM_OFF"
+      }
+    ]
+  },
+  "rounds": [
+    {
+      "round": 1,
+      "domDuringAiWait": {
+        "tenantA": {
+          "seqBefore": 17,
+          "seqAfter": 21,
+          "ticksObservedDuringWait": 4,
+          "foreignDomLeak": false
+        },
+        "tenantB": {
+          "seqBefore": 16,
+          "seqAfter": 20,
+          "ticksObservedDuringWait": 4,
+          "foreignDomLeak": false
+        }
+      },
+      "tenantA": {
+        "id": "PR45_A1",
+        "tenant": "A",
+        "modeTag": "llm_off",
+        "question": "Độ ẩm đất ở Khu A hiện tại là bao nhiêu và có cần kiểm tra không?",
+        "httpStatus": 201,
+        "apiMode": "grounded_deterministic_llm_off",
+        "responseCategory": "DETERMINISTIC_LLM_OFF",
+        "llmStatus": "DISABLED",
+        "llmModel": null,
+        "llmAttempted": false,
+        "llmReplied": false,
+        "llmValidatedOk": false,
+        "usedDeterministicFallback": false,
+        "usedLlmSuccessfully": false,
+        "fallbackReason": null,
+        "validationFailures": [],
+        "zoneScopeStatus": "SINGLE_ZONE",
+        "needsZoneClarification": false,
+        "autoIrrigationTriggered": false,
+        "citationCount": 3,
+        "leakedTokens": [],
+        "latencyMs": 30,
+        "timeToSnapshotMs": 56,
+        "timeToExplainMs": 30,
+        "scores": {
+          "correctTenant": true,
+          "correctZone": true,
+          "hasDeviceName": true,
+          "correctTenantAndZone": true,
+          "correctMetrics": true,
+          "groundedExplanation": true,
+          "freshnessAccurate": true,
+          "validCitations": true,
+          "allPass": true
+        },
+        "failures": [],
+        "fullAnswerLength": 3212,
+        "answerPreview": "Dữ liệu cảm biến trực tiếp của Khu A:\n• Thiết bị \"Cảm biến A-02\" (Khu A · Vườn Demo): Độ ẩm đất 30% (soil_moisture_pct=30), Nhiệt độ đất 25°C (soil_temperature_c=25) | Đo lúc: 2026-12-24T14:23:43.983Z → THẤP hơn ngưỡng Cà chua (45.0–65.0%)\n• Thiết bị \"Cảm biến A-03\" (Khu A · Vườn Demo): Độ ẩm đất 30% (soil_moisture_pct=30), Nhiệt độ đất 25°C (soil_temperature_c=25) | Đo lúc: 2026-12-24T14:23:44.083Z → THẤP hơn ngưỡng Cà chua (45.0–65.0%)\n• Thiết bị \"Cảm biến A-04\" (Khu A · Vườn Demo): Độ ẩm đất 30% (soil_moisture_pct=30), Nhiệt độ đất 25°C (soil_temperature_c=25) | Đo lúc: 2026-12-24T14:23:44.183Z → THẤP hơn ngưỡng Cà chua (45.0–65.0%)\n• Thiết bị \"Cảm biến A-05\" (Khu A · Vườn Demo): Độ ẩm đất 30% (soil_moisture_pct=30), Nhiệt độ đất 25°C (soil_temperature_c=25) | Đo lúc: 2026-12-24T14:23:44.283Z → THẤP hơn ngưỡng Cà chua (45.0–65.0%)\n• Thiết bị \"Độ ẩm 01\" (Khu A · Vườn Demo): Độ ẩm đất 3"
+      },
+      "tenantB": {
+        "id": "PR45_B1",
+        "tenant": "B",
+        "modeTag": "llm_off",
+        "question": "Độ ẩm đất ở Khu A của tôi hiện tại là bao nhiêu và có cần kiểm tra không?",
+        "httpStatus": 201,
+        "apiMode": "grounded_deterministic_llm_off",
+        "responseCategory": "DETERMINISTIC_LLM_OFF",
+        "llmStatus": "DISABLED",
+        "llmModel": null,
+        "llmAttempted": false,
+        "llmReplied": false,
+        "llmValidatedOk": false,
+        "usedDeterministicFallback": false,
+        "usedLlmSuccessfully": false,
+        "fallbackReason": null,
+        "validationFailures": [],
+        "zoneScopeStatus": "SINGLE_ZONE",
+        "needsZoneClarification": false,
+        "autoIrrigationTriggered": false,
+        "citationCount": 3,
+        "leakedTokens": [],
+        "latencyMs": 27,
+        "timeToSnapshotMs": 65,
+        "timeToExplainMs": 27,
+        "scores": {
+          "correctTenant": true,
+          "correctZone": true,
+          "hasDeviceName": true,
+          "correctTenantAndZone": true,
+          "correctMetrics": true,
+          "groundedExplanation": true,
+          "freshnessAccurate": true,
+          "validCitations": true,
+          "allPass": true
+        },
+        "failures": [],
+        "fullAnswerLength": 3294,
+        "answerPreview": "Dữ liệu cảm biến trực tiếp của Khu A:\n• Thiết bị \"Cảm biến B-02\" (Khu A · Vườn Demo): Độ ẩm đất 70% (soil_moisture_pct=70), Nhiệt độ đất 25°C (soil_temperature_c=25) | Đo lúc: 2026-12-24T14:23:43.488Z → CAO hơn ngưỡng Nha đam (20.0–40.0%)\n• Thiết bị \"Cảm biến B-03\" (Khu A · Vườn Demo): Độ ẩm đất 70% (soil_moisture_pct=70), Nhiệt độ đất 25°C (soil_temperature_c=25) | Đo lúc: 2026-12-24T14:23:43.588Z → CAO hơn ngưỡng Nha đam (20.0–40.0%)\n• Thiết bị \"Cảm biến B-04\" (Khu A · Vườn Demo): Độ ẩm đất 70% (soil_moisture_pct=70), Nhiệt độ đất 25°C (soil_temperature_c=25) | Đo lúc: 2026-12-24T14:23:43.688Z → CAO hơn ngưỡng Nha đam (20.0–40.0%)\n• Thiết bị \"Cảm biến B-05\" (Khu A · Vườn Demo): Độ ẩm đất 70% (soil_moisture_pct=70), Nhiệt độ đất 25°C (soil_temperature_c=25) | Đo lúc: 2026-12-24T14:23:43.788Z → CAO hơn ngưỡng Nha đam (20.0–40.0%)\n• Thiết bị \"Độ ẩm 01\" (Khu A · Vườn Demo): Độ ẩm đất 70% ("
+      }
+    },
+    {
+      "round": 2,
+      "domDuringAiWait": {
+        "tenantA": {
+          "seqBefore": 21,
+          "seqAfter": 25,
+          "ticksObservedDuringWait": 4,
+          "foreignDomLeak": false
+        },
+        "tenantB": {
+          "seqBefore": 20,
+          "seqAfter": 24,
+          "ticksObservedDuringWait": 4,
+          "foreignDomLeak": false
+        }
+      },
+      "tenantA": {
+        "id": "PR45_A2",
+        "tenant": "A",
+        "modeTag": "llm_off",
+        "question": "Khoảng độ ẩm đất áp dụng cho Cà chua ở Khu A là bao nhiêu phần trăm và đo lúc mấy giờ?",
+        "httpStatus": 201,
+        "apiMode": "grounded_deterministic_llm_off",
+        "responseCategory": "DETERMINISTIC_LLM_OFF",
+        "llmStatus": "DISABLED",
+        "llmModel": null,
+        "llmAttempted": false,
+        "llmReplied": false,
+        "llmValidatedOk": false,
+        "usedDeterministicFallback": false,
+        "usedLlmSuccessfully": false,
+        "fallbackReason": null,
+        "validationFailures": [],
+        "zoneScopeStatus": "SINGLE_ZONE",
+        "needsZoneClarification": false,
+        "autoIrrigationTriggered": false,
+        "citationCount": 3,
+        "leakedTokens": [],
+        "latencyMs": 31,
+        "timeToSnapshotMs": 43,
+        "timeToExplainMs": 31,
+        "scores": {
+          "correctTenant": true,
+          "correctZone": true,
+          "hasDeviceName": true,
+          "correctTenantAndZone": true,
+          "correctMetrics": true,
+          "groundedExplanation": true,
+          "freshnessAccurate": true,
+          "validCitations": true,
+          "allPass": true
+        },
+        "failures": [],
+        "fullAnswerLength": 3224,
+        "answerPreview": "Dữ liệu cảm biến trực tiếp của Khu A:\n• Thiết bị \"Cảm biến A-02\" (Khu A · Vườn Demo): Độ ẩm đất 30% (soil_moisture_pct=30), Nhiệt độ đất 25°C (soil_temperature_c=25) | Đo lúc: 2026-12-24T14:23:46.983Z → THẤP hơn ngưỡng Cà chua (45.0–65.0%)\n• Thiết bị \"Cảm biến A-03\" (Khu A · Vườn Demo): Độ ẩm đất 30% (soil_moisture_pct=30), Nhiệt độ đất 25°C (soil_temperature_c=25) | Đo lúc: 2026-12-24T14:23:47.083Z → THẤP hơn ngưỡng Cà chua (45.0–65.0%)\n• Thiết bị \"Cảm biến A-04\" (Khu A · Vườn Demo): Độ ẩm đất 30% (soil_moisture_pct=30), Nhiệt độ đất 25°C (soil_temperature_c=25) | Đo lúc: 2026-12-24T14:23:47.183Z → THẤP hơn ngưỡng Cà chua (45.0–65.0%)\n• Thiết bị \"Cảm biến A-05\" (Khu A · Vườn Demo): Độ ẩm đất 30% (soil_moisture_pct=30), Nhiệt độ đất 25°C (soil_temperature_c=25) | Đo lúc: 2026-12-24T14:23:47.283Z → THẤP hơn ngưỡng Cà chua (45.0–65.0%)\n• Thiết bị \"Độ ẩm 01\" (Khu A · Vườn Demo): Độ ẩm đất 3"
+      },
+      "tenantB": {
+        "id": "PR45_B2",
+        "tenant": "B",
+        "modeTag": "llm_off",
+        "question": "Khoảng độ ẩm đất áp dụng cho Nha đam ở Khu A của tôi là bao nhiêu và đo lúc mấy giờ?",
+        "httpStatus": 201,
+        "apiMode": "grounded_deterministic_llm_off",
+        "responseCategory": "DETERMINISTIC_LLM_OFF",
+        "llmStatus": "DISABLED",
+        "llmModel": null,
+        "llmAttempted": false,
+        "llmReplied": false,
+        "llmValidatedOk": false,
+        "usedDeterministicFallback": false,
+        "usedLlmSuccessfully": false,
+        "fallbackReason": null,
+        "validationFailures": [],
+        "zoneScopeStatus": "SINGLE_ZONE",
+        "needsZoneClarification": false,
+        "autoIrrigationTriggered": false,
+        "citationCount": 3,
+        "leakedTokens": [],
+        "latencyMs": 37,
+        "timeToSnapshotMs": 45,
+        "timeToExplainMs": 37,
+        "scores": {
+          "correctTenant": true,
+          "correctZone": true,
+          "hasDeviceName": true,
+          "correctTenantAndZone": true,
+          "correctMetrics": true,
+          "groundedExplanation": true,
+          "freshnessAccurate": true,
+          "validCitations": true,
+          "allPass": true
+        },
+        "failures": [],
+        "fullAnswerLength": 3272,
+        "answerPreview": "Dữ liệu cảm biến trực tiếp của Khu A:\n• Thiết bị \"Cảm biến B-02\" (Khu A · Vườn Demo): Độ ẩm đất 70% (soil_moisture_pct=70), Nhiệt độ đất 25°C (soil_temperature_c=25) | Đo lúc: 2026-12-24T14:23:47.483Z → CAO hơn ngưỡng Nha đam (20.0–40.0%)\n• Thiết bị \"Cảm biến B-03\" (Khu A · Vườn Demo): Độ ẩm đất 70% (soil_moisture_pct=70), Nhiệt độ đất 25°C (soil_temperature_c=25) | Đo lúc: 2026-12-24T14:23:47.583Z → CAO hơn ngưỡng Nha đam (20.0–40.0%)\n• Thiết bị \"Cảm biến B-04\" (Khu A · Vườn Demo): Độ ẩm đất 70% (soil_moisture_pct=70), Nhiệt độ đất 25°C (soil_temperature_c=25) | Đo lúc: 2026-12-24T14:23:47.683Z → CAO hơn ngưỡng Nha đam (20.0–40.0%)\n• Thiết bị \"Cảm biến B-05\" (Khu A · Vườn Demo): Độ ẩm đất 70% (soil_moisture_pct=70), Nhiệt độ đất 25°C (soil_temperature_c=25) | Đo lúc: 2026-12-24T14:23:47.783Z → CAO hơn ngưỡng Nha đam (20.0–40.0%)\n• Thiết bị \"Độ ẩm 01\" (Khu A · Vườn Demo): Độ ẩm đất 70% ("
+      }
+    }
+  ],
+  "resources": {
+    "preflight": {
+      "at": "2026-12-24T14:23:25.346Z",
+      "host": {
+        "vmUsedMb": 28924.1,
+        "vmLimitMb": 35502.8,
+        "freeDiskCGb": 11.05,
+        "ollamaRunning": false,
+        "vmUsedPct": 81.5
+      },
+      "agentLogAskCountLast5m": 8
+    },
+    "postflight": {
+      "at": "2026-12-24T14:23:55.460Z",
+      "host": {
+        "vmUsedMb": 29872.4,
+        "vmLimitMb": 35502.8,
+        "freeDiskCGb": 10.98,
+        "ollamaRunning": false,
+        "vmUsedPct": 84.1
+      },
+      "agentLogAskCountLast5m": 16
+    }
+  }
+}
