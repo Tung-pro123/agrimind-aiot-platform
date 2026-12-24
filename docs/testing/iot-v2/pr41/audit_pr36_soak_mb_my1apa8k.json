@@ -1,0 +1,185 @@
+{
+  "auditedAt": "2026-12-24T11:06:18.009Z",
+  "readOnlyMode": true,
+  "pgAudit": {
+    "bootId": "soak-mb-my1apa8k",
+    "tables": {
+      "ingest_receipts": {
+        "rows": 1524,
+        "uniqueEventIds": 1524,
+        "duplicateBizKeys": 0,
+        "duplicateEventIds": 0
+      },
+      "telemetry_raw": {
+        "rows": 1524,
+        "uniqueEventIds": 1524,
+        "duplicateBizKeys": 0,
+        "duplicateEventIds": 0
+      },
+      "outbox": {
+        "rows": 1524,
+        "uniqueEventIds": 1524,
+        "pendingRows": 0,
+        "publishedRows": 1524,
+        "deadLetterRows": 0,
+        "duplicateEventIds": 0
+      }
+    },
+    "crossTableParity": {
+      "inReceiptsNotRaw": 0,
+      "inRawNotReceipts": 0,
+      "inReceiptsNotOutbox": 0,
+      "inOutboxNotReceipts": 0
+    },
+    "sequenceAudit": {
+      "devicesSeen": 100,
+      "devicesWithInternalGaps": 100,
+      "totalInternalSeqGaps": 3276,
+      "devicesMissingSeq0": 0,
+      "minSeqObserved": 0,
+      "maxSeqObserved": 47,
+      "sampleDeviceGaps": [
+        {
+          "tenant_id": "tenant-149",
+          "device_id": "224423b1-c4b9-4947-be81-efd369149d08",
+          "row_count": 13,
+          "distinct_seqs": 13,
+          "min_seq": 0,
+          "max_seq": 47,
+          "internal_gaps": 35,
+          "leading_gap_from_zero": 0
+        },
+        {
+          "tenant_id": "tenant-149",
+          "device_id": "2e84bceb-7c33-487f-ac6b-4347c6f7d67f",
+          "row_count": 13,
+          "distinct_seqs": 13,
+          "min_seq": 0,
+          "max_seq": 47,
+          "internal_gaps": 35,
+          "leading_gap_from_zero": 0
+        },
+        {
+          "tenant_id": "tenant-149",
+          "device_id": "198d760f-6abc-47b7-9abc-321acb31d0a2",
+          "row_count": 13,
+          "distinct_seqs": 13,
+          "min_seq": 0,
+          "max_seq": 47,
+          "internal_gaps": 35,
+          "leading_gap_from_zero": 0
+        },
+        {
+          "tenant_id": "tenant-149",
+          "device_id": "1f8f86c4-3af7-4c31-a864-5759c7cf4bc3",
+          "row_count": 13,
+          "distinct_seqs": 13,
+          "min_seq": 0,
+          "max_seq": 47,
+          "internal_gaps": 35,
+          "leading_gap_from_zero": 0
+        },
+        {
+          "tenant_id": "tenant-149",
+          "device_id": "1118438a-4db5-410b-b92b-3eacdab5bec2",
+          "row_count": 13,
+          "distinct_seqs": 13,
+          "min_seq": 0,
+          "max_seq": 47,
+          "internal_gaps": 35,
+          "leading_gap_from_zero": 0
+        },
+        {
+          "tenant_id": "tenant-149",
+          "device_id": "17d90fe1-be64-4bab-9f7c-378b64f444d6",
+          "row_count": 13,
+          "distinct_seqs": 13,
+          "min_seq": 0,
+          "max_seq": 47,
+          "internal_gaps": 35,
+          "leading_gap_from_zero": 0
+        },
+        {
+          "tenant_id": "tenant-149",
+          "device_id": "034dbded-5269-4430-b813-63ac56e53305",
+          "row_count": 13,
+          "distinct_seqs": 13,
+          "min_seq": 0,
+          "max_seq": 47,
+          "internal_gaps": 35,
+          "leading_gap_from_zero": 0
+        },
+        {
+          "tenant_id": "tenant-148",
+          "device_id": "5a182f77-3b0b-4a81-9dcd-bf53aa84f373",
+          "row_count": 13,
+          "distinct_seqs": 13,
+          "min_seq": 0,
+          "max_seq": 47,
+          "internal_gaps": 35,
+          "leading_gap_from_zero": 0
+        },
+        {
+          "tenant_id": "tenant-148",
+          "device_id": "c5143a5e-0e6d-4308-bb38-0ef4c377de06",
+          "row_count": 13,
+          "distinct_seqs": 13,
+          "min_seq": 0,
+          "max_seq": 47,
+          "internal_gaps": 35,
+          "leading_gap_from_zero": 0
+        },
+        {
+          "tenant_id": "tenant-149",
+          "device_id": "4a608748-888a-49a7-813e-5aacb45d0b8f",
+          "row_count": 13,
+          "distinct_seqs": 13,
+          "min_seq": 0,
+          "max_seq": 47,
+          "internal_gaps": 35,
+          "leading_gap_from_zero": 0
+        }
+      ]
+    },
+    "perTenant": [
+      {
+        "tenant_id": "tenant-148",
+        "receipts_rows": 1264,
+        "receipts_unique_events": 1264,
+        "distinct_devices": 80
+      },
+      {
+        "tenant_id": "tenant-149",
+        "receipts_rows": 260,
+        "receipts_unique_events": 260,
+        "distinct_devices": 20
+      }
+    ]
+  },
+  "clientReconciliation": {
+    "sourceReport": "docs/testing/iot-v2/pr36/load_120s_100dev_10browsers.json",
+    "reportBootId": "soak-mb-my1apa8k",
+    "bootIdMatches": true,
+    "durationSecRequested": 120,
+    "durationSecExecuted": 120,
+    "nominalExpected": 12000,
+    "notSent": 0,
+    "clientAttempted": 12000,
+    "clientConfirmed": 618,
+    "httpFailed": 11382,
+    "httpFailuresByStatusA": {
+      "NET_23": 9102
+    },
+    "httpFailuresByStatusB": {
+      "NET_23": 2280
+    },
+    "uniquePersistedInPg": 1524,
+    "savedButClientTimedOut": 906,
+    "sentNotSeenAtServer": 10476,
+    "wsDelivered": 1524,
+    "browserSessionsCount": 10,
+    "domObservedTotal": 0,
+    "domCoalescedTotal": 0,
+    "accountingEquationCheck": true
+  }
+}

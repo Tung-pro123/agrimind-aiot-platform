@@ -19,6 +19,7 @@ import {
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { randomUUID } from 'node:crypto';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { Sessions, type SessionUser } from '../../session';
 import { PgService, isMultiTenantEnabled } from '../pg/pg.service';
 import {
@@ -45,6 +46,7 @@ interface TenantRequestContext {
 export class V2Controller {
   private readonly internalToken = process.env.INTERNAL_SERVICE_TOKEN || 'agrimind_v2_internal_test_token';
   private readonly agentCoreUrl = (process.env.AGENT_CORE_URL || 'http://localhost:8100').replace(/\/+$/, '');
+  private readonly eventLoopMonitor = monitorEventLoopDelay({ resolution: 20 });
 
   constructor(
     private readonly pg: PgService,
@@ -55,7 +57,9 @@ export class V2Controller {
     private readonly kafkaService: KafkaService,
     private readonly eventsGateway: EventsGateway,
     @Optional() private readonly sessions?: Sessions,
-  ) {}
+  ) {
+    this.eventLoopMonitor.enable();
+  }
 
   private requireTenant(req: Request): TenantRequestContext {
     const ctx = (req as any).tenantContext as TenantRequestContext | undefined;
@@ -92,13 +96,14 @@ export class V2Controller {
   }
 
   @Get('metrics')
-  async getMetrics(@Req() req: Request) {
+  async getMetrics(@Req() req: Request, @Query('reset') resetRaw?: string) {
     this.requireTenant(req);
     const outbox = await this.outboxRelay.getOutboxStats();
     const sorted = [...this.ingest.stats.ingestLatenciesMs].sort((a, b) => a - b);
     const sortedTx = [...this.ingest.stats.txLatenciesMs].sort((a, b) => a - b);
     const pct = (arr: number[], p: number) => (arr.length ? arr[Math.min(arr.length - 1, Math.floor(arr.length * p))] : 0);
-    return {
+    const nsToMs = (ns: number) => Number((Math.max(0, ns) / 1e6).toFixed(2));
+    const snapshot = {
       ingest: {
         accepted: this.ingest.stats.accepted,
         duplicates: this.ingest.stats.duplicates,
@@ -111,10 +116,27 @@ export class V2Controller {
       },
       pgPool: this.pg.getPoolMetrics(),
       outbox,
+      eventLoopDelayMs: {
+        p50: nsToMs(this.eventLoopMonitor.percentile(50)),
+        p95: nsToMs(this.eventLoopMonitor.percentile(95)),
+        p99: nsToMs(this.eventLoopMonitor.percentile(99)),
+        max: nsToMs(this.eventLoopMonitor.max),
+      },
+      processMemoryMb: {
+        rss: Number((process.memoryUsage().rss / 1024 ** 2).toFixed(2)),
+        heapUsed: Number((process.memoryUsage().heapUsed / 1024 ** 2).toFixed(2)),
+      },
       wsClients: this.eventsGateway.getClientCount(),
       kafka: this.kafkaService.getConnectionStatus(),
       timestamp: new Date().toISOString(),
     };
+    if (resetRaw === '1' || resetRaw === 'true') {
+      this.ingest.resetLatencyWindows();
+      this.pg.resetPoolMetrics();
+      this.outboxRelay.resetLatencyWindows();
+      this.eventLoopMonitor.reset();
+    }
+    return snapshot;
   }
 
   // =========================================================================

@@ -186,7 +186,7 @@ export class PgService implements OnModuleInit, OnModuleDestroy {
     const client = await this.workerPool.connect();
     const waitMs = Date.now() - waitStart;
     this.workerPoolWaitMs.push(waitMs);
-    if (this.workerPoolWaitMs.length > 500) this.workerPoolWaitMs.shift();
+    if (this.workerPoolWaitMs.length > 2000) this.workerPoolWaitMs.shift();
     try {
       await client.query('BEGIN');
       const result = await fn(client);
@@ -198,6 +198,10 @@ export class PgService implements OnModuleInit, OnModuleDestroy {
     } finally {
       client.release();
     }
+  }
+
+  resetPoolMetrics() {
+    this.workerPoolWaitMs.length = 0;
   }
 
   getPoolMetrics() {
@@ -212,6 +216,7 @@ export class PgService implements OnModuleInit, OnModuleDestroy {
             waitMsP50: pct(0.5),
             waitMsP95: pct(0.95),
             waitMsP99: pct(0.99),
+            samples: sorted.length,
           }
         : null,
       appPool: this.appPool

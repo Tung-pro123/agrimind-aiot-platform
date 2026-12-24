@@ -1,0 +1,399 @@
+{
+  "pr": "PR41",
+  "bootId": "pr41-100d-staggered-my1gt8dd",
+  "config": {
+    "deviceCount": 100,
+    "devicesTenantA": 80,
+    "devicesTenantB": 20,
+    "durationSecRequested": 60,
+    "durationSecExecuted": 60,
+    "browsersOpened": 0,
+    "dispatchMode": "staggered",
+    "midRunReconcile": false,
+    "midRunReconcileEverySec": null,
+    "totalWallMs": 60026,
+    "abortedEarly": false,
+    "abortReason": null
+  },
+  "accounting": {
+    "nominalExpected": 6000,
+    "notSent": 0,
+    "clientAttempted": 6000,
+    "clientConfirmed": 6000,
+    "httpFailuresByCode": {},
+    "uniquePersistedInPg": 6000,
+    "savedButClientTimedOut": 0,
+    "sentNotSeenAtServer": 0,
+    "wsDeliveredA": 4800,
+    "wsDeliveredB": 1200,
+    "wsDuplicates": 0,
+    "crossTenantWsLeaks": 0
+  },
+  "stageLatenciesMs": {
+    "clientScheduleLag": {
+      "count": 60,
+      "min": 0,
+      "p50": 3,
+      "p95": 2525,
+      "p99": 5512,
+      "max": 5512,
+      "mean": 304.02
+    },
+    "clientHttpRoundTrip": {
+      "count": 6000,
+      "min": 6,
+      "p50": 10,
+      "p95": 56,
+      "p99": 140,
+      "max": 204,
+      "mean": 16.74
+    },
+    "serverPersistA": {
+      "count": 4800,
+      "min": 4,
+      "p50": 7,
+      "p95": 50,
+      "p99": 125,
+      "max": 194,
+      "mean": 12.7
+    },
+    "serverPersistB": {
+      "count": 1200,
+      "min": 5,
+      "p50": 7,
+      "p95": 17,
+      "p99": 22,
+      "max": 38,
+      "mean": 8.19
+    },
+    "wsEndToEndA": {
+      "count": 4800,
+      "min": 9,
+      "p50": 95,
+      "p95": 165,
+      "p99": 190,
+      "max": 256,
+      "mean": 95.59
+    },
+    "wsEndToEndB": {
+      "count": 1200,
+      "min": 9,
+      "p50": 92,
+      "p95": 165,
+      "p99": 175,
+      "max": 189,
+      "mean": 92.93
+    },
+    "loadGenEventLoopLag": {
+      "p50": 23.43,
+      "p95": 31.92,
+      "p99": 34.28,
+      "max": 68.09
+    },
+    "serverEventLoopLag": {
+      "p50": 20.09,
+      "p95": 20.89,
+      "p99": 21.4,
+      "max": 29.64
+    },
+    "serverIngestTotal": {
+      "p50": 6,
+      "p95": 12,
+      "p99": 19,
+      "samples": 2000
+    },
+    "serverPgPoolWait": {
+      "total": 48,
+      "idle": 48,
+      "waiting": 0,
+      "waitMsP50": 0,
+      "waitMsP95": 0,
+      "waitMsP99": 1,
+      "samples": 2000
+    },
+    "serverPgTx": {
+      "p50": 6,
+      "p95": 12,
+      "p99": 19,
+      "samples": 2000
+    },
+    "serverOutboxPublishLag": {
+      "p50": 589,
+      "p95": 1041,
+      "p99": 1103,
+      "samples": 2000
+    },
+    "serverOutboxBatchFlush": {
+      "p50": 4,
+      "p95": 9,
+      "p99": 38,
+      "samples": 354
+    },
+    "midRunReconcileQueryMs": []
+  },
+  "matrixGateEvaluation": {
+    "passed": false,
+    "thresholds": {
+      "scheduleLagP95Ms": 250,
+      "serverPersistP95Ms": 500,
+      "wsP95Ms": 2000,
+      "wsP99Ms": 5000
+    },
+    "failures": [
+      "SCHED_LAG_P95:2525>250"
+    ],
+    "browserSessionsStatus": "NOT_MEASURED_ZERO_BROWSER_STEP"
+  },
+  "readOnlyPgAudit": {
+    "bootId": "pr41-100d-staggered-my1gt8dd",
+    "tables": {
+      "ingest_receipts": {
+        "rows": 6000,
+        "uniqueEventIds": 6000,
+        "duplicateBizKeys": 0,
+        "duplicateEventIds": 0
+      },
+      "telemetry_raw": {
+        "rows": 6000,
+        "uniqueEventIds": 6000,
+        "duplicateBizKeys": 0,
+        "duplicateEventIds": 0
+      },
+      "outbox": {
+        "rows": 6000,
+        "uniqueEventIds": 6000,
+        "pendingRows": 0,
+        "publishedRows": 6000,
+        "deadLetterRows": 0,
+        "duplicateEventIds": 0
+      }
+    },
+    "crossTableParity": {
+      "inReceiptsNotRaw": 0,
+      "inRawNotReceipts": 0,
+      "inReceiptsNotOutbox": 0,
+      "inOutboxNotReceipts": 0
+    },
+    "sequenceAudit": {
+      "devicesSeen": 100,
+      "devicesWithInternalGaps": 0,
+      "totalInternalSeqGaps": 0,
+      "devicesMissingSeq0": 0,
+      "minSeqObserved": 0,
+      "maxSeqObserved": 59,
+      "sampleDeviceGaps": []
+    },
+    "perTenant": [
+      {
+        "tenant_id": "tenant-217",
+        "receipts_rows": 4800,
+        "receipts_unique_events": 4800,
+        "distinct_devices": 80
+      },
+      {
+        "tenant_id": "tenant-218",
+        "receipts_rows": 1200,
+        "receipts_unique_events": 1200,
+        "distinct_devices": 20
+      }
+    ]
+  },
+  "resources": {
+    "preflight": {
+      "at": "2026-12-24T11:15:13.437Z",
+      "host": {
+        "vmUsedMb": 28602,
+        "vmLimitMb": 32881.3,
+        "freeDiskCGb": 22.69,
+        "cpuPct": 27,
+        "freeDiskDGb": 57.16,
+        "vmUsedPct": 87,
+        "totalRamGb": 15.71,
+        "freeRamGb": 2.56,
+        "loadGenNodeRssMb": 42.26
+      },
+      "pgStorage": {
+        "dbBytes": 513825815,
+        "outboxBytes": 191922176,
+        "telemetryRawBytes": 100745216,
+        "ingestReceiptsBytes": 75792384,
+        "streamCheckpointsBytes": 110428160,
+        "walBytes": 570425344,
+        "outboxPending": 0
+      },
+      "redpandaDataBytes": 123803435,
+      "dockerDf": [
+        {
+          "Active": "29",
+          "Reclaimable": "1.525GB (9%)",
+          "Size": "16.51GB",
+          "TotalCount": "33",
+          "Type": "Images"
+        },
+        {
+          "Active": "18",
+          "Reclaimable": "213kB (3%)",
+          "Size": "5.632MB",
+          "TotalCount": "34",
+          "Type": "Containers"
+        },
+        {
+          "Active": "34",
+          "Reclaimable": "3.754GB (30%)",
+          "Size": "12.2GB",
+          "TotalCount": "50",
+          "Type": "Local Volumes"
+        },
+        {
+          "Active": "0",
+          "Reclaimable": "8.668GB",
+          "Size": "19.49GB",
+          "TotalCount": "267",
+          "Type": "Build Cache"
+        }
+      ],
+      "containerStats": [
+        {
+          "name": "agrimind_v2_test-web-backend-v2-1",
+          "cpu": "5.53%",
+          "mem": "171.7MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-agent-core-v2-1",
+          "cpu": "0.89%",
+          "mem": "149.6MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-web-frontend-v2-1",
+          "cpu": "0.00%",
+          "mem": "56.23MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-mosquitto-v2-1",
+          "cpu": "0.53%",
+          "mem": "2.422MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-stream-engine-v2-1",
+          "cpu": "0.58%",
+          "mem": "98.84MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-database-saver-v2-1",
+          "cpu": "0.37%",
+          "mem": "19.83MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-redpanda-v2-1",
+          "cpu": "4.16%",
+          "mem": "316.9MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-postgres-v2-1",
+          "cpu": "1.05%",
+          "mem": "636.6MiB / 7.61GiB"
+        }
+      ]
+    },
+    "postflight": {
+      "at": "2026-12-24T11:16:22.154Z",
+      "host": {
+        "vmUsedMb": 28451,
+        "vmLimitMb": 32881.3,
+        "freeDiskCGb": 22.44,
+        "cpuPct": 13,
+        "freeDiskDGb": 57.16,
+        "vmUsedPct": 86.5,
+        "totalRamGb": 15.71,
+        "freeRamGb": 2.83,
+        "loadGenNodeRssMb": 61.12
+      },
+      "pgStorage": {
+        "dbBytes": 587086871,
+        "outboxBytes": 194158592,
+        "telemetryRawBytes": 105029632,
+        "ingestReceiptsBytes": 79298560,
+        "streamCheckpointsBytes": 173121536,
+        "walBytes": 905969664,
+        "outboxPending": 0
+      },
+      "redpandaDataBytes": 128349995,
+      "dockerDf": [
+        {
+          "Active": "29",
+          "Reclaimable": "1.525GB (9%)",
+          "Size": "16.51GB",
+          "TotalCount": "33",
+          "Type": "Images"
+        },
+        {
+          "Active": "18",
+          "Reclaimable": "213kB (3%)",
+          "Size": "5.632MB",
+          "TotalCount": "34",
+          "Type": "Containers"
+        },
+        {
+          "Active": "34",
+          "Reclaimable": "3.754GB (29%)",
+          "Size": "12.61GB",
+          "TotalCount": "50",
+          "Type": "Local Volumes"
+        },
+        {
+          "Active": "0",
+          "Reclaimable": "8.668GB",
+          "Size": "19.49GB",
+          "TotalCount": "267",
+          "Type": "Build Cache"
+        }
+      ],
+      "containerStats": [
+        {
+          "name": "agrimind_v2_test-web-backend-v2-1",
+          "cpu": "2.68%",
+          "mem": "172.8MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-agent-core-v2-1",
+          "cpu": "0.87%",
+          "mem": "149.6MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-web-frontend-v2-1",
+          "cpu": "0.00%",
+          "mem": "56.23MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-mosquitto-v2-1",
+          "cpu": "0.39%",
+          "mem": "2.43MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-stream-engine-v2-1",
+          "cpu": "0.93%",
+          "mem": "109.8MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-database-saver-v2-1",
+          "cpu": "2.04%",
+          "mem": "19.79MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-redpanda-v2-1",
+          "cpu": "4.91%",
+          "mem": "322.9MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-postgres-v2-1",
+          "cpu": "20.40%",
+          "mem": "630.2MiB / 7.61GiB"
+        }
+      ]
+    },
+    "serverProcessMemoryMb": {
+      "rss": 228.29,
+      "heapUsed": 40.09
+    }
+  }
+}

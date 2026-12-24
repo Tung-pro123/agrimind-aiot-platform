@@ -67,6 +67,11 @@ export class IngestV2Service {
     txLatenciesMs: [] as number[],
   };
 
+  resetLatencyWindows() {
+    this.stats.ingestLatenciesMs.length = 0;
+    this.stats.txLatenciesMs.length = 0;
+  }
+
   constructor(
     private readonly pg: PgService,
     private readonly kafkaService: KafkaService,
@@ -437,9 +442,9 @@ export class IngestV2Service {
       const txElapsed = Date.now() - txStartedMs;
       const elapsed = Date.now() - startedMs;
       this.stats.txLatenciesMs.push(txElapsed);
-      if (this.stats.txLatenciesMs.length > 500) this.stats.txLatenciesMs.shift();
+      if (this.stats.txLatenciesMs.length > 2000) this.stats.txLatenciesMs.shift();
       this.stats.ingestLatenciesMs.push(elapsed);
-      if (this.stats.ingestLatenciesMs.length > 500) this.stats.ingestLatenciesMs.shift();
+      if (this.stats.ingestLatenciesMs.length > 2000) this.stats.ingestLatenciesMs.shift();
 
       if (txResult.kind === 'CONFLICT') {
         this.stats.conflicts++;
@@ -617,9 +622,9 @@ export class IngestV2Service {
       const txElapsed = Date.now() - txStartedMs;
       const elapsed = Date.now() - startedMs;
       this.stats.txLatenciesMs.push(txElapsed);
-      if (this.stats.txLatenciesMs.length > 500) this.stats.txLatenciesMs.shift();
+      if (this.stats.txLatenciesMs.length > 2000) this.stats.txLatenciesMs.shift();
       this.stats.ingestLatenciesMs.push(elapsed);
-      if (this.stats.ingestLatenciesMs.length > 500) this.stats.ingestLatenciesMs.shift();
+      if (this.stats.ingestLatenciesMs.length > 2000) this.stats.ingestLatenciesMs.shift();
 
       if (txResult.kind === 'CONFLICT') {
         this.stats.conflicts++;
