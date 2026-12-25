@@ -1803,6 +1803,32 @@ def build_rag_v2_router(
 ) -> APIRouter:
     router = APIRouter(prefix="/api/v2/rag", tags=["rag-v2"])
     limiter = _TenantRateLimiter(max_per_minute=max_per_minute, max_concurrent=max_concurrent)
+    metrics_lock = threading.Lock()
+    rag_metrics = {
+        "ask_api_requests_total": 0,
+        "ask_fast_only_requests_total": 0,
+        "ask_explain_requests_total": 0,
+        "llm_router_attempts_total": 0,
+        "llm_direct_success_total": 0,
+        "llm_fallback_total": 0,
+        "clarification_total": 0,
+    }
+
+    @router.get("/metrics")
+    def get_rag_metrics(
+        x_internal_service_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _require_internal_token(x_internal_service_token)
+        with metrics_lock:
+            snap = dict(rag_metrics)
+        client_calls = getattr(llm_client, "chat_invocations_total", None) if llm_client is not None else 0
+        llm_profile = os.getenv("LLM_PROFILE", "disabled").strip().lower()
+        return {
+            **snap,
+            "llm_client_chat_invocations_total": int(client_calls) if isinstance(client_calls, int) else snap["llm_router_attempts_total"],
+            "llm_profile": llm_profile,
+            "llm_enabled": llm_profile not in ("disabled", "none", "off") and llm_client is not None,
+        }
 
     @router.get("/documents")
     def list_docs(
@@ -1846,6 +1872,12 @@ def build_rag_v2_router(
 
         limiter.acquire(body.tenant_id)
         release_delegated = False
+        with metrics_lock:
+            rag_metrics["ask_api_requests_total"] += 1
+            if body.fast_only:
+                rag_metrics["ask_fast_only_requests_total"] += 1
+            else:
+                rag_metrics["ask_explain_requests_total"] += 1
         try:
             started = time.monotonic()
 
@@ -2015,6 +2047,8 @@ def build_rag_v2_router(
 
             if not llm_disabled and not body.fast_only and not needs_zone_clarification:
                 llm_attempted = True
+                with metrics_lock:
+                    rag_metrics["llm_router_attempts_total"] += 1
                 scope_rule = (
                     f" CHỈ phân tích đúng phạm vi khu: {', '.join(zone_scope['target_zone_labels'])}. "
                     "KHÔNG lấy ngưỡng hay cảnh báo của khu khác."
@@ -2169,6 +2203,14 @@ def build_rag_v2_router(
                 }
                 for f in verified_facts
             ]
+            with metrics_lock:
+                if needs_zone_clarification:
+                    rag_metrics["clarification_total"] += 1
+                elif mode == "llm_generated_grounded":
+                    rag_metrics["llm_direct_success_total"] += 1
+                elif used_deterministic_fallback:
+                    rag_metrics["llm_fallback_total"] += 1
+
             latency_ms = int((time.monotonic() - started) * 1000)
             return {
                 "correlation_id": correlation_id,

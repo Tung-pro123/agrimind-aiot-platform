@@ -103,6 +103,16 @@ export class V2Controller {
     const sortedTx = [...this.ingest.stats.txLatenciesMs].sort((a, b) => a - b);
     const pct = (arr: number[], p: number) => (arr.length ? arr[Math.min(arr.length - 1, Math.floor(arr.length * p))] : 0);
     const nsToMs = (ns: number) => Number((Math.max(0, ns) / 1e6).toFixed(2));
+    let aiRagMetrics: any = null;
+    try {
+      const mRes = await fetch(`${this.agentCoreUrl}/api/v2/rag/metrics`, {
+        headers: { 'X-Internal-Service-Token': this.internalToken },
+        signal: AbortSignal.timeout(2500),
+      });
+      if (mRes.ok) aiRagMetrics = await mRes.json().catch(() => null);
+    } catch {
+      aiRagMetrics = null;
+    }
     const snapshot = {
       ingest: {
         accepted: this.ingest.stats.accepted,
@@ -116,6 +126,7 @@ export class V2Controller {
       },
       pgPool: this.pg.getPoolMetrics(),
       outbox,
+      aiRagMetrics,
       eventLoopDelayMs: {
         p50: nsToMs(this.eventLoopMonitor.percentile(50)),
         p95: nsToMs(this.eventLoopMonitor.percentile(95)),

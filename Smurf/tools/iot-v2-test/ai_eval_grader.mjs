@@ -739,8 +739,13 @@ export function verifyPerProbeRowBindings(ans, expectedDevices = [], qDef = {}, 
   for (const row of rows) {
     const rText = row.text;
     const rLow = normWs(rText).toLowerCase();
-    // Skip clarification banner / trailing system note in parentheses
-    if (/^\(.*\)$/.test(rText.trim()) || rLow.startsWith("cần làm rõ khu trồng") || rLow.startsWith("cảnh báo đang mở")) {
+    // Skip clarification banner, zone open-alert bullets, and trailing system notes in parentheses
+    if (
+      /^\(.*\)$/.test(rText.trim()) ||
+      rLow.startsWith("cần làm rõ khu trồng") ||
+      rLow.startsWith("cảnh báo đang mở") ||
+      (rText.trim().startsWith("• [") && (rLow.includes("chưa xác nhận") || rLow.includes("đã xác nhận")))
+    ) {
       continue;
     }
     const rNoRanges = rText.replace(pctRangeRe, " ");

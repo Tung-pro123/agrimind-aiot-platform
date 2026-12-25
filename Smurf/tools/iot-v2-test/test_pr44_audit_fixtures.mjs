@@ -281,12 +281,14 @@ function makePr36Report(bootId, overrides = {}) {
   assert.ok(acc.failureReasons.includes("CROSS_TENANT_WS_LEAK:1"));
 }
 
-// 10. CLI negative exit-code proof: saves JSON BEFORE exiting non-zero on unknown schema!
+// 10. Offline CLI negative exit-code proof (PR48: ZERO Docker dependency!): saves JSON BEFORE exiting non-zero on unknown schema!
 {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pr44_audit_cli_"));
   const badReportPath = path.join(tmpDir, "bad_report.json");
+  const pgFixturePath = path.join(tmpDir, "pg_audit_fixture.json");
   const outJsonPath = path.join(tmpDir, "audit_out.json");
   fs.writeFileSync(badReportPath, JSON.stringify({ hello: "world" }), "utf8");
+  fs.writeFileSync(pgFixturePath, JSON.stringify(makeCleanPgAudit("offline-pr44-cli-boot", 100)), "utf8");
   let exitStatus = 0;
   try {
     execFileSync(
@@ -294,7 +296,9 @@ function makePr36Report(bootId, overrides = {}) {
       [
         path.resolve("Smurf/tools/iot-v2-test/audit_boot_reconciliation.mjs"),
         "--boot-id",
-        "nonexistent-pr44-cli-boot",
+        "offline-pr44-cli-boot",
+        "--pg-audit-file",
+        pgFixturePath,
         "--report",
         badReportPath,
         "--out",
@@ -313,4 +317,4 @@ function makePr36Report(bootId, overrides = {}) {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }
 
-console.log("PR44_AUDIT_FIXTURES_TESTS=PASS (14 fixture matrices + strict CLI JSON-before-exit verified)");
+console.log("PR44_AUDIT_FIXTURES_TESTS=PASS (14 fixture matrices + offline strict CLI JSON-before-exit verified)");
