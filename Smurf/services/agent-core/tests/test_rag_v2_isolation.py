@@ -916,6 +916,202 @@ class RagV2PR16Tests(unittest.TestCase):
         self.assertEqual(r_bad_cite["answer_vi"].count("["), r_bad_cite["answer_vi"].count("]"))
         self.assertIn("NONEXISTENT_CITATION", r_bad_cite["answer_vi"])
 
+    def test_10_pr46_per_probe_binding_matrix(self):
+        """PR46 (GS13): Reversed order valid, cross-sentence split rejected, same value/diff time, same time/diff value,
+        duplicate device names (no sensitive UUID leaked!), one stale + one fresh, one zone no profile, missing row & double contradiction.
+        """
+        class _StaticLLM:
+            def __init__(self, answer_vi: str):
+                self.answer_vi = answer_vi
+
+            def chat(self, **kwargs):
+                return SimpleNamespace(
+                    ok=True,
+                    model="qwen2.5-7b-mock",
+                    provider="local",
+                    duration_ms=15,
+                    content=json.dumps({"answer_vi": self.answer_vi, "cited_sources": [], "confidence": "HIGH"}, ensure_ascii=False),
+                    error_message=None,
+                )
+
+        def ask_with(llm, snap, question, zone_id=None):
+            with patch.dict(os.environ, {"INTERNAL_SERVICE_TOKEN": TOKEN, "LLM_PROFILE": "local"}):
+                c = self._client(llm_client=llm)
+                r = c.post(
+                    "/api/v2/rag/ask",
+                    headers={"X-Internal-Service-Token": TOKEN},
+                    json={"tenant_id": "tenant-A", "user_id": "1", "zone_id": zone_id, "question": question, "farm_snapshot": snap},
+                )
+                self.assertEqual(r.status_code, 200)
+                return r.json()
+
+        def mk_dev(dev_id, disp, z_id, z_name, val, ev_time, *, crop="Nha đam", smin=20.0, smax=40.0, is_stale=False, age_sec=2):
+            return {
+                "device_id": dev_id, "zone_id": z_id, "farm_id": "f1",
+                "display_code": disp, "zone_name": z_name, "farm_name": "Vườn Demo",
+                "timezone": "Asia/Ho_Chi_Minh", "event_id": f"evt-{dev_id}",
+                "event_time": ev_time, "age_sec": age_sec, "is_stale": is_stale,
+                "metrics_json": {"soil_moisture_pct": val},
+                "crop_name": crop, "stage": "Sinh trưởng" if crop else None,
+                "profile_version": 1 if crop else None, "soil_min": smin, "soil_max": smax,
+            }
+
+        snap_two = {
+            "zones": [{"zone_id": "z2", "zone_name": "Khu A2", "farm_id": "f1", "farm_name": "Vườn Demo", "crop_name": "Nha đam", "soil_min": 20.0, "soil_max": 40.0}],
+            "devices": [
+                mk_dev("dev-uuid-secret-1", "Đầu dò 01", "z2", "Khu A2", 30.0, "2026-12-24T08:00:00Z"),
+                mk_dev("dev-uuid-secret-2", "Đầu dò 02", "z2", "Khu A2", 50.0, "2026-12-24T08:01:00Z"),
+            ],
+            "openAlerts": [],
+        }
+
+        # 1) Reversed order keeping exact pairs -> MUST PASS!
+        r_rev = ask_with(
+            _StaticLLM("Khu A2 trồng Nha đam, ngưỡng 20–40%. Đầu dò 02 đo độ ẩm đất 50% lúc 08:01 UTC, cao hơn ngưỡng. Đầu dò 01 đo độ ẩm đất 30% lúc 08:00 UTC, trong khoảng."),
+            snap_two, "Độ ẩm đất của từng đầu dò Khu A2?", "z2",
+        )
+        self.assertEqual(r_rev["mode"], "llm_generated_grounded", r_rev["validation_failures"])
+
+        # 2) Cross-sentence stitching attempt (device name in sent 1, number in sent 2) -> MUST FAIL!
+        r_split = ask_with(
+            _StaticLLM("Đầu dò 01 ở Khu A2. Độ ẩm đất 30% lúc 08:00 UTC, trong khoảng. Đầu dò 02 ở Khu A2. Độ ẩm đất 50% lúc 08:01 UTC, cao hơn ngưỡng."),
+            snap_two, "Độ ẩm đất của từng đầu dò Khu A2?", "z2",
+        )
+        self.assertEqual(r_split["mode"], "llm_fallback_deterministic")
+        self.assertIn("UNBOUND_PROBE_CLAIM", r_split["validation_failures"])
+        self.assertNotIn("dev-uuid-secret-1", r_split["answer_vi"])
+        self.assertIn("| Đầu dò 01 |", r_split["answer_vi"])
+
+        # 3) Missing one probe row & contradicting the same probe twice -> MUST FAIL!
+        r_miss = ask_with(
+            _StaticLLM("Khu A2 trồng Nha đam, ngưỡng 20–40%. Đầu dò 01 đo độ ẩm đất 30% lúc 08:00 UTC, trong khoảng."),
+            snap_two, "Độ ẩm đất của từng đầu dò Khu A2?", "z2",
+        )
+        self.assertEqual(r_miss["mode"], "llm_fallback_deterministic")
+        self.assertTrue(any("MISSING_PROBE_ROW" in f for f in r_miss["validation_failures"]))
+
+        r_double = ask_with(
+            _StaticLLM("Khu A2 trồng Nha đam, ngưỡng 20–40%. Đầu dò 01 đo độ ẩm đất 30% lúc 08:00 UTC, trong khoảng. Đầu dò 02 đo độ ẩm đất 50% lúc 08:01 UTC, cao hơn ngưỡng. Đầu dò 01 đo độ ẩm đất 50% lúc 08:00 UTC, cao hơn ngưỡng."),
+            snap_two, "Độ ẩm đất của từng đầu dò Khu A2?", "z2",
+        )
+        self.assertEqual(r_double["mode"], "llm_fallback_deterministic")
+        self.assertTrue(any("ROW_VALUE_MISMATCH" in f or "ROW_VERDICT_MISMATCH" in f for f in r_double["validation_failures"]))
+
+        # 4) Same value (30%), different times (08:00 vs 08:01)
+        snap_same_val = {
+            "zones": snap_two["zones"],
+            "devices": [
+                mk_dev("d-sv-1", "Đầu dò 01", "z2", "Khu A2", 30.0, "2026-12-24T08:00:00Z"),
+                mk_dev("d-sv-2", "Đầu dò 02", "z2", "Khu A2", 30.0, "2026-12-24T08:01:00Z"),
+            ],
+            "openAlerts": [],
+        }
+        r_sv_ok = ask_with(
+            _StaticLLM("Khu A2 trồng Nha đam (20–40%). Đầu dò 01 đo độ ẩm đất 30% lúc 08:00 UTC, trong khoảng. Đầu dò 02 đo độ ẩm đất 30% lúc 08:01 UTC, trong khoảng."),
+            snap_same_val, "Độ ẩm đất của từng đầu dò Khu A2?", "z2",
+        )
+        self.assertEqual(r_sv_ok["mode"], "llm_generated_grounded", r_sv_ok["validation_failures"])
+        r_sv_swap = ask_with(
+            _StaticLLM("Khu A2 trồng Nha đam (20–40%). Đầu dò 01 đo độ ẩm đất 30% lúc 08:01 UTC, trong khoảng. Đầu dò 02 đo độ ẩm đất 30% lúc 08:00 UTC, trong khoảng."),
+            snap_same_val, "Độ ẩm đất của từng đầu dò Khu A2?", "z2",
+        )
+        self.assertEqual(r_sv_swap["mode"], "llm_fallback_deterministic")
+        self.assertTrue(any("ROW_TIME_MISMATCH" in f for f in r_sv_swap["validation_failures"]))
+
+        # 5) Same time (08:00), different values (30% vs 50%)
+        snap_same_time = {
+            "zones": snap_two["zones"],
+            "devices": [
+                mk_dev("d-st-1", "Đầu dò 01", "z2", "Khu A2", 30.0, "2026-12-24T08:00:00Z"),
+                mk_dev("d-st-2", "Đầu dò 02", "z2", "Khu A2", 50.0, "2026-12-24T08:00:00Z"),
+            ],
+            "openAlerts": [],
+        }
+        r_st_ok = ask_with(
+            _StaticLLM("Khu A2 trồng Nha đam (20–40%). Đầu dò 01 đo độ ẩm đất 30% lúc 08:00 UTC, trong khoảng. Đầu dò 02 đo độ ẩm đất 50% lúc 08:00 UTC, cao hơn ngưỡng."),
+            snap_same_time, "Độ ẩm đất của từng đầu dò Khu A2?", "z2",
+        )
+        self.assertEqual(r_st_ok["mode"], "llm_generated_grounded", r_st_ok["validation_failures"])
+        r_st_swap = ask_with(
+            _StaticLLM("Khu A2 trồng Nha đam (20–40%). Đầu dò 01 đo độ ẩm đất 50% lúc 08:00 UTC, cao hơn ngưỡng. Đầu dò 02 đo độ ẩm đất 30% lúc 08:00 UTC, trong khoảng."),
+            snap_same_time, "Độ ẩm đất của từng đầu dò Khu A2?", "z2",
+        )
+        self.assertEqual(r_st_swap["mode"], "llm_fallback_deterministic")
+        self.assertTrue(any("ROW_VALUE_MISMATCH" in f for f in r_st_swap["validation_failures"]))
+
+        # 6) Two devices with IDENTICAL display_code in same zone -> disambiguated safely without UUID!
+        snap_dup = {
+            "zones": snap_two["zones"],
+            "devices": [
+                mk_dev("secret-uuid-aaa", "Đầu dò 01", "z2", "Khu A2", 30.0, "2026-12-24T08:00:00Z"),
+                mk_dev("secret-uuid-bbb", "Đầu dò 01", "z2", "Khu A2", 50.0, "2026-12-24T08:01:00Z"),
+            ],
+            "openAlerts": [],
+        }
+        r_dup_ambig = ask_with(
+            _StaticLLM("Khu A2 trồng Nha đam (20–40%). Đầu dò 01 đo độ ẩm đất 30% lúc 08:00 UTC, trong khoảng. Đầu dò 01 đo độ ẩm đất 50% lúc 08:01 UTC, cao hơn ngưỡng."),
+            snap_dup, "Độ ẩm đất của từng đầu dò Khu A2?", "z2",
+        )
+        self.assertEqual(r_dup_ambig["mode"], "llm_fallback_deterministic")
+        self.assertTrue(any("AMBIGUOUS_DUPLICATE_DEVICE_NAME" in f for f in r_dup_ambig["validation_failures"]))
+        self.assertIn("Đầu dò 01 (cảm biến #1)", r_dup_ambig["answer_vi"])
+        self.assertIn("Đầu dò 01 (cảm biến #2)", r_dup_ambig["answer_vi"])
+        self.assertNotIn("secret-uuid-aaa", r_dup_ambig["answer_vi"])
+        self.assertNotIn("secret-uuid-bbb", r_dup_ambig["answer_vi"])
+
+        r_dup_ok = ask_with(
+            _StaticLLM("Khu A2 trồng Nha đam (20–40%). Đầu dò 01 (cảm biến #1) đo độ ẩm đất 30% lúc 08:00 UTC, trong khoảng. Đầu dò 01 (cảm biến #2) đo độ ẩm đất 50% lúc 08:01 UTC, cao hơn ngưỡng."),
+            snap_dup, "Độ ẩm đất của từng đầu dò Khu A2?", "z2",
+        )
+        self.assertEqual(r_dup_ok["mode"], "llm_generated_grounded", r_dup_ok["validation_failures"])
+
+        # 7) One stale device + one fresh device in the same zone
+        snap_stale_mix = {
+            "zones": snap_two["zones"],
+            "devices": [
+                mk_dev("d-old", "Đầu dò 01", "z2", "Khu A2", 30.0, "2026-12-24T07:00:00Z", is_stale=True, age_sec=3600),
+                mk_dev("d-new", "Đầu dò 02", "z2", "Khu A2", 50.0, "2026-12-24T08:00:00Z", is_stale=False, age_sec=2),
+            ],
+            "openAlerts": [],
+        }
+        r_stale_ok = ask_with(
+            _StaticLLM("Khu A2 trồng Nha đam (20–40%). Đầu dò 01 đo độ ẩm đất 30% lúc 07:00 UTC, trong khoảng nhưng là dữ liệu cũ cách đây 60 phút, cần kiểm tra nguồn điện và kết nối cảm biến. Đầu dò 02 đo độ ẩm đất 50% lúc 08:00 UTC, cao hơn ngưỡng."),
+            snap_stale_mix, "Độ ẩm đất của từng đầu dò Khu A2?", "z2",
+        )
+        self.assertEqual(r_stale_ok["mode"], "llm_generated_grounded", r_stale_ok["validation_failures"])
+
+        r_stale_swap = ask_with(
+            _StaticLLM("Khu A2 trồng Nha đam (20–40%). Đầu dò 01 đo độ ẩm đất 30% lúc 07:00 UTC, trong khoảng. Đầu dò 02 đo độ ẩm đất 50% lúc 08:00 UTC, cao hơn ngưỡng nhưng là dữ liệu cũ cách đây 60 phút, cần kiểm tra nguồn điện và cảm biến."),
+            snap_stale_mix, "Độ ẩm đất của từng đầu dò Khu A2?", "z2",
+        )
+        self.assertEqual(r_stale_swap["mode"], "llm_fallback_deterministic")
+        self.assertTrue(any("ROW_FALSE_STALE_ON_FRESH_PROBE" in f for f in r_stale_swap["validation_failures"]))
+
+        # 8) Compare two zones where one zone has NO crop profile
+        snap_noprof_mix = {
+            "zones": [
+                {"zone_id": "z2", "zone_name": "Khu A2", "farm_id": "f1", "farm_name": "Vườn Demo", "crop_name": "Nha đam", "soil_min": 20.0, "soil_max": 40.0},
+                {"zone_id": "z3", "zone_name": "Khu B", "farm_id": "f1", "farm_name": "Vườn Demo", "crop_name": None, "soil_min": None, "soil_max": None},
+            ],
+            "devices": [
+                mk_dev("d-z2", "Đầu dò A2", "z2", "Khu A2", 30.0, "2026-12-24T08:00:00Z"),
+                mk_dev("d-z3", "Đầu dò B", "z3", "Khu B", 50.0, "2026-12-24T08:01:00Z", crop=None, smin=None, smax=None),
+            ],
+            "openAlerts": [],
+        }
+        r_np_ok = ask_with(
+            _StaticLLM("Khu A2 (Đầu dò A2) đo độ ẩm đất 30% lúc 08:00 UTC, trong khoảng 20–40% của Nha đam. Khu B (Đầu dò B) đo độ ẩm đất 50% lúc 08:01 UTC, chưa có hồ sơ cây trồng nên chưa đánh giá ngưỡng."),
+            snap_noprof_mix, "So sánh Khu A2 và Khu B giúp tôi?", None,
+        )
+        self.assertEqual(r_np_ok["mode"], "llm_generated_grounded", r_np_ok["validation_failures"])
+
+        r_np_bad = ask_with(
+            _StaticLLM("Khu A2 (Đầu dò A2) đo độ ẩm đất 30% lúc 08:00 UTC, trong khoảng 20–40% của Nha đam. Khu B (Đầu dò B) đo độ ẩm đất 50% lúc 08:01 UTC, cao hơn ngưỡng 20–40%."),
+            snap_noprof_mix, "So sánh Khu A2 và Khu B giúp tôi?", None,
+        )
+        self.assertEqual(r_np_bad["mode"], "llm_fallback_deterministic")
+        self.assertTrue(any("ROW_FABRICATED_RANGE_NO_PROFILE" in f or "ROW_VERDICT_ON_NO_PROFILE" in f for f in r_np_bad["validation_failures"]))
+
 
 if __name__ == "__main__":
     unittest.main()

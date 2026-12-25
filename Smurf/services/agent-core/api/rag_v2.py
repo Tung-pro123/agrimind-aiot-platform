@@ -689,16 +689,57 @@ def _build_device_evidence(farm_snapshot: dict[str, Any]) -> tuple[list[str], li
     lines: list[str] = []
     evidence_devices: list[dict[str, Any]] = []
     verified_facts: list[dict[str, Any]] = []
-    devices = farm_snapshot.get("devices") or []
-    for d in devices:
+    devices = list(farm_snapshot.get("devices") or [])
+
+    # PR46 (GS13): Detect duplicate display_code within the same zone OR across zones/farms and assign
+    # safe, deterministic, non-sensitive disambiguators (NEVER raw UUIDs or tenant IDs!).
+    same_zone_groups: dict[tuple[str, str], list[int]] = {}
+    global_disp_groups: dict[str, list[int]] = {}
+    for idx, d in enumerate(devices):
+        z_key = str(d.get("zone_id") or _norm_ws(str(d.get("zone_name") or "Chưa gán khu")).lower())
+        raw_disp = str(d.get("display_code") or d.get("name") or "Thiết bị").strip()
+        disp_low = _norm_ws(raw_disp).lower()
+        same_zone_groups.setdefault((z_key, disp_low), []).append(idx)
+        global_disp_groups.setdefault(disp_low, []).append(idx)
+
+    disambig_label_by_idx: dict[int, str] = {}
+    is_dup_idx: set[int] = set()
+    for idxs in same_zone_groups.values():
+        if len(idxs) > 1:
+            ordered = sorted(
+                idxs,
+                key=lambda i: (str(devices[i].get("device_id") or ""), str(devices[i].get("event_time") or ""), i),
+            )
+            for rank, orig_i in enumerate(ordered, start=1):
+                raw_disp = str(devices[orig_i].get("display_code") or devices[orig_i].get("name") or "Thiết bị").strip()
+                disambig_label_by_idx[orig_i] = f"{raw_disp} (cảm biến #{rank})"
+                is_dup_idx.add(orig_i)
+    for idxs in global_disp_groups.values():
+        if len(idxs) > 1:
+            for orig_i in idxs:
+                if orig_i in disambig_label_by_idx:
+                    continue
+                d_i = devices[orig_i]
+                raw_disp = str(d_i.get("display_code") or d_i.get("name") or "Thiết bị").strip()
+                z_i = str(d_i.get("zone_name") or "Chưa gán khu").strip()
+                f_i = str(d_i.get("farm_name") or "").strip()
+                loc = f"{z_i} · {f_i}" if f_i else z_i
+                disambig_label_by_idx[orig_i] = f"{raw_disp} ({loc})"
+                is_dup_idx.add(orig_i)
+
+    table_rows: list[str] = []
+    for idx, d in enumerate(devices):
         metrics = d.get("metrics_json") or {}
-        display = d.get("display_code") or d.get("name") or d.get("device_id")
+        display = str(d.get("display_code") or d.get("name") or "Thiết bị").strip()
+        is_dup = idx in is_dup_idx
+        display_label = disambig_label_by_idx.get(idx, display)
         zone_name = d.get("zone_name") or "Chưa gán khu"
         farm_name = d.get("farm_name") or ""
         farm_tz = str(d.get("timezone") or "Asia/Ho_Chi_Minh").strip() or "Asia/Ho_Chi_Minh"
         ev_time = d.get("event_time") or "chưa có mẫu"
+        ev_id = d.get("event_id")
         verdict_code, verdict_vi = _compute_device_verdict(d)
-        verdict = f" → {verdict_vi}" if verdict_code in ("LOW", "HIGH", "IN_RANGE", "NO_PROFILE") else ""
+        verdict = verdict_vi if verdict_code in ("LOW", "HIGH", "IN_RANGE", "NO_PROFILE", "NO_DATA") else "Đã ghi nhận số đo trực tiếp"
         metric_str = _format_metrics_vi(metrics)
         age_sec = d.get("age_sec")
         is_stale = bool(d.get("is_stale"))
@@ -712,14 +753,14 @@ def _build_device_evidence(farm_snapshot: dict[str, Any]) -> tuple[list[str], li
                 pass
         freshness_status = "NO_DATA" if not metrics else ("STALE" if is_stale else "FRESH")
         stale_note = (
-            f" | [DỮ LIỆU CŨ · đo lúc {ev_time}, cách đây {max(1, round((age_sec or 0) / 60))} phút — "
+            f" [DỮ LIỆU CŨ · đo lúc {ev_time}, cách đây {max(1, round((age_sec or 0) / 60))} phút — "
             "cần kiểm tra nguồn điện, cảm biến và kết nối mạng trước khi kết luận hiện trạng; không kích hoạt cảnh báo tức thời]"
             if is_stale
             else ""
         )
-        lines.append(
-            f"• Thiết bị \"{display}\" ({zone_name}{(' · ' + farm_name) if farm_name else ''}): "
-            f"{metric_str} | Đo lúc: {ev_time}{verdict}{stale_note}"
+        zone_cell = f"{zone_name} · {farm_name}" if farm_name else zone_name
+        table_rows.append(
+            f"| {display_label} | {zone_cell} | {ev_time} | {metric_str} | {verdict}{stale_note} |"
         )
         soil_range = [float(d["soil_min"]), float(d["soil_max"])] if d.get("soil_min") is not None and d.get("soil_max") is not None else None
         air_temp_range = [float(d["air_temp_min"]), float(d["air_temp_max"])] if d.get("air_temp_min") is not None and d.get("air_temp_max") is not None else None
@@ -762,9 +803,12 @@ def _build_device_evidence(farm_snapshot: dict[str, Any]) -> tuple[list[str], li
             "zone_id": d.get("zone_id"),
             "farm_id": d.get("farm_id"),
             "display_code": display,
+            "display_label": display_label,
+            "is_duplicate_display_code": is_dup,
             "zone_name": zone_name,
             "farm_name": farm_name,
             "timezone": farm_tz,
+            "event_id": ev_id,
             "event_time": ev_time,
             "age_sec": age_sec,
             "is_stale": is_stale,
@@ -787,6 +831,9 @@ def _build_device_evidence(farm_snapshot: dict[str, Any]) -> tuple[list[str], li
             "zone_name": zone_name,
             "timezone": farm_tz,
             "display_code": display,
+            "display_label": display_label,
+            "is_duplicate_display_code": is_dup,
+            "event_id": ev_id,
             "metrics": metrics,
             "measurements": measurements,
             "event_time": ev_time,
@@ -803,6 +850,12 @@ def _build_device_evidence(farm_snapshot: dict[str, Any]) -> tuple[list[str], li
             "verdict_vi": verdict_vi,
             "requires_sensor_check": is_stale or verdict_code == "NO_DATA",
         })
+    if table_rows:
+        lines = [
+            "| Thiết bị | Khu · Nông trại | Thời điểm đo | Số đo | Đánh giá theo hồ sơ cây |",
+            "| --- | --- | --- | --- | --- |",
+            *table_rows,
+        ]
     return lines, evidence_devices, verified_facts
 
 
@@ -1350,7 +1403,7 @@ def _validate_llm_answer(
             if not any(k in txt_without_names for k in ("nguồn", "cảm biến", "kết nối", "mạng", "kiểm tra thiết bị", "kiểm tra lại thiết bị")):
                 failures.append("MISSING_STALE_SOURCE_CHECK")
 
-        # Strict verdict polarity check (handles "thấp hơn khoảng", "cao hơn khoảng", negated conclusions, etc. — GS10!)
+        # Strict verdict polarity check (single-device global check; multi-device checked per-row below!)
         if single_dev:
             low_unneg, low_neg = _scan_claim_polarity(txt_low, _LOW_CLAIM_RE)
             high_unneg, high_neg = _scan_claim_polarity(txt_low, _HIGH_CLAIM_RE)
@@ -1371,17 +1424,364 @@ def _validate_llm_answer(
                 elif high_neg and not high_unneg:
                     failures.append("NEGATED_VERDICT_EXPECTED_HIGH")
 
+    # 10. PR46 (GS13): Per-probe atomic row binding check across multiple sensors (never merge cross-sentence!)
+    failures.extend(_validate_probe_row_binding(txt, verified_facts, question))
+
     return list(dict.fromkeys(failures))
 
 
+_PCT_RANGE_RE = re.compile(
+    r"(?<![0-9.,])(\d+(?:[.,]\d+)?)\s*%?\s*(?:–|—|-|đến|tới)\s*(\d+(?:[.,]\d+)?)\s*%",
+    flags=re.IGNORECASE,
+)
+_STANDALONE_PCT_RE = re.compile(r"(?<![0-9.,])(-?\d+(?:[.,]\d+)?)\s*(?:%|phần\s+trăm)", flags=re.IGNORECASE)
+_STANDALONE_TEMPC_RE = re.compile(r"(?<![0-9.,])(-?\d+(?:[.,]\d+)?)\s*(?:°\s*c|độ\s*c)(?![a-zA-ZÀ-ỹ])", flags=re.IGNORECASE)
+_TIME_MENTION_RE = re.compile(r"(?<![0-9:])\d{1,2}:\d{2}(?::\d{2})?(?![0-9:])")
+_STALE_PHRASE_RE = re.compile(
+    r"(?:dữ liệu cũ|mẫu cũ|quá hạn|lỗi thời|không còn mới|cách đây|giờ trước|phút trước|đã cũ|không phải dữ liệu mới)",
+    flags=re.IGNORECASE,
+)
+
+
+def _split_atomic_probe_segments(txt: str) -> list[str]:
+    """Split visible answer into atomic claim rows (table rows, bullets, semicolon clauses,
+    or individual sentences) WITHOUT ever merging a device name from sentence 1 with numbers in sentence 2.
+    """
+    segments: list[str] = []
+    for raw_line in str(txt or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        # Skip Markdown table separator or pure header row
+        if re.match(r"^\|[\s:\-\|]+\|$", line):
+            continue
+        if line.startswith("|") and line.endswith("|"):
+            cells_low = _norm_ws(line).lower()
+            if "thiết bị" in cells_low and "thời điểm" in cells_low and "số đo" in cells_low:
+                continue
+            segments.append(line)
+            continue
+        # Split prose line on semicolons and sentence-ending punctuation (preserving decimals like 30.0% / .740Z,
+        # while STILL splitting sentences ending in digits like "Khu A2. Độ ẩm..." or "Đầu dò 01. Độ ẩm...")
+        for semi in re.split(r"\s*;\s*", line):
+            for sent in re.split(r"[.!?](?:\s+|$)", semi):
+                s_clean = sent.strip()
+                if not s_clean:
+                    continue
+                # Split explicit contrast clauses (", còn ..." / ", trong khi ...") if they separate two probes
+                sub_parts = re.split(r",\s*(?:còn|trong khi)\s+", s_clean, flags=re.IGNORECASE)
+                for sp in sub_parts:
+                    sp_clean = sp.strip()
+                    if sp_clean:
+                        segments.append(sp_clean)
+    return segments
+
+
+def _select_required_probes(verified_facts: list[dict[str, Any]], question: str) -> list[dict[str, Any]]:
+    """Select probes relevant to the question's metric scope (so soil-only question on a zone with
+    1 soil + 1 air sensor does not falsely require mentioning the air sensor, while 2+ soil sensors
+    are ALL required).
+    """
+    q_low = _norm_ws(question).lower()
+    asks_soil_only = (
+        ("độ ẩm đất" in q_low or "ẩm đất" in q_low)
+        and "không khí" not in q_low
+        and "ẩm kk" not in q_low
+        and "nhiệt độ" not in q_low
+    )
+    asks_air_only = (
+        ("độ ẩm không khí" in q_low or "độ ẩm kk" in q_low)
+        and "độ ẩm đất" not in q_low
+        and "ẩm đất" not in q_low
+    )
+    if asks_soil_only:
+        soil_facts = [f for f in verified_facts if "soil_moisture_pct" in (f.get("metrics") or {}) or f.get("verdict") == "NO_DATA"]
+        if soil_facts:
+            return soil_facts
+    if asks_air_only:
+        air_facts = [f for f in verified_facts if "air_humidity_pct" in (f.get("metrics") or {}) or f.get("verdict") == "NO_DATA"]
+        if air_facts:
+            return air_facts
+    return list(verified_facts)
+
+
+def _match_probes_in_segment(
+    seg_low: str,
+    facts: list[dict[str, Any]],
+    *,
+    allow_zone_fallback: bool,
+    zone_fallback_facts: list[dict[str, Any]] | None = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Identify which probe(s) an atomic segment refers to.
+    If duplicate display_codes exist in the same zone, require the disambiguated `display_label`
+    (e.g. 'Đầu dò 01 (cảm biến #1)' or '#1') — NEVER accept bare ambiguous duplicate names!
+    """
+    matched: list[dict[str, Any]] = []
+    errors: list[str] = []
+
+    # 1. Exact display_label / display_code match
+    for f in facts:
+        disp = _norm_ws(str(f.get("display_code") or "")).lower()
+        lbl = _norm_ws(str(f.get("display_label") or disp)).lower()
+        if not disp:
+            continue
+        if f.get("is_duplicate_display_code"):
+            # Require distinguishing label (e.g. "đầu dò 01 (cảm biến #1)" or "cảm biến #1" alongside display_code)
+            m_rank = re.search(r"#\s*(\d+)", lbl)
+            rank_pat = rf"(?:cảm biến\s*#?\s*{m_rank.group(1)}|#\s*{m_rank.group(1)})" if m_rank else ""
+            if _boundary_contains(seg_low, lbl) or (
+                _boundary_contains(seg_low, disp) and rank_pat and re.search(rank_pat, seg_low)
+            ):
+                matched.append(f)
+        else:
+            if _boundary_contains(seg_low, disp):
+                matched.append(f)
+
+    # Check if a duplicated display_code was mentioned WITHOUT any disambiguator!
+    if not matched:
+        dup_codes = {
+            _norm_ws(str(f.get("display_code") or "")).lower(): str(f.get("display_code") or "")
+            for f in facts
+            if f.get("is_duplicate_display_code") and f.get("display_code")
+        }
+        for d_low, d_orig in dup_codes.items():
+            if _boundary_contains(seg_low, d_low):
+                errors.append(f"AMBIGUOUS_DUPLICATE_DEVICE_NAME:{d_orig}")
+                break
+
+    # 2. Distinct-zone fallback ONLY when every required probe belongs to a unique zone (e.g. Khu A vs Khu A2)
+    if not matched and not errors and allow_zone_fallback:
+        fb_pool = zone_fallback_facts if zone_fallback_facts is not None else facts
+        # Sort longest zone name first so "Khu A2" matches cleanly
+        for f in sorted(fb_pool, key=lambda x: len(str(x.get("zone_name") or "")), reverse=True):
+            z_low = _norm_ws(str(f.get("zone_name") or "")).lower()
+            if z_low and _boundary_contains(seg_low, z_low):
+                matched.append(f)
+
+    return matched, errors
+
+
+def _validate_probe_row_binding(txt: str, verified_facts: list[dict[str, Any]], question: str) -> list[str]:
+    """PR46 (GS13): Validate per-probe binding of (device, metric/value, timestamp, range, verdict, freshness)
+    on EVERY atomic segment so values, times, verdicts, or freshness can NEVER be swapped across probes
+    or stitched across separate sentences.
+    """
+    required_facts = _select_required_probes(verified_facts, question)
+    if len(required_facts) < 2:
+        # Even for 1 required probe in a multi-device snapshot (e.g. soil + air sensor in same zone),
+        # validate any segment that explicitly mentions a specific probe against that probe's facts!
+        if len(verified_facts) < 2:
+            return []
+
+    failures: list[str] = []
+    segments = _split_atomic_probe_segments(txt)
+    # Zone fallback is ONLY safe when all required probes are in distinct zones (never when 2 probes share a zone!)
+    zone_names = [_norm_ws(str(f.get("zone_name") or "")).lower() for f in required_facts]
+    all_distinct_zones = len(zone_names) == len(set(zone_names)) and all(bool(z) for z in zone_names)
+
+    # Track per-probe coverage across atomic segments
+    covered_value: set[str] = set()
+    covered_time: set[str] = set()
+    covered_stale: set[str] = set()
+    covered_no_profile: set[str] = set()
+    covered_no_data: set[str] = set()
+
+    is_multi_probe = len(required_facts) >= 2
+    q_low = _norm_ws(question).lower()
+    asks_temp_only = ("nhiệt độ" in q_low) and ("độ ẩm" not in q_low) and ("tưới" not in q_low) and ("kiểm tra" not in q_low)
+
+    for seg in segments:
+        seg_low = _norm_ws(seg).lower()
+        seg_no_ranges = _PCT_RANGE_RE.sub(" ", seg)
+        pct_vals = [float(m.group(1).replace(",", ".")) for m in _STANDALONE_PCT_RE.finditer(seg_no_ranges)]
+        temp_vals = [float(m.group(1).replace(",", ".")) for m in _STANDALONE_TEMPC_RE.finditer(seg_no_ranges)]
+        has_time = bool(_TIME_MENTION_RE.search(seg))
+        low_u, low_n = _scan_claim_polarity(seg_low, _LOW_CLAIM_RE)
+        high_u, high_n = _scan_claim_polarity(seg_low, _HIGH_CLAIM_RE)
+        in_u, in_n = _scan_claim_polarity(seg_low, _IN_RANGE_CLAIM_RE)
+        has_verdict_claim = low_u or low_n or high_u or high_n or in_u or in_n
+        has_measurement_claim = bool(pct_vals or temp_vals or has_time or has_verdict_claim)
+
+        matched, match_errs = _match_probes_in_segment(
+            seg_low,
+            verified_facts,
+            allow_zone_fallback=all_distinct_zones,
+            zone_fallback_facts=required_facts,
+        )
+        if match_errs:
+            failures.extend(match_errs)
+            continue
+
+        if len(matched) == 0:
+            # In multi-probe mode, an atomic sentence asserting standalone metric values, timestamps,
+            # or verdict conclusions WITHOUT naming the probe MUST be rejected (no cross-sentence stitching!).
+            # Shared zone/crop headers like "Khu A2 trồng Nha đam, ngưỡng 20–40%" have no standalone metric/time/verdict.
+            if is_multi_probe and has_measurement_claim:
+                failures.append("UNBOUND_PROBE_CLAIM")
+            continue
+
+        if len(matched) > 1:
+            if has_measurement_claim:
+                # Only allow multi-probe grouping if EVERY matched probe shares identical values, times, and verdicts!
+                val_sigs = {
+                    (
+                        (f.get("metrics") or {}).get("soil_moisture_pct"),
+                        (f.get("metrics") or {}).get("air_humidity_pct"),
+                        f.get("event_time"),
+                        f.get("verdict"),
+                        bool(f.get("is_stale")),
+                    )
+                    for f in matched
+                }
+                if len(val_sigs) > 1:
+                    failures.append("AMBIGUOUS_MULTI_PROBE_SEGMENT")
+                    continue
+            # All identical or pure list header without claims — validate against the first probe
+            matched = [matched[0]]
+
+        f = matched[0]
+        fid = str(f.get("device_id") or f.get("display_label") or f.get("display_code"))
+        flbl = str(f.get("display_label") or f.get("display_code") or fid)
+        metrics = f.get("metrics") or {}
+        verdict = f.get("verdict")
+
+        # 1. Check NO_DATA probe
+        if verdict == "NO_DATA":
+            if pct_vals or temp_vals:
+                failures.append(f"ROW_FABRICATED_VALUE_NO_DATA:{flbl}")
+            if any(k in seg_low for k in ("chưa có mẫu", "chưa có số đo", "chưa có dữ liệu", "thiếu dữ liệu", "không có mẫu")):
+                covered_no_data.add(fid)
+            continue
+
+        # 2. Check percentage values strictly against THIS probe's percentage metrics
+        allowed_pct: set[float] = set()
+        for mk in ("soil_moisture_pct", "air_humidity_pct", "tank_level_pct"):
+            if metrics.get(mk) is not None:
+                try:
+                    allowed_pct.add(float(metrics[mk]))
+                except (TypeError, ValueError):
+                    pass
+        for pv in pct_vals:
+            if not any(abs(pv - ap) < 1e-6 for ap in allowed_pct):
+                failures.append(f"ROW_VALUE_MISMATCH:{flbl}:{_fmt_num_clean(pv)}%")
+                break
+        if allowed_pct and any(any(abs(pv - ap) < 1e-6 for ap in allowed_pct) for pv in pct_vals):
+            covered_value.add(fid)
+
+        # 3. Check temperature values strictly against THIS probe's temperature metrics
+        allowed_temp: set[float] = set()
+        for mk in ("soil_temperature_c", "air_temperature_c"):
+            if metrics.get(mk) is not None:
+                try:
+                    allowed_temp.add(float(metrics[mk]))
+                except (TypeError, ValueError):
+                    pass
+        for tv in temp_vals:
+            if not any(abs(tv - at) < 1e-6 for at in allowed_temp):
+                failures.append(f"ROW_TEMP_MISMATCH:{flbl}:{_fmt_num_clean(tv)}°C")
+                break
+        if asks_temp_only and allowed_temp and any(any(abs(tv - at) < 1e-6 for at in allowed_temp) for tv in temp_vals):
+            covered_value.add(fid)
+
+        # 4. Check timestamp strictly against THIS single probe [f]
+        if has_time:
+            ts_errs = _validate_timestamps_against_facts(seg, [f])
+            if ts_errs:
+                failures.append(f"ROW_TIME_MISMATCH:{flbl}:{ts_errs[0]}")
+            else:
+                covered_time.add(fid)
+
+        # 5. Check threshold range & NO_PROFILE strictly for THIS probe
+        row_ranges: list[tuple[float, float]] = []
+        if f.get("soil_range"):
+            row_ranges.append((float(f["soil_range"][0]), float(f["soil_range"][1])))
+        if f.get("air_hum_range"):
+            row_ranges.append((float(f["air_hum_range"][0]), float(f["air_hum_range"][1])))
+        seg_ranges = list(_PCT_RANGE_RE.finditer(seg))
+        if verdict == "NO_PROFILE":
+            if seg_ranges:
+                failures.append(f"ROW_FABRICATED_RANGE_NO_PROFILE:{flbl}")
+            if low_u or high_u or in_u:
+                failures.append(f"ROW_VERDICT_ON_NO_PROFILE:{flbl}")
+            if any(k in seg_low for k in ("chưa có hồ sơ", "chưa gắn hồ sơ", "chưa có ngưỡng", "thiếu ngưỡng", "chưa đủ ngưỡng", "chưa gán hồ sơ")):
+                covered_no_profile.add(fid)
+        else:
+            for rm in seg_ranges:
+                lo_r = float(rm.group(1).replace(",", "."))
+                hi_r = float(rm.group(2).replace(",", "."))
+                if lo_r > hi_r:
+                    failures.append(f"ROW_REVERSED_RANGE:{flbl}:{lo_r}-{hi_r}%")
+                    break
+                if row_ranges and not any(abs(lo_r - vlo) < 1e-6 and abs(hi_r - vhi) < 1e-6 for vlo, vhi in row_ranges):
+                    failures.append(f"ROW_WRONG_RANGE:{flbl}:{lo_r}-{hi_r}%")
+                    break
+
+        # 6. Check verdict polarity strictly for THIS probe (works for ALL probes in multi-probe zones — GS13!)
+        if verdict == "IN_RANGE":
+            if low_u or high_u:
+                failures.append(f"ROW_VERDICT_MISMATCH:{flbl}:expected_IN_RANGE")
+            elif in_n and not in_u:
+                failures.append(f"ROW_VERDICT_NEGATED:{flbl}:expected_IN_RANGE")
+        elif verdict == "LOW":
+            if high_u or in_u:
+                failures.append(f"ROW_VERDICT_MISMATCH:{flbl}:expected_LOW")
+            elif low_n and not low_u:
+                failures.append(f"ROW_VERDICT_NEGATED:{flbl}:expected_LOW")
+        elif verdict == "HIGH":
+            if low_u or in_u:
+                failures.append(f"ROW_VERDICT_MISMATCH:{flbl}:expected_HIGH")
+            elif high_n and not high_u:
+                failures.append(f"ROW_VERDICT_NEGATED:{flbl}:expected_HIGH")
+
+        # 7. Check per-probe freshness (stale vs fresh in the same zone!)
+        seg_no_names = seg_low
+        for nm in (f.get("zone_name"), f.get("display_code"), f.get("display_label"), f.get("farm_name")):
+            nm_low = _norm_ws(str(nm or "")).lower()
+            if nm_low:
+                seg_no_names = seg_no_names.replace(nm_low, " ")
+        stale_unneg = False
+        for sm in _STALE_PHRASE_RE.finditer(seg_no_names):
+            before = seg_no_names[max(0, sm.start() - 28):sm.start()]
+            if not _NEG_PREFIX_RE.search(before):
+                stale_unneg = True
+                break
+        if f.get("is_stale"):
+            if stale_unneg:
+                covered_stale.add(fid)
+        else:
+            if stale_unneg:
+                failures.append(f"ROW_FALSE_STALE_ON_FRESH_PROBE:{flbl}")
+
+    # 8. In multi-probe mode, verify EVERY required probe was actually bound with its own value, timestamp & status!
+    if is_multi_probe:
+        for f in required_facts:
+            fid = str(f.get("device_id") or f.get("display_label") or f.get("display_code"))
+            flbl = str(f.get("display_label") or f.get("display_code") or fid)
+            verdict = f.get("verdict")
+            if verdict == "NO_DATA":
+                if fid not in covered_no_data:
+                    failures.append(f"MISSING_PROBE_NO_DATA_ROW:{flbl}")
+                continue
+            if fid not in covered_value:
+                failures.append(f"MISSING_PROBE_ROW:{flbl}")
+            if f.get("event_time") and f.get("event_time") != "chưa có mẫu" and fid not in covered_time:
+                failures.append(f"MISSING_PROBE_TIMESTAMP:{flbl}")
+            if f.get("is_stale") and fid not in covered_stale:
+                failures.append(f"MISSING_PROBE_STALE_ROW:{flbl}")
+            if verdict == "NO_PROFILE" and fid not in covered_no_profile:
+                failures.append(f"MISSING_PROBE_NO_PROFILE_ROW:{flbl}")
+
+    return failures
+
+
 def _ensure_visible_device_names(ans_text: str, verified_facts: list[dict[str, Any]]) -> str:
-    """PR39 #4: Keep user-visible device display code in answer_vi (e.g. Q11) from server-verified structured facts."""
+    """PR39 #4 / PR46: Keep user-visible device label in answer_vi (never raw UUIDs!)."""
     if not verified_facts or len(verified_facts) > 3:
         return ans_text
     ans_low = _norm_ws(ans_text).lower()
     missing_lines: list[str] = []
     for f in verified_facts:
-        disp = str(f.get("display_code") or "").strip()
+        disp = str(f.get("display_label") or f.get("display_code") or "").strip()
         if disp and disp.lower() not in ans_low:
             z = f.get("zone_name") or "Chưa gán khu"
             ev = f.get("event_time") or "chưa có mẫu"
@@ -1625,9 +2025,10 @@ def build_rag_v2_router(
                     "Bạn là trợ lý nông nghiệp AgriMind v2. CHỈ trả lời bằng tiếng Việt dựa trên dữ liệu cảm biến, "
                     "cảnh báo và trích dẫn tài liệu được cung cấp bên dưới cho đúng chủ trang trại này. "
                     "KHÔNG bịa số đo, KHÔNG suy đoán dữ liệu ngoài ngữ cảnh. "
-                    "Trong trường answer_vi BẮT BUỘC ghi đủ: (1) tên khu trồng, (2) tên thiết bị, (3) giá trị đo kèm đơn vị (%, °C...), "
-                    "(4) thời điểm đo chính xác (ví dụ giờ HH:MM hoặc chuỗi ISO 'Đo lúc: ...' từ dữ liệu), và "
-                    "(5) khoảng ngưỡng của hồ sơ cây áp dụng (hoặc nêu rõ nếu chưa gắn hồ sơ / dữ liệu cũ cần kiểm tra nguồn điện, cảm biến và kết nối mạng / thiếu mẫu). "
+                    "Trong trường answer_vi BẮT BUỘC ghi đủ: (1) tên khu trồng, (2) tên phân biệt đúng từng thiết bị, (3) giá trị đo kèm đơn vị (%, °C...), "
+                    "(4) thời điểm đo chính xác của đúng thiết bị đó (giờ HH:MM hoặc chuỗi ISO từ dữ liệu), và "
+                    "(5) khoảng ngưỡng cùng kết luận tương ứng của từng thiết bị (hoặc nêu rõ nếu chưa gắn hồ sơ / dữ liệu cũ cần kiểm tra nguồn điện, cảm biến và kết nối mạng / thiếu mẫu). "
+                    "Khi có từ 2 thiết bị trở lên, viết MỖI thiết bị thành một câu riêng hoặc một hàng bảng riêng gắn đúng tên thiết bị với số đo, giờ đo và kết luận của chính nó; không gộp hay đảo dữ liệu giữa các thiết bị. "
                     "Trường cited_sources CHỈ ghi mã nguồn ngắn gọn như \"SRC-1\", \"SRC-2\" thực sự có trong ngữ cảnh (hoặc mảng rỗng [] nếu không trích dẫn tài liệu). "
                     "KHÔNG tự động điều khiển tưới hay máy bơm — chỉ khuyến nghị người quản lý kiểm tra."
                     + scope_rule
