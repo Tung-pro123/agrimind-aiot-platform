@@ -312,7 +312,7 @@ async function launchChromeBrowser(port) {
       const id = cid++;
       const timer = setTimeout(() => {
         if (pending.delete(id)) res({ __cdpError: { message: `CDP timeout: ${method}` } });
-      }, 10_000);
+      }, 20_000);
       pending.set(id, v => {
         clearTimeout(timer);
         res(v);
@@ -348,6 +348,14 @@ async function openIsolatedDashboardSession(browser, sessionIdx, user, probeDevi
 
   await browser.send("Page.enable", {}, sessionId);
   await browser.send("Network.enable", {}, sessionId);
+  await browser.send(
+    "Page.addScriptToEvaluateOnNewDocument",
+    {
+      source: `window.__agrimindTraceDeviceId = ${JSON.stringify(probeDevice.deviceId)};
+window.__agrimindTrace = { wsEvents: [], snapshotEvents: [], perEvent: {}, intervalStats: { count: 0, maxGapMs: 0, slowTicks: [] } };`,
+    },
+    sessionId,
+  );
   await sleep(900);
 
   await evalJs(`(async () => {
@@ -358,17 +366,27 @@ async function openIsolatedDashboardSession(browser, sessionIdx, user, probeDevi
   })()`);
   await browser.send("Page.navigate", { url: `${WEB_ROOT}/` }, sessionId);
 
-  // Wait for probe device card to mount
-  for (let i = 0; i < 30; i++) {
-    const mounted = await evalJs(`Boolean(document.querySelector('[data-testid="device-card-${probeDevice.deviceId}"]'))`);
-    if (mounted) break;
+  // Wait for BOTH probe device card mount AND live WebSocket SUBSCRIBED before starting load (PR49)
+  let cardMounted = false;
+  let wsSubscribed = false;
+  for (let i = 0; i < 60; i++) {
+    const ready = await evalJs(`(() => ({
+      card: Boolean(document.querySelector('[data-testid="device-card-${probeDevice.deviceId}"]')),
+      wsSub: Boolean((window.__agrimindTrace?.wsEvents || []).some(e => e.type === "SUBSCRIBED")),
+    }))()`);
+    cardMounted = Boolean(ready?.card);
+    wsSubscribed = Boolean(ready?.wsSub);
+    if (cardMounted && wsSubscribed) break;
     await sleep(250);
   }
+  assert(cardMounted, `Session #${sessionIdx} probe device card ${probeDevice.deviceId} did not mount within 15s`);
+  assert(wsSubscribed, `Session #${sessionIdx} dashboard WebSocket did not subscribe within 15s`);
 
-  // Install in-page exact-ID MutationObserver
-  await evalJs(`(() => {
+  // Install in-page exact-ID MutationObserver with monotonic seq index (non-destructive cursor read!)
+  const obsInstalled = await evalJs(`(() => {
     const targetTestId = ${JSON.stringify(`device-card-${probeDevice.deviceId}`)};
     window.__soakObs = [];
+    window.__soakObsBase = 0;
     let lastSig = "";
     const capture = el => {
       if (!el) return;
@@ -382,7 +400,10 @@ async function openIsolatedDashboardSession(browser, sessionIdx, user, probeDevi
       if (eventId && sig !== lastSig) {
         lastSig = sig;
         window.__soakObs.push({ eventId, bootId, seq, receivedAt, eventTime, coalescedIds, observedAtBrowserMs: Date.now() });
-        if (window.__soakObs.length > 2000) window.__soakObs.shift();
+        if (window.__soakObs.length > 5000) {
+          window.__soakObs.shift();
+          window.__soakObsBase += 1;
+        }
       }
     };
     const el = document.querySelector('[data-testid="' + targetTestId + '"]');
@@ -394,6 +415,8 @@ async function openIsolatedDashboardSession(browser, sessionIdx, user, probeDevi
     }
     return Boolean(el);
   })()`);
+  assert(obsInstalled, `Session #${sessionIdx} MutationObserver failed to attach to device card ${probeDevice.deviceId}`);
+  let obsCursor = 0;
 
   const accountant = new DomObservationAccountant({
     deviceId: probeDevice.deviceId,
@@ -461,13 +484,20 @@ async function openIsolatedDashboardSession(browser, sessionIdx, user, probeDevi
         }
       }
     },
-    async drain() {
+    async drain({ recordAge = true } = {}) {
       const t0 = Date.now();
+      const cursorSnapshot = obsCursor;
       const res = await evalJs(`(() => {
         const card = document.querySelector('[data-testid="device-card-${probeDevice.deviceId}"]');
+        const arr = window.__soakObs || [];
+        const base = window.__soakObsBase || 0;
+        const startIdx = Math.max(0, ${cursorSnapshot} - base);
+        const batch = arr.slice(startIdx);
+        const nextCursor = base + arr.length;
         return {
           browserNowMs: Date.now(),
-          batch: (window.__soakObs || []).splice(0, 2000),
+          batch,
+          nextCursor,
           hasForeign: (document.body?.textContent || "").includes(${JSON.stringify(foreignPrefix)}),
           currentEventId: card?.getAttribute("data-event-id") || "",
           currentBootId: card?.getAttribute("data-boot-id") || "",
@@ -478,6 +508,10 @@ async function openIsolatedDashboardSession(browser, sessionIdx, user, probeDevi
       })()`);
       const t1 = Date.now();
       if (!res) return null;
+      // Only advance cursor AFTER CDP response arrived cleanly -> zero observations can ever be lost on timeout!
+      if (typeof res.nextCursor === "number" && res.nextCursor > obsCursor) {
+        obsCursor = res.nextCursor;
+      }
       if (res.hasForeign) foreignTextLeak = true;
       if (t1 - t0 <= 300) accountant.recordClockSkew(res.browserNowMs, Math.round((t0 + t1) / 2));
       const skew = accountant.getMedianClockSkewMs();
@@ -509,7 +543,7 @@ async function openIsolatedDashboardSession(browser, sessionIdx, user, probeDevi
         }
       }
       if (res.currentBootId) observedBootIds.add(String(res.currentBootId));
-      if (res.currentEventId) {
+      if (recordAge && res.currentEventId) {
         accountant.recordNewestValueAgeTick({
           sec: res.currentSeq === "" ? null : Number(res.currentSeq),
           nowNodeMs: t1,
@@ -546,6 +580,11 @@ async function openIsolatedDashboardSession(browser, sessionIdx, user, probeDevi
           snap.currentSeq !== null &&
           snap.currentSeq >= expectedMinSeq,
       );
+    },
+    async collectTrace() {
+      const trace = await evalJs(`window.__agrimindTrace || null`);
+      if (trace) accountant.attachBrowserTrace(trace);
+      return trace;
     },
     summarize() {
       return {
@@ -595,6 +634,7 @@ async function main() {
           eventId: ev.eventId,
           arrivedAtMs: ev.arrivedAtMs,
           serverReceivedAtMs: ev.receivedAtMs,
+          wsServerEmittedAtMs: ev.wsServerEmittedAtMs,
         });
       }
     }
@@ -641,26 +681,56 @@ async function main() {
   });
 
   // Launch pooled headless Chrome instances & open BROWSER_SESSIONS isolated BrowserContexts!
-  const browserCount = BROWSER_SESSIONS > 0 ? Math.ceil(BROWSER_SESSIONS / CONTEXTS_PER_CHROME) : 0;
+  // PR49 (GS15): Isolate disconnect/reconnect target sessions in their OWN dedicated Chrome OS process
+  // so Chromium's process-wide CDP `Network.emulateNetworkConditions({ offline: true })` never leaks
+  // network throttling into continuous browser sessions!
+  const isolateDisconnectChrome =
+    process.env.ISOLATE_DISCONNECT_CHROME !== "0" && DISCONNECT_TEST_COUNT > 0 && BROWSER_SESSIONS > DISCONNECT_TEST_COUNT;
+  const continuousSessionsCount = isolateDisconnectChrome ? BROWSER_SESSIONS - DISCONNECT_TEST_COUNT : BROWSER_SESSIONS;
+  const continuousBrowserCount =
+    continuousSessionsCount > 0 ? Math.ceil(continuousSessionsCount / CONTEXTS_PER_CHROME) : 0;
+  const disconnectBrowserCount = isolateDisconnectChrome ? Math.ceil(DISCONNECT_TEST_COUNT / CONTEXTS_PER_CHROME) : 0;
   const browsers = [];
+  const disconnectBrowsers = [];
+  const continuousBrowsers = [];
   const sessions = [];
   try {
-    for (let b = 0; b < browserCount; b++) {
-      browsers.push(await launchChromeBrowser(9440 + b * 2));
+    let nextPort = 9440;
+    for (let b = 0; b < disconnectBrowserCount; b++) {
+      const br = await launchChromeBrowser(nextPort);
+      nextPort += 2;
+      browsers.push(br);
+      disconnectBrowsers.push(br);
+    }
+    for (let b = 0; b < continuousBrowserCount; b++) {
+      const br = await launchChromeBrowser(nextPort);
+      nextPort += 2;
+      browsers.push(br);
+      continuousBrowsers.push(br);
     }
     for (let i = 0; i < BROWSER_SESSIONS; i++) {
-      const browser = browsers[Math.floor(i / CONTEXTS_PER_CHROME)];
+      const isDisc = i < DISCONNECT_TEST_COUNT;
+      const browser = isolateDisconnectChrome
+        ? isDisc
+          ? disconnectBrowsers[Math.floor(i / CONTEXTS_PER_CHROME)]
+          : continuousBrowsers[Math.floor((i - DISCONNECT_TEST_COUNT) / CONTEXTS_PER_CHROME)]
+        : continuousBrowsers[Math.floor(i / CONTEXTS_PER_CHROME)];
       const owner = i % 2 === 0 ? userA : userB;
       const foreignPrefix = i % 2 === 0 ? "SOAK-B-" : "SOAK-A-";
       const probeDev = owner.devices[Math.floor(i / 2) % owner.devices.length];
       const sess = await openIsolatedDashboardSession(browser, i, owner, probeDev, foreignPrefix, bootId);
-      if (i < DISCONNECT_TEST_COUNT) sess.isDisconnectTarget = true;
+      if (isDisc) sess.isDisconnectTarget = true;
       sessions.push(sess);
       const list = sessionsByDeviceId.get(probeDev.deviceId) || [];
       list.push(sess);
       sessionsByDeviceId.set(probeDev.deviceId, list);
     }
-    console.log(`✓ Opened ${sessions.length} isolated real Chrome BrowserContexts across ${browsers.length} Chrome process(es).`);
+    console.log(
+      `✓ Opened ${sessions.length} isolated real Chrome BrowserContexts across ${browsers.length} Chrome process(es)` +
+        (isolateDisconnectChrome
+          ? ` (${disconnectBrowsers.length} dedicated disconnect process + ${continuousBrowsers.length} continuous process(es)).`
+          : "."),
+    );
 
     // Background DOM drain loop across all isolated browser sessions
     let drainStop = false;
@@ -768,6 +838,7 @@ async function main() {
     let pendingReconcile = Promise.resolve();
     const disconnectStartSec = Math.floor(DURATION_SEC * 0.35);
     const disconnectEndSec = Math.min(DURATION_SEC - 10, disconnectStartSec + 6);
+    const disconnectTasks = [];
     let executedSec = 0;
 
     for (let sec = 0; sec < DURATION_SEC; sec++) {
@@ -781,13 +852,17 @@ async function main() {
       if (now < targetMs) await sleep(targetMs - now);
       schedLag.record(Math.max(0, Date.now() - targetMs));
 
-      // Trigger real mid-run network disconnect / reconnect on designated Chrome sessions (AWAITED!)
+      // Trigger real mid-run network disconnect / reconnect asynchronously so CDP calls NEVER stall the 1 Hz IoT emitter!
       if (DISCONNECT_TEST_COUNT > 0 && sec === disconnectStartSec) {
-        await Promise.all(sessions.filter(x => x.isDisconnectTarget).map(s => s.setOffline(true)));
-        console.log(`  [sec=${sec}] Set ${DISCONNECT_TEST_COUNT} Chrome session(s) OFFLINE (awaited CDP).`);
+        const pOff = Promise.all(sessions.filter(x => x.isDisconnectTarget).map(s => s.setOffline(true))).then(() => {
+          console.log(`  [sec=${sec}] Set ${DISCONNECT_TEST_COUNT} Chrome session(s) OFFLINE (CDP completed).`);
+        });
+        disconnectTasks.push(pOff);
       } else if (DISCONNECT_TEST_COUNT > 0 && sec === disconnectEndSec) {
-        await Promise.all(sessions.filter(x => x.isDisconnectTarget).map(s => s.setOffline(false)));
-        console.log(`  [sec=${sec}] Restored ${DISCONNECT_TEST_COUNT} Chrome session(s) ONLINE (awaited CDP).`);
+        const pOn = Promise.all(sessions.filter(x => x.isDisconnectTarget).map(s => s.setOffline(false))).then(() => {
+          console.log(`  [sec=${sec}] Restored ${DISCONNECT_TEST_COUNT} Chrome session(s) ONLINE (CDP completed).`);
+        });
+        disconnectTasks.push(pOn);
       }
 
       const cIdx = Math.floor(sec / CHUNK_SEQ_SIZE);
@@ -829,7 +904,14 @@ async function main() {
               const srvRxMs = r.json?.received_at ? Date.parse(r.json.received_at) : Date.now();
               if (watched) {
                 for (const s of watched) {
-                  s.accountant.recordAccepted({ seq: sec, bootId, eventId: srvId, serverReceivedAtMs: srvRxMs, eventTimeIso: measuredAt });
+                  s.accountant.recordAccepted({
+                    seq: sec,
+                    bootId,
+                    eventId: srvId,
+                    serverReceivedAtMs: srvRxMs,
+                    serverProcessingMs: srvMs,
+                    eventTimeIso: measuredAt,
+                  });
                   s.accountant.recordPersisted(srvId);
                 }
               }
@@ -862,27 +944,34 @@ async function main() {
     }
 
     while (activeInflight.size > 0) await Promise.all(Array.from(activeInflight));
+    if (disconnectTasks.length > 0) await Promise.all(disconnectTasks);
     const totalWallMs = Date.now() - startedAt;
     const serverMetricsRightAfterLoad = (await api("/api/v2/metrics", { cookie: userA.cookie })).json;
+
+    // Final DOM settle & drain IMMEDIATELY after 1 Hz load ends (BEFORE post-run SQL reconciliation so
+    // newestValueAgePerSecMs reflects live stream freshness rather than 20s of idle post-run DB scanning!)
+    if (sessions.length > 0) {
+      await sleep(2500);
+      drainStop = true;
+      await drainLoop;
+      for (const s of sessions) {
+        const snap = await s.drain({ recordAge: false }).catch(() => null);
+        await s.collectTrace().catch(() => null);
+        if (s.isDisconnectTarget) {
+          s.recordFinalDisconnectSnapshot(snap, executedSec - 2);
+        }
+      }
+    } else {
+      drainStop = true;
+      await drainLoop;
+    }
+
     await pendingReconcile;
 
     const totalChunks = Math.ceil(executedSec / CHUNK_SEQ_SIZE);
     for (let c = lastReconciledChunk + 1; c < totalChunks; c++) {
       await reconcileAndEvict(c);
     }
-
-    // Final DOM drain + verify disconnected sessions caught up on exact boot_id & event_id!
-    if (sessions.length > 0) {
-      await sleep(2500);
-      for (const s of sessions) {
-        const snap = await s.drain().catch(() => null);
-        if (s.isDisconnectTarget) {
-          s.recordFinalDisconnectSnapshot(snap, executedSec - 2);
-        }
-      }
-    }
-    drainStop = true;
-    await drainLoop;
 
     const endSnap = await getHostResourceSnapshot();
     const sessionReports = sessions.map(s => s.summarize());
@@ -915,6 +1004,9 @@ async function main() {
         durationSecExecuted: executedSec,
         realIsolatedChromeSessions: BROWSER_SESSIONS,
         chromeProcessesUsed: browsers.length,
+        isolateDisconnectChrome,
+        disconnectChromeProcesses: disconnectBrowsers.length,
+        continuousChromeProcesses: continuousBrowsers.length,
         dispatchMode: DISPATCH_MODE,
         postRunOnlyReconcile: POST_RUN_ONLY_RECONCILE,
         disconnectReconnectTestedSessions: DISCONNECT_TEST_COUNT,
@@ -947,6 +1039,8 @@ async function main() {
         serverOutboxProcessAckLag: serverMetricsRightAfterLoad?.outbox?.processAckLagMs || null,
         serverOutboxLagComparisonWindow: serverMetricsRightAfterLoad?.outbox?.lagComparisonWindow || null,
       },
+      serverWsStats: serverMetricsRightAfterLoad?.wsStats || null,
+      serverEventLoopDelayMs: serverMetricsRightAfterLoad?.eventLoopDelayMs || null,
       browserSessionSummary: {
         totalIsolatedBrowsers: sessionReports.length,
         continuousBrowsersCount: continuousSessions.length,
@@ -979,7 +1073,11 @@ async function main() {
         directDomObservedPct: s.dom.directDomObservedPct,
         accountedCoveragePct: s.dom.accountedCoveragePct,
         serverReceivedToDomMs: s.dom.serverReceivedToDomMs,
+        stageLatencySummaryMs: s.dom.stageLatencySummaryMs,
         newestValueAgePerSecMs: s.dom.newestValueAgePerSecMs,
+        unexplainedMissingSamples: s.dom.unexplainedMissingSamples,
+        timedOutSamples: s.dom.timedOutSamples,
+        browserTraceSummary: s.dom.browserTraceSummary,
       })),
       storageAndHostResources: {
         dbDeltaBytes,

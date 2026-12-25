@@ -365,6 +365,7 @@ export class ChunkedWsTracker {
             bootId: String(d.boot_id),
             seq: Number(d.seq),
             receivedAtMs: d.received_at ? Date.parse(d.received_at) : null,
+            wsServerEmittedAtMs: typeof msg.timestamp === "number" ? msg.timestamp : null,
             arrivedAtMs: nowMs,
           });
         }
@@ -468,7 +469,14 @@ export class DomObservationAccountant {
     this.newestValueAgeSamples = []; // bounded per-second snapshots (max 300)
     this.sentCount = 0;
     this.persistedEventIds = new Set();
-    this.wsArrivedByEventId = new Map(); // eventId -> { arrivedAtMs, serverReceivedAtMs }
+    this.wsArrivedByEventId = new Map(); // eventId -> { arrivedAtMs, serverReceivedAtMs, wsServerEmittedAtMs }
+    this.browserTrace = null;
+  }
+
+  attachBrowserTrace(trace) {
+    if (trace && typeof trace === "object") {
+      this.browserTrace = trace;
+    }
   }
 
   recordSent({ seq, bootId, sentAtMs, eventTimeIso, metrics = null }) {
@@ -491,7 +499,7 @@ export class DomObservationAccountant {
     this.samplesBySeq.set(seq, rec);
   }
 
-  recordAccepted({ seq, bootId, eventId, serverReceivedAtMs, eventTimeIso }) {
+  recordAccepted({ seq, bootId, eventId, serverReceivedAtMs, serverProcessingMs = null, eventTimeIso }) {
     if (!eventId) return;
     const id = String(eventId);
     const rec = this.samplesBySeq.get(seq) || {
@@ -501,7 +509,9 @@ export class DomObservationAccountant {
       eventTimeMs: eventTimeIso ? Date.parse(eventTimeIso) : null,
       eventId: id,
       serverReceivedAtMs: serverReceivedAtMs ?? null,
+      serverProcessingMs: serverProcessingMs ?? null,
       persisted: false,
+      wsServerEmittedAtMs: null,
       wsArrivedAtMs: null,
       metrics: null,
     };
@@ -510,11 +520,17 @@ export class DomObservationAccountant {
     if (serverReceivedAtMs != null && Number.isFinite(serverReceivedAtMs)) {
       rec.serverReceivedAtMs = serverReceivedAtMs;
     }
+    if (serverProcessingMs != null && Number.isFinite(serverProcessingMs)) {
+      rec.serverProcessingMs = serverProcessingMs;
+    }
     if (eventTimeIso) rec.eventTimeMs = Date.parse(eventTimeIso);
     if (this.persistedEventIds.has(id)) rec.persisted = true;
     const earlyWs = this.wsArrivedByEventId.get(id);
     if (earlyWs) {
       if (rec.wsArrivedAtMs == null) rec.wsArrivedAtMs = earlyWs.arrivedAtMs;
+      if (rec.wsServerEmittedAtMs == null && earlyWs.wsServerEmittedAtMs != null) {
+        rec.wsServerEmittedAtMs = earlyWs.wsServerEmittedAtMs;
+      }
       if (rec.serverReceivedAtMs == null && earlyWs.serverReceivedAtMs != null) {
         rec.serverReceivedAtMs = earlyWs.serverReceivedAtMs;
       }
@@ -534,17 +550,20 @@ export class DomObservationAccountant {
     }
   }
 
-  recordWsArrival({ eventId, arrivedAtMs, serverReceivedAtMs = null }) {
+  recordWsArrival({ eventId, arrivedAtMs, serverReceivedAtMs = null, wsServerEmittedAtMs = null }) {
     if (!eventId) return;
     const id = String(eventId);
     if (!this.wsArrivedByEventId.has(id)) {
-      this.wsArrivedByEventId.set(id, { arrivedAtMs, serverReceivedAtMs });
+      this.wsArrivedByEventId.set(id, { arrivedAtMs, serverReceivedAtMs, wsServerEmittedAtMs });
     }
     const seq = this.seqByEventId.get(id);
     if (seq !== undefined) {
       const rec = this.samplesBySeq.get(seq);
       if (rec) {
         if (rec.wsArrivedAtMs == null) rec.wsArrivedAtMs = arrivedAtMs;
+        if (rec.wsServerEmittedAtMs == null && wsServerEmittedAtMs != null) {
+          rec.wsServerEmittedAtMs = wsServerEmittedAtMs;
+        }
         if (rec.serverReceivedAtMs == null && serverReceivedAtMs != null) {
           rec.serverReceivedAtMs = serverReceivedAtMs;
         }
@@ -671,6 +690,10 @@ export class DomObservationAccountant {
     const serverReceivedToDomHist = new LatencyHistogram();
     const clientSentToDomHist = new LatencyHistogram();
     const wsToDomHist = new LatencyHistogram();
+    const dbToWsEmitHist = new LatencyHistogram();
+    const wsEmitToBrowserWsHist = new LatencyHistogram();
+    const browserWsToReactFlushHist = new LatencyHistogram();
+    const reactFlushToDomHist = new LatencyHistogram();
 
     let accepted = 0;
     let persisted = 0;
@@ -683,6 +706,45 @@ export class DomObservationAccountant {
     const provenCoalescedSamples = [];
     const timedOutSamples = [];
     const unexplainedMissingSamples = [];
+    const skew = this.getMedianClockSkewMs();
+    const perEventTrace = this.browserTrace?.perEvent || {};
+
+    const buildTimeline = (s, obs) => {
+      const bt = s.eventId ? perEventTrace[s.eventId] || null : null;
+      const wsEmitMs = s.wsServerEmittedAtMs ?? bt?.wsServerEmittedAtMs ?? null;
+      const bWsRxNodeMs = bt?.browserWsReceivedAtMs != null ? Math.round(bt.browserWsReceivedAtMs - skew) : null;
+      const reactFlushNodeMs = bt?.reactFlushAtMs != null ? Math.round(bt.reactFlushAtMs - skew) : null;
+      const snapAppliedNodeMs = bt?.appliedViaSnapshotAtMs != null ? Math.round(bt.appliedViaSnapshotAtMs - skew) : null;
+      const domObsNodeMs = obs?.observedAtNodeMs ?? null;
+      return {
+        seq: s.seq,
+        eventId: s.eventId,
+        sentAtMs: s.sentAtMs ?? null,
+        serverReceivedAtMs: s.serverReceivedAtMs ?? null,
+        serverProcessingMs: s.serverProcessingMs ?? null,
+        wsServerEmittedAtMs: wsEmitMs,
+        nodeWsArrivedAtMs: s.wsArrivedAtMs ?? null,
+        browserWsReceivedAtMs: bWsRxNodeMs,
+        pendingReplacedBy: bt?.pendingReplacedBy || null,
+        rejectedAtPendingBy: bt?.rejectedAtPendingBy || null,
+        appliedViaSnapshotAtMs: snapAppliedNodeMs,
+        snapshotOverwrotePrevSeq: bt?.snapshotOverwrotePrevSeq ?? null,
+        reactFlushAtMs: reactFlushNodeMs,
+        reactFlushAccepted: bt?.reactFlushAccepted ?? null,
+        reactFlushTickGapMs: bt?.reactFlushTickGapMs ?? null,
+        reactFlushBatchSize: bt?.reactFlushBatchSize ?? null,
+        reactFlushNewlyCoalescedCount: Array.isArray(bt?.reactFlushNewlyCoalesced) ? bt.reactFlushNewlyCoalesced.length : 0,
+        domObservedAtNodeMs: domObsNodeMs,
+        coalescedEdgeOut: this.coalescedEdges.get(s.eventId) || null,
+        deltasMs: {
+          dbToWsEmit: s.serverReceivedAtMs != null && wsEmitMs != null ? Math.max(0, wsEmitMs - s.serverReceivedAtMs) : null,
+          wsEmitToBrowserWs: wsEmitMs != null && bWsRxNodeMs != null ? Math.max(0, bWsRxNodeMs - wsEmitMs) : null,
+          browserWsToReactFlush: bWsRxNodeMs != null && reactFlushNodeMs != null ? Math.max(0, reactFlushNodeMs - bWsRxNodeMs) : null,
+          reactFlushToDom: reactFlushNodeMs != null && domObsNodeMs != null ? Math.max(0, domObsNodeMs - reactFlushNodeMs) : null,
+          serverReceivedToDom: s.serverReceivedAtMs != null && domObsNodeMs != null ? Math.max(0, domObsNodeMs - s.serverReceivedAtMs) : null,
+        },
+      };
+    };
 
     const ordered = Array.from(this.samplesBySeq.values()).sort((a, b) => a.seq - b.seq);
     for (const s of ordered) {
@@ -692,6 +754,12 @@ export class DomObservationAccountant {
       if (s.wsArrivedAtMs != null) wsArrived += 1;
 
       const obs = this.domObservedByEventId.get(s.eventId);
+      const tl = buildTimeline(s, obs);
+      if (tl.deltasMs.dbToWsEmit != null) dbToWsEmitHist.record(tl.deltasMs.dbToWsEmit);
+      if (tl.deltasMs.wsEmitToBrowserWs != null) wsEmitToBrowserWsHist.record(tl.deltasMs.wsEmitToBrowserWs);
+      if (tl.deltasMs.browserWsToReactFlush != null) browserWsToReactFlushHist.record(tl.deltasMs.browserWsToReactFlush);
+      if (tl.deltasMs.reactFlushToDom != null) reactFlushToDomHist.record(tl.deltasMs.reactFlushToDom);
+
       if (obs) {
         const baseServerMs = s.serverReceivedAtMs ?? obs.receivedAtMs ?? s.sentAtMs;
         const srvToDom = Math.max(0, obs.observedAtNodeMs - baseServerMs);
@@ -703,8 +771,8 @@ export class DomObservationAccountant {
         }
         if (srvToDom > this.domDeadlineMs) {
           timedOut += 1;
-          if (timedOutSamples.length < 30) {
-            timedOutSamples.push({ seq: s.seq, eventId: s.eventId, serverReceivedToDomMs: srvToDom });
+          if (timedOutSamples.length < 120) {
+            timedOutSamples.push({ ...tl, serverReceivedToDomMs: srvToDom });
           }
         } else {
           domObserved += 1;
@@ -718,10 +786,9 @@ export class DomObservationAccountant {
         if (provenCoalescedSamples.length < 30) provenCoalescedSamples.push(proof);
       } else {
         unexplainedMissing += 1;
-        if (unexplainedMissingSamples.length < 30) {
+        if (unexplainedMissingSamples.length < 120) {
           unexplainedMissingSamples.push({
-            seq: s.seq,
-            eventId: s.eventId,
+            ...tl,
             wsArrived: s.wsArrivedAtMs != null,
             persisted: Boolean(s.persisted || this.persistedEventIds.has(s.eventId)),
           });
@@ -763,12 +830,26 @@ export class DomObservationAccountant {
       serverReceivedToDomMs: serverReceivedToDomHist.summary(),
       clientSentToDomMs: clientSentToDomHist.summary(),
       wsToDomMs: wsToDomHist.summary(),
+      stageLatencySummaryMs: {
+        dbToWsEmit: dbToWsEmitHist.summary(),
+        wsEmitToBrowserWs: wsEmitToBrowserWsHist.summary(),
+        browserWsToReactFlush: browserWsToReactFlushHist.summary(),
+        reactFlushToDom: reactFlushToDomHist.summary(),
+      },
       newestValueAgePerSecMs: this.newestValueAgeHist.summary(),
       newestValueAgeSampleCount: this.newestValueAgeSamples.length,
       clockSkewMs,
       provenCoalescedSamples,
       timedOutSamples,
       unexplainedMissingSamples,
+      browserTraceSummary: this.browserTrace
+        ? {
+            wsEvents: this.browserTrace.wsEvents || [],
+            snapshotEvents: this.browserTrace.snapshotEvents || [],
+            intervalStats: this.browserTrace.intervalStats || null,
+            tracedEventCount: Object.keys(perEventTrace).length,
+          }
+        : null,
     };
   }
 }

@@ -280,10 +280,38 @@ export default function MultiTenantDashboard({
             }
           }
           const sameEvent = Boolean(old && old.eventId && item.eventId && old.eventId === item.eventId);
+          const existingPairs = old?.recentCoalesced ? old.recentCoalesced.split(",").filter(Boolean) : [];
+          let nextCoalesced = old?.recentCoalesced || "";
+          if (old?.eventId && item.eventId && !sameEvent) {
+            // Snapshot advanced from old.eventId to strictly newer item.eventId -> preserve exact provenance edge!
+            nextCoalesced = [...existingPairs, `${old.eventId}->${item.eventId}`].slice(-30).join(",");
+          }
+          const traceDevId = typeof window !== "undefined" ? (window as any).__agrimindTraceDeviceId : null;
+          if (traceDevId && item.deviceId === traceDevId) {
+            const tr = (window as any).__agrimindTrace;
+            if (tr?.snapshotEvents && tr.snapshotEvents.length < 100) {
+              tr.snapshotEvents.push({
+                atMs: nowMs,
+                incomingEventId: item.eventId || null,
+                incomingSeq: item.seq ?? null,
+                prevEventId: old?.eventId || null,
+                prevSeq: old?.seq ?? null,
+                sameEvent,
+                overwroteDifferentEvent: Boolean(item.eventId && !sameEvent),
+              });
+            }
+            if (item.eventId && tr?.perEvent) {
+              const entry = tr.perEvent[item.eventId] || { eventId: item.eventId };
+              entry.appliedViaSnapshotAtMs = entry.appliedViaSnapshotAtMs ?? nowMs;
+              entry.snapshotOverwrotePrevEventId = old?.eventId || null;
+              entry.snapshotOverwrotePrevSeq = old?.seq ?? null;
+              tr.perEvent[item.eventId] = entry;
+            }
+          }
           return {
             ...item,
             renderedAtMs: sameEvent ? (old?.renderedAtMs ?? nowMs) : item.eventId ? nowMs : null,
-            recentCoalesced: old?.recentCoalesced || "",
+            recentCoalesced: nextCoalesced,
           };
         });
       });
@@ -365,10 +393,50 @@ export default function MultiTenantDashboard({
           ) {
             const arr = pendingCoalescedRef.current.get(devId) || [];
             arr.push(`${prevPending.event_id}->${ev.data.event_id}`);
-            if (arr.length > 20) arr.shift();
+            if (arr.length > 40) arr.shift();
             pendingCoalescedRef.current.set(devId, arr);
+            const traceDevId = typeof window !== "undefined" ? (window as any).__agrimindTraceDeviceId : null;
+            if (traceDevId && devId === traceDevId) {
+              const tr = (window as any).__agrimindTrace;
+              if (tr?.perEvent) {
+                const pe = tr.perEvent[String(prevPending.event_id)] || { eventId: String(prevPending.event_id) };
+                pe.pendingReplacedBy = {
+                  byEventId: String(ev.data.event_id),
+                  bySeq: ev.data.seq ?? null,
+                  atMs: Date.now(),
+                };
+                tr.perEvent[String(prevPending.event_id)] = pe;
+              }
+            }
           }
           pendingUpdatesRef.current.set(devId, ev.data);
+        } else {
+          // PR49: Out-of-order older frame arrived after a strictly newer pending frame ->
+          // do NOT roll back pendingUpdatesRef, and record exact superseder provenance `older->newer`!
+          if (
+            prevPending &&
+            prevPending.event_id &&
+            ev.data.event_id &&
+            prevPending.event_id !== ev.data.event_id
+          ) {
+            const arr = pendingCoalescedRef.current.get(devId) || [];
+            arr.push(`${ev.data.event_id}->${prevPending.event_id}`);
+            if (arr.length > 40) arr.shift();
+            pendingCoalescedRef.current.set(devId, arr);
+          }
+          const traceDevId = typeof window !== "undefined" ? (window as any).__agrimindTraceDeviceId : null;
+          if (traceDevId && devId === traceDevId && ev.data.event_id) {
+            const tr = (window as any).__agrimindTrace;
+            if (tr?.perEvent) {
+              const pe = tr.perEvent[String(ev.data.event_id)] || { eventId: String(ev.data.event_id) };
+              pe.rejectedAtPendingBy = {
+                keptEventId: prevPending?.event_id || null,
+                keptSeq: prevPending?.seq ?? null,
+                atMs: Date.now(),
+              };
+              tr.perEvent[String(ev.data.event_id)] = pe;
+            }
+          }
         }
         if (devId === selectedIdRef.current) {
           pendingHistoryRef.current.push({
@@ -401,13 +469,31 @@ export default function MultiTenantDashboard({
 
   // Flush batched WS frames once every 1000 ms AND live-decay device connectivity (ONLINE -> LAGGING -> OFFLINE)
   useEffect(() => {
+    let lastTickMs = Date.now();
     const id = setInterval(() => {
       const nowMs = Date.now();
+      const tickGapMs = nowMs - lastTickMs;
+      lastTickMs = nowMs;
       const batch = pendingUpdatesRef.current.size > 0 ? new Map(pendingUpdatesRef.current) : null;
       if (batch) pendingUpdatesRef.current.clear();
       const coalescedBatch =
         pendingCoalescedRef.current.size > 0 ? new Map(pendingCoalescedRef.current) : null;
       if (coalescedBatch) pendingCoalescedRef.current.clear();
+
+      const traceDevId = typeof window !== "undefined" ? (window as any).__agrimindTraceDeviceId : null;
+      const tr = traceDevId ? (window as any).__agrimindTrace : null;
+      if (tr?.intervalStats) {
+        tr.intervalStats.count += 1;
+        if (tickGapMs > tr.intervalStats.maxGapMs) tr.intervalStats.maxGapMs = tickGapMs;
+        if (tickGapMs > 1250 && tr.intervalStats.slowTicks.length < 100) {
+          tr.intervalStats.slowTicks.push({
+            atMs: nowMs,
+            gapMs: tickGapMs,
+            batchSize: batch ? batch.size : 0,
+            hasProbeUpdate: Boolean(batch?.has(traceDevId)),
+          });
+        }
+      }
 
       setDevices(prev =>
         prev.map(dev => {
@@ -426,6 +512,17 @@ export default function MultiTenantDashboard({
                   dev.seq == null ||
                   incoming.seq == null ||
                   Number(incoming.seq) >= Number(dev.seq)));
+            if (tr && dev.deviceId === traceDevId && incoming.event_id) {
+              const pe = tr.perEvent[String(incoming.event_id)] || { eventId: String(incoming.event_id) };
+              pe.reactFlushAtMs = pe.reactFlushAtMs ?? nowMs;
+              pe.reactFlushAccepted = acceptIncoming;
+              pe.reactFlushTickGapMs = tickGapMs;
+              pe.reactFlushBatchSize = batch ? batch.size : 0;
+              pe.reactFlushPrevDevEventId = dev.eventId || null;
+              pe.reactFlushPrevDevSeq = dev.seq ?? null;
+              pe.reactFlushNewlyCoalesced = newlyCoalesced;
+              tr.perEvent[String(incoming.event_id)] = pe;
+            }
             if (acceptIncoming) {
               const evMs = Number.isFinite(incMs) ? incMs : nowMs;
               const ageSec = Math.max(0, Math.floor((nowMs - evMs) / 1000));
@@ -433,7 +530,7 @@ export default function MultiTenantDashboard({
               const staleThreshold = Math.max(300, intervalSec * 10);
               const existingPairs = dev.recentCoalesced ? dev.recentCoalesced.split(",").filter(Boolean) : [];
               const mergedPairs = newlyCoalesced.length
-                ? [...existingPairs, ...newlyCoalesced].slice(-12)
+                ? [...existingPairs, ...newlyCoalesced].slice(-30)
                 : existingPairs;
               const sameEvt = Boolean(dev.eventId && incoming.event_id && dev.eventId === incoming.event_id);
               return {
@@ -450,6 +547,15 @@ export default function MultiTenantDashboard({
                 isStale: ageSec > staleThreshold,
                 seq: incoming.seq ?? dev.seq,
                 metrics: incoming.metrics || dev.metrics,
+              };
+            } else if (dev.eventId && incoming.event_id && dev.eventId !== incoming.event_id) {
+              // PR49: Older incoming frame arrived after dev already rendered strictly newer dev.eventId ->
+              // preserve monotonic DOM state AND record exact superseder provenance `incoming->dev.eventId`!
+              const existingPairs = dev.recentCoalesced ? dev.recentCoalesced.split(",").filter(Boolean) : [];
+              const mergedPairs = [...existingPairs, ...newlyCoalesced, `${incoming.event_id}->${dev.eventId}`].slice(-30);
+              return {
+                ...dev,
+                recentCoalesced: mergedPairs.join(","),
               };
             }
           }

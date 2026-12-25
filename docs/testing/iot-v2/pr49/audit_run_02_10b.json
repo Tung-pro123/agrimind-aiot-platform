@@ -1,0 +1,220 @@
+{
+  "auditedAt": "2026-12-25T12:12:52.297Z",
+  "readOnlyMode": true,
+  "acceptance": {
+    "passed": false,
+    "exitCode": 1,
+    "failureReasons": [
+      "SEQUENCE_GAPS:internal=158,missingSeq0=0",
+      "HTTP_ERRORS:158",
+      "UNPERSISTED_AFTER_ATTEMPT:158(UNDETERMINED_NO_SERVER_INGRESS_LOG)",
+      "WS_DELIVERY_MISMATCH:11842/12000"
+    ]
+  },
+  "pgAudit": {
+    "bootId": "soak-mb-my2y5fh8",
+    "tables": {
+      "ingest_receipts": {
+        "rows": 11842,
+        "uniqueEventIds": 11842,
+        "duplicateBizKeys": 0,
+        "duplicateEventIds": 0
+      },
+      "telemetry_raw": {
+        "rows": 11842,
+        "uniqueEventIds": 11842,
+        "duplicateBizKeys": 0,
+        "duplicateEventIds": 0
+      },
+      "outbox": {
+        "rows": 11842,
+        "uniqueEventIds": 11842,
+        "duplicateBizKeys": 0,
+        "pendingRows": 0,
+        "publishedRows": 11842,
+        "deadLetterRows": 0,
+        "duplicateEventIds": 0
+      }
+    },
+    "crossTableParity": {
+      "inReceiptsNotRaw": 0,
+      "inRawNotReceipts": 0,
+      "inReceiptsNotOutbox": 0,
+      "inOutboxNotReceipts": 0
+    },
+    "tupleParity": {
+      "committedAll3Tables": 11842,
+      "inReceiptsNotRawTuples": 0,
+      "inRawNotReceiptsTuples": 0,
+      "inReceiptsNotOutboxTuples": 0,
+      "inOutboxNotReceiptsTuples": 0,
+      "swappedEventIdMismatches": 0,
+      "crossTenantTableMismatches": 0
+    },
+    "sequenceAudit": {
+      "devicesSeen": 100,
+      "devicesWithInternalGaps": 69,
+      "totalInternalSeqGaps": 158,
+      "devicesMissingSeq0": 0,
+      "minSeqObserved": 0,
+      "maxSeqObserved": 119,
+      "sampleDeviceGaps": [
+        {
+          "tenant_id": "tenant-316",
+          "device_id": "7fded0df-9f79-4ca3-af67-030bf3bc7320",
+          "row_count": 115,
+          "distinct_seqs": 115,
+          "min_seq": 0,
+          "max_seq": 119,
+          "internal_gaps": 5,
+          "leading_gap_from_zero": 0
+        },
+        {
+          "tenant_id": "tenant-316",
+          "device_id": "d35324d8-5814-4a93-8c56-50ca655f2fc1",
+          "row_count": 115,
+          "distinct_seqs": 115,
+          "min_seq": 0,
+          "max_seq": 119,
+          "internal_gaps": 5,
+          "leading_gap_from_zero": 0
+        },
+        {
+          "tenant_id": "tenant-317",
+          "device_id": "8ac909eb-3692-4e6b-a698-b32deb27b0b2",
+          "row_count": 115,
+          "distinct_seqs": 115,
+          "min_seq": 0,
+          "max_seq": 119,
+          "internal_gaps": 5,
+          "leading_gap_from_zero": 0
+        },
+        {
+          "tenant_id": "tenant-316",
+          "device_id": "fa65785f-63d8-44af-8748-0896ad6c2efa",
+          "row_count": 115,
+          "distinct_seqs": 115,
+          "min_seq": 0,
+          "max_seq": 119,
+          "internal_gaps": 5,
+          "leading_gap_from_zero": 0
+        },
+        {
+          "tenant_id": "tenant-316",
+          "device_id": "ced93f0a-e1c8-48b8-9668-feb3042f941c",
+          "row_count": 115,
+          "distinct_seqs": 115,
+          "min_seq": 0,
+          "max_seq": 119,
+          "internal_gaps": 5,
+          "leading_gap_from_zero": 0
+        },
+        {
+          "tenant_id": "tenant-316",
+          "device_id": "d01e781a-3f44-4c02-83cc-6a92c3c4aac2",
+          "row_count": 115,
+          "distinct_seqs": 115,
+          "min_seq": 0,
+          "max_seq": 119,
+          "internal_gaps": 5,
+          "leading_gap_from_zero": 0
+        },
+        {
+          "tenant_id": "tenant-316",
+          "device_id": "d942b690-3eeb-49bd-98d1-d2b6b895e558",
+          "row_count": 116,
+          "distinct_seqs": 116,
+          "min_seq": 0,
+          "max_seq": 119,
+          "internal_gaps": 4,
+          "leading_gap_from_zero": 0
+        },
+        {
+          "tenant_id": "tenant-316",
+          "device_id": "6b693db4-7d96-4c89-9e82-0b596ad6de99",
+          "row_count": 116,
+          "distinct_seqs": 116,
+          "min_seq": 0,
+          "max_seq": 119,
+          "internal_gaps": 4,
+          "leading_gap_from_zero": 0
+        },
+        {
+          "tenant_id": "tenant-316",
+          "device_id": "840e081a-e03b-46cb-a21a-3c3dc9f67ccd",
+          "row_count": 116,
+          "distinct_seqs": 116,
+          "min_seq": 0,
+          "max_seq": 119,
+          "internal_gaps": 4,
+          "leading_gap_from_zero": 0
+        },
+        {
+          "tenant_id": "tenant-316",
+          "device_id": "c04b5d85-082b-4513-8ed5-978de0b724a3",
+          "row_count": 116,
+          "distinct_seqs": 116,
+          "min_seq": 0,
+          "max_seq": 119,
+          "internal_gaps": 4,
+          "leading_gap_from_zero": 0
+        }
+      ]
+    },
+    "perTenant": [
+      {
+        "tenant_id": "tenant-316",
+        "receipts_rows": 9479,
+        "receipts_unique_events": 9479,
+        "distinct_devices": 80
+      },
+      {
+        "tenant_id": "tenant-317",
+        "receipts_rows": 2363,
+        "receipts_unique_events": 2363,
+        "distinct_devices": 20
+      }
+    ]
+  },
+  "clientReconciliation": {
+    "sourceReport": "docs/testing/iot-v2/pr49/run_02_100dev_120s_10b_staggered.json",
+    "reportSchema": "pr36_multi_browser",
+    "reportBootId": "soak-mb-my2y5fh8",
+    "bootIdMatches": true,
+    "durationSecRequested": 120,
+    "durationSecExecuted": 120,
+    "nominalExpected": 12000,
+    "notSent": 0,
+    "clientAttempted": 12000,
+    "serverReceived": null,
+    "serverReceivedStatus": "NOT_MEASURED",
+    "uniquePersistedInPg": 11842,
+    "committedAcrossAll3Tables": 11842,
+    "clientConfirmed": 11842,
+    "httpFailed": 158,
+    "httpFailuresByStatus": {
+      "tenantA": {
+        "NET_UND_ERR_SOCKET": 121
+      },
+      "tenantB": {
+        "NET_UND_ERR_SOCKET": 37
+      }
+    },
+    "savedButClientTimedOut": 0,
+    "unpersistedAfterAttempt": 158,
+    "sentNotSeenAtServer": null,
+    "serverReceivedNotPersisted": null,
+    "dropLocationStatus": "UNDETERMINED_NO_SERVER_INGRESS_LOG",
+    "wsDelivered": 11842,
+    "wsDuplicates": 0,
+    "crossTenantWsLeaks": 0,
+    "lateArrivalsCount": null,
+    "browsersOpened": 10,
+    "browserSessionsCount": 10,
+    "domObservedTotal": 741,
+    "domCoalescedTotal": 432,
+    "domStatus": "MEASURED",
+    "accountingEquationCheck": true,
+    "schemaErrors": []
+  }
+}
