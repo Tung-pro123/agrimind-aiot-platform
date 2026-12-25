@@ -32,6 +32,27 @@ export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect, 
   private activeClients = new Map<WebSocket, ClientMeta>();
   private clientsByTenant = new Map<string, Set<WebSocket>>();
   private eventSeq = 0;
+  readonly stats = {
+    connectCount: 0,
+    disconnectCount: 0,
+    telemetryFramesSent: 0,
+    resyncRequiredSent: 0,
+    droppedNotOpen: 0,
+    maxClientBufferedBytes: 0,
+  };
+
+  resetStats() {
+    this.stats.connectCount = 0;
+    this.stats.disconnectCount = 0;
+    this.stats.telemetryFramesSent = 0;
+    this.stats.resyncRequiredSent = 0;
+    this.stats.droppedNotOpen = 0;
+    this.stats.maxClientBufferedBytes = 0;
+  }
+
+  getStats() {
+    return { ...this.stats, activeClients: this.activeClients.size };
+  }
 
   constructor(
     private readonly sessions: Sessions,
@@ -151,6 +172,7 @@ export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect, 
     console.log(
       `[NestJS WebSocket] Client connected (role=${user.role}, tenant=${tenantId ?? 'none'}). Total: ${this.activeClients.size}`,
     );
+    this.stats.connectCount += 1;
   }
 
   private removeClient(client: WebSocket) {
@@ -166,6 +188,7 @@ export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect, 
   }
 
   handleDisconnect(client: WebSocket) {
+    this.stats.disconnectCount += 1;
     this.removeClient(client);
   }
 
@@ -217,13 +240,22 @@ export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect, 
       if (scope?.zoneId && meta.zoneIds && !meta.zoneIds.has(scope.zoneId)) continue;
       if (scope?.deviceId && meta.deviceIds && !meta.deviceIds.has(scope.deviceId)) continue;
 
-      if (client.readyState !== WebSocket.OPEN) continue;
+      if (client.readyState !== WebSocket.OPEN) {
+        this.stats.droppedNotOpen += 1;
+        continue;
+      }
+
+      if (client.bufferedAmount > this.stats.maxClientBufferedBytes) {
+        this.stats.maxClientBufferedBytes = client.bufferedAmount;
+      }
 
       // Bound queue for slow browsers (T15): drop coalescable telemetry and request REST resync
       if (!isPriority && client.bufferedAmount > MAX_CLIENT_BUFFER_BYTES) {
+        this.stats.resyncRequiredSent += 1;
         client.send(JSON.stringify({ schema_version: 2, type: 'RESYNC_REQUIRED', seq, timestamp: Date.now() }));
         continue;
       }
+      if (type === 'TELEMETRY_V2') this.stats.telemetryFramesSent += 1;
       client.send(payload);
     }
   }

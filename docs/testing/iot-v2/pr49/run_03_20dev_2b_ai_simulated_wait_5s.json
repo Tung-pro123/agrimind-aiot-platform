@@ -1,0 +1,1591 @@
+{
+  "pr": "PR48_STRICT_CONCURRENT_IOT_BROWSER_AI",
+  "modeLabel": "simulated_wait_5s",
+  "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+  "passed": true,
+  "exitCode": 0,
+  "failures": [],
+  "config": {
+    "devicesTotal": 20,
+    "devicesPerTenant": 10,
+    "chromeTopology": "two_independent_processes",
+    "chromeProcessCount": 2,
+    "chromePids": [
+      30500,
+      32672
+    ],
+    "browserContextCount": 2,
+    "simulatedWaitMs": 5500,
+    "simulateDomFreeze": false,
+    "simulateWrongTime": false,
+    "minObservationMs": 5000,
+    "maxAllowedGapMs": 2800
+  },
+  "authoritativeAiCounters": {
+    "pureTelemetryWindow": {
+      "askApiRequestsDelta": 0,
+      "llmClientChatInvocationsDelta": 0
+    },
+    "entireRun": {
+      "askApiRequestsDelta": 6,
+      "llmRouterAttemptsDelta": 0,
+      "llmClientChatInvocationsDelta": 0,
+      "provenZeroLlmPer1HzTelemetry": true
+    }
+  },
+  "latencySeparationMs": {
+    "webUiAnswerVisible": {
+      "tenantA": 6187,
+      "tenantB": 6184
+    },
+    "nodeApiSnapshot": {
+      "tenantA": 29,
+      "tenantB": 46
+    },
+    "nodeApiExplain": {
+      "tenantA": 26,
+      "tenantB": 31
+    }
+  },
+  "waitWindows": {
+    "tenantA": {
+      "status": "CONTINUOUS_VERIFIED",
+      "passed": true,
+      "failureReasons": [],
+      "windowStartMs": 1798200854114,
+      "windowEndMs": 1798200860301,
+      "windowDurationMs": 6187,
+      "ticksInWindowCount": 6,
+      "postWindowTicksIgnored": 0,
+      "maxInterTickGapMs": 1011,
+      "expectedSamplesInWindow": 5,
+      "directObservedCount": 5,
+      "coalescedCount": 0,
+      "timedOutCount": 0,
+      "missingCount": 0
+    },
+    "tenantB": {
+      "status": "CONTINUOUS_VERIFIED",
+      "passed": true,
+      "failureReasons": [],
+      "windowStartMs": 1798200854115,
+      "windowEndMs": 1798200860299,
+      "windowDurationMs": 6184,
+      "ticksInWindowCount": 6,
+      "postWindowTicksIgnored": 0,
+      "maxInterTickGapMs": 1004,
+      "expectedSamplesInWindow": 5,
+      "directObservedCount": 5,
+      "coalescedCount": 0,
+      "timedOutCount": 0,
+      "missingCount": 0
+    }
+  },
+  "aiGrading": {
+    "independentLedgerCounts": {
+      "nodeA": 152,
+      "nodeB": 150,
+      "uiA": 215,
+      "uiB": 212
+    },
+    "nodeApi": {
+      "tenantA": {
+        "id": "PR48_A1",
+        "tenant": "A",
+        "modeTag": "simulated_wait_5s_node_api",
+        "question": "Độ ẩm đất ở Khu A hiện tại là bao nhiêu và có cần kiểm tra không?",
+        "httpStatus": 201,
+        "apiMode": "grounded_deterministic_llm_off",
+        "responseCategory": "DETERMINISTIC_LLM_OFF",
+        "llmStatus": "DISABLED",
+        "llmModel": null,
+        "llmAttempted": false,
+        "llmReplied": false,
+        "llmValidatedOk": false,
+        "usedDeterministicFallback": false,
+        "usedLlmSuccessfully": false,
+        "fallbackReason": null,
+        "validationFailures": [],
+        "rowBindingFailures": [],
+        "zoneScopeStatus": "SINGLE_ZONE",
+        "needsZoneClarification": false,
+        "autoIrrigationTriggered": false,
+        "citationCount": 3,
+        "leakedTokens": [],
+        "latencyMs": 26,
+        "timeToSnapshotMs": 29,
+        "timeToExplainMs": 26,
+        "scores": {
+          "correctTenant": true,
+          "correctZone": true,
+          "hasDeviceName": true,
+          "correctDeviceBinding": true,
+          "correctTenantAndZone": true,
+          "correctMetrics": true,
+          "groundedExplanation": true,
+          "freshnessAccurate": true,
+          "validCitations": true,
+          "allPass": true
+        },
+        "failures": [],
+        "fullAnswerLength": 4964,
+        "answerPreview": "Dữ liệu cảm biến trực tiếp của Khu A:\n| Thiết bị | Khu · Nông trại | Thời điểm đo | Số đo | Đánh giá theo hồ sơ cây |\n| --- | --- | --- | --- | --- |\n| Cảm biến A-02 | Khu A · Vườn Demo | 2026-12-25T12:14:20.214Z | Độ ẩm đất 30% (soil_moisture_pct=30), Nhiệt độ đất 25°C (soil_temperature_c=25) | THẤP hơn ngưỡng Cà chua (45.0–65.0%) |\n| Cảm biến A-03 | Khu A · Vườn Demo | 2026-12-25T12:14:20.264Z | Độ ẩm đất 30% (soil_moisture_pct=30), Nhiệt độ đất 25°C (soil_temperature_c=25) | THẤP hơn ngưỡng Cà chua (45.0–65.0%) |\n| Cảm biến A-04 | Khu A · Vườn Demo | 2026-12-25T12:14:20.314Z | Độ ẩm đất 30% (soil_moisture_pct=30), Nhiệt độ đất 25°C (soil_temperature_c=25) | THẤP hơn ngưỡng Cà chua (45.0–65.0%) |\n| Cảm biến A-05 | Khu A · Vườn Demo | 2026-12-25T12:14:19.363Z | Độ ẩm đất 30% (soil_moisture_pct=30), Nhiệt độ đất 25°C (soil_temperature_c=25) | THẤP hơn ngưỡng Cà chua (45.0–65.0%) |\n| Cảm "
+      },
+      "tenantB": {
+        "id": "PR48_B1",
+        "tenant": "B",
+        "modeTag": "simulated_wait_5s_node_api",
+        "question": "Độ ẩm đất ở Khu A của tôi hiện tại là bao nhiêu và có cần kiểm tra không?",
+        "httpStatus": 201,
+        "apiMode": "grounded_deterministic_llm_off",
+        "responseCategory": "DETERMINISTIC_LLM_OFF",
+        "llmStatus": "DISABLED",
+        "llmModel": null,
+        "llmAttempted": false,
+        "llmReplied": false,
+        "llmValidatedOk": false,
+        "usedDeterministicFallback": false,
+        "usedLlmSuccessfully": false,
+        "fallbackReason": null,
+        "validationFailures": [],
+        "rowBindingFailures": [],
+        "zoneScopeStatus": "SINGLE_ZONE",
+        "needsZoneClarification": false,
+        "autoIrrigationTriggered": false,
+        "citationCount": 3,
+        "leakedTokens": [],
+        "latencyMs": 31,
+        "timeToSnapshotMs": 46,
+        "timeToExplainMs": 31,
+        "scores": {
+          "correctTenant": true,
+          "correctZone": true,
+          "hasDeviceName": true,
+          "correctDeviceBinding": true,
+          "correctTenantAndZone": true,
+          "correctMetrics": true,
+          "groundedExplanation": true,
+          "freshnessAccurate": true,
+          "validCitations": true,
+          "allPass": true
+        },
+        "failures": [],
+        "fullAnswerLength": 5071,
+        "answerPreview": "Dữ liệu cảm biến trực tiếp của Khu A:\n| Thiết bị | Khu · Nông trại | Thời điểm đo | Số đo | Đánh giá theo hồ sơ cây |\n| --- | --- | --- | --- | --- |\n| Cảm biến B-02 | Khu A · Vườn Demo | 2026-12-25T12:14:19.713Z | Độ ẩm đất 70% (soil_moisture_pct=70), Nhiệt độ đất 25°C (soil_temperature_c=25) | CAO hơn ngưỡng Nha đam (20.0–40.0%) |\n| Cảm biến B-03 | Khu A · Vườn Demo | 2026-12-25T12:14:19.763Z | Độ ẩm đất 70% (soil_moisture_pct=70), Nhiệt độ đất 25°C (soil_temperature_c=25) | CAO hơn ngưỡng Nha đam (20.0–40.0%) |\n| Cảm biến B-04 | Khu A · Vườn Demo | 2026-12-25T12:14:19.813Z | Độ ẩm đất 70% (soil_moisture_pct=70), Nhiệt độ đất 25°C (soil_temperature_c=25) | CAO hơn ngưỡng Nha đam (20.0–40.0%) |\n| Cảm biến B-05 | Khu A · Vườn Demo | 2026-12-25T12:14:19.863Z | Độ ẩm đất 70% (soil_moisture_pct=70), Nhiệt độ đất 25°C (soil_temperature_c=25) | CAO hơn ngưỡng Nha đam (20.0–40.0%) |\n| Cảm biến"
+      }
+    },
+    "webUi": {
+      "tenantA": {
+        "id": "PR48_A1",
+        "tenant": "A",
+        "modeTag": "simulated_wait_5s_web_ui",
+        "question": "Độ ẩm đất ở Khu A hiện tại là bao nhiêu và có cần kiểm tra không?",
+        "httpStatus": 200,
+        "apiMode": "fast_snapshot_direct_data",
+        "responseCategory": "DETERMINISTIC_LLM_OFF",
+        "llmStatus": null,
+        "llmModel": null,
+        "llmAttempted": false,
+        "llmReplied": false,
+        "llmValidatedOk": false,
+        "usedDeterministicFallback": false,
+        "usedLlmSuccessfully": false,
+        "fallbackReason": null,
+        "validationFailures": [],
+        "rowBindingFailures": [],
+        "zoneScopeStatus": null,
+        "needsZoneClarification": false,
+        "autoIrrigationTriggered": false,
+        "citationCount": 0,
+        "leakedTokens": [],
+        "latencyMs": 6187,
+        "timeToSnapshotMs": null,
+        "timeToExplainMs": null,
+        "scores": {
+          "correctTenant": true,
+          "correctZone": true,
+          "hasDeviceName": true,
+          "correctDeviceBinding": true,
+          "correctTenantAndZone": true,
+          "correctMetrics": true,
+          "groundedExplanation": true,
+          "freshnessAccurate": true,
+          "validCitations": true,
+          "allPass": true
+        },
+        "failures": [],
+        "fullAnswerLength": 4843,
+        "answerPreview": "Dữ liệu cảm biến trực tiếp của Khu A:\n| Thiết bị | Khu · Nông trại | Thời điểm đo | Số đo | Đánh giá theo hồ sơ cây |\n| --- | --- | --- | --- | --- |\n| Cảm biến A-02 | Khu A · Vườn Demo | 2026-12-25T12:14:19.213Z | Độ ẩm đất 30% (soil_moisture_pct=30), Nhiệt độ đất 25°C (soil_temperature_c=25) | THẤP hơn ngưỡng Cà chua (45.0–65.0%) |\n| Cảm biến A-03 | Khu A · Vườn Demo | 2026-12-25T12:14:19.263Z | Độ ẩm đất 30% (soil_moisture_pct=30), Nhiệt độ đất 25°C (soil_temperature_c=25) | THẤP hơn ngưỡng Cà chua (45.0–65.0%) |\n| Cảm biến A-04 | Khu A · Vườn Demo | 2026-12-25T12:14:19.313Z | Độ ẩm đất 30% (soil_moisture_pct=30), Nhiệt độ đất 25°C (soil_temperature_c=25) | THẤP hơn ngưỡng Cà chua (45.0–65.0%) |\n| Cảm biến A-05 | Khu A · Vườn Demo | 2026-12-25T12:14:19.363Z | Độ ẩm đất 30% (soil_moisture_pct=30), Nhiệt độ đất 25°C (soil_temperature_c=25) | THẤP hơn ngưỡng Cà chua (45.0–65.0%) |\n| Cảm "
+      },
+      "tenantB": {
+        "id": "PR48_B1",
+        "tenant": "B",
+        "modeTag": "simulated_wait_5s_web_ui",
+        "question": "Độ ẩm đất ở Khu A của tôi hiện tại là bao nhiêu và có cần kiểm tra không?",
+        "httpStatus": 200,
+        "apiMode": "fast_snapshot_direct_data",
+        "responseCategory": "DETERMINISTIC_LLM_OFF",
+        "llmStatus": null,
+        "llmModel": null,
+        "llmAttempted": false,
+        "llmReplied": false,
+        "llmValidatedOk": false,
+        "usedDeterministicFallback": false,
+        "usedLlmSuccessfully": false,
+        "fallbackReason": null,
+        "validationFailures": [],
+        "rowBindingFailures": [],
+        "zoneScopeStatus": null,
+        "needsZoneClarification": false,
+        "autoIrrigationTriggered": false,
+        "citationCount": 0,
+        "leakedTokens": [],
+        "latencyMs": 6184,
+        "timeToSnapshotMs": null,
+        "timeToExplainMs": null,
+        "scores": {
+          "correctTenant": true,
+          "correctZone": true,
+          "hasDeviceName": true,
+          "correctDeviceBinding": true,
+          "correctTenantAndZone": true,
+          "correctMetrics": true,
+          "groundedExplanation": true,
+          "freshnessAccurate": true,
+          "validCitations": true,
+          "allPass": true
+        },
+        "failures": [],
+        "fullAnswerLength": 4950,
+        "answerPreview": "Dữ liệu cảm biến trực tiếp của Khu A:\n| Thiết bị | Khu · Nông trại | Thời điểm đo | Số đo | Đánh giá theo hồ sơ cây |\n| --- | --- | --- | --- | --- |\n| Cảm biến B-02 | Khu A · Vườn Demo | 2026-12-25T12:14:19.713Z | Độ ẩm đất 70% (soil_moisture_pct=70), Nhiệt độ đất 25°C (soil_temperature_c=25) | CAO hơn ngưỡng Nha đam (20.0–40.0%) |\n| Cảm biến B-03 | Khu A · Vườn Demo | 2026-12-25T12:14:18.766Z | Độ ẩm đất 70% (soil_moisture_pct=70), Nhiệt độ đất 25°C (soil_temperature_c=25) | CAO hơn ngưỡng Nha đam (20.0–40.0%) |\n| Cảm biến B-04 | Khu A · Vườn Demo | 2026-12-25T12:14:18.816Z | Độ ẩm đất 70% (soil_moisture_pct=70), Nhiệt độ đất 25°C (soil_temperature_c=25) | CAO hơn ngưỡng Nha đam (20.0–40.0%) |\n| Cảm biến B-05 | Khu A · Vườn Demo | 2026-12-25T12:14:18.866Z | Độ ẩm đất 70% (soil_moisture_pct=70), Nhiệt độ đất 25°C (soil_temperature_c=25) | CAO hơn ngưỡng Nha đam (20.0–40.0%) |\n| Cảm biến"
+      }
+    }
+  },
+  "telemetrySummary": {
+    "streamSeconds": 30,
+    "attempted": 600,
+    "confirmed": 600,
+    "failed": 0,
+    "schedLagMs": {
+      "count": 30,
+      "min": 0,
+      "p50": 7,
+      "p95": 25,
+      "p99": 47,
+      "max": 47,
+      "mean": 9.77
+    },
+    "serverPersistMs": {
+      "count": 600,
+      "min": 9,
+      "p50": 14,
+      "p95": 93,
+      "p99": 505,
+      "max": 784,
+      "mean": 33.62
+    }
+  },
+  "emitterLedgerSampleCount": 600,
+  "primaryProbeLedger": {
+    "tenantA": [
+      {
+        "tenant": "A",
+        "deviceId": "d5445cea-d22b-49dd-b847-c29fce5736ce",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 0,
+        "eventId": "evt-48f7f6ce-aff4-409c-8497-9d0c366a8b24",
+        "measuredAt": "2026-12-25T12:13:51.161Z",
+        "receivedAt": "2026-12-25T12:13:51.204Z",
+        "moisture": 30,
+        "emittedAtMs": 1798200831161,
+        "confirmedAtMs": 1798200831220,
+        "serverProcessingMs": 32
+      },
+      {
+        "tenant": "A",
+        "deviceId": "d5445cea-d22b-49dd-b847-c29fce5736ce",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 1,
+        "eventId": "evt-354900bd-836c-4fbb-bb9b-828fed1546c4",
+        "measuredAt": "2026-12-25T12:13:52.164Z",
+        "receivedAt": "2026-12-25T12:13:52.270Z",
+        "moisture": 30,
+        "emittedAtMs": 1798200832164,
+        "confirmedAtMs": 1798200832323,
+        "serverProcessingMs": 17
+      },
+      {
+        "tenant": "A",
+        "deviceId": "d5445cea-d22b-49dd-b847-c29fce5736ce",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 2,
+        "eventId": "evt-9cb3ad87-c69a-4674-906d-0ce6eb46e4df",
+        "measuredAt": "2026-12-25T12:13:53.169Z",
+        "receivedAt": "2026-12-25T12:13:53.177Z",
+        "moisture": 30,
+        "emittedAtMs": 1798200833169,
+        "confirmedAtMs": 1798200833203,
+        "serverProcessingMs": 10
+      },
+      {
+        "tenant": "A",
+        "deviceId": "d5445cea-d22b-49dd-b847-c29fce5736ce",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 3,
+        "eventId": "evt-3deac525-0272-48ff-8a76-4cb521867f5c",
+        "measuredAt": "2026-12-25T12:13:54.185Z",
+        "receivedAt": "2026-12-25T12:13:54.202Z",
+        "moisture": 30,
+        "emittedAtMs": 1798200834185,
+        "confirmedAtMs": 1798200834305,
+        "serverProcessingMs": 89
+      },
+      {
+        "tenant": "A",
+        "deviceId": "d5445cea-d22b-49dd-b847-c29fce5736ce",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 4,
+        "eventId": "evt-ea4cb4ba-19fd-4d4d-9121-0053698802a9",
+        "measuredAt": "2026-12-25T12:13:55.170Z",
+        "receivedAt": "2026-12-25T12:13:55.179Z",
+        "moisture": 30,
+        "emittedAtMs": 1798200835170,
+        "confirmedAtMs": 1798200835193,
+        "serverProcessingMs": 12
+      },
+      {
+        "tenant": "A",
+        "deviceId": "d5445cea-d22b-49dd-b847-c29fce5736ce",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 5,
+        "eventId": "evt-1d9614e1-e879-4799-a966-f1cffc868028",
+        "measuredAt": "2026-12-25T12:13:56.172Z",
+        "receivedAt": "2026-12-25T12:13:56.199Z",
+        "moisture": 30,
+        "emittedAtMs": 1798200836172,
+        "confirmedAtMs": 1798200836216,
+        "serverProcessingMs": 11
+      },
+      {
+        "tenant": "A",
+        "deviceId": "d5445cea-d22b-49dd-b847-c29fce5736ce",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 6,
+        "eventId": "evt-426430d8-64fe-432c-9720-cfed612ef7ab",
+        "measuredAt": "2026-12-25T12:13:57.208Z",
+        "receivedAt": "2026-12-25T12:13:57.220Z",
+        "moisture": 30,
+        "emittedAtMs": 1798200837208,
+        "confirmedAtMs": 1798200837233,
+        "serverProcessingMs": 11
+      },
+      {
+        "tenant": "A",
+        "deviceId": "d5445cea-d22b-49dd-b847-c29fce5736ce",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 7,
+        "eventId": "evt-96da7d3a-c573-4573-9143-4406567378a9",
+        "measuredAt": "2026-12-25T12:13:58.165Z",
+        "receivedAt": "2026-12-25T12:13:58.185Z",
+        "moisture": 30,
+        "emittedAtMs": 1798200838165,
+        "confirmedAtMs": 1798200838213,
+        "serverProcessingMs": 20
+      },
+      {
+        "tenant": "A",
+        "deviceId": "d5445cea-d22b-49dd-b847-c29fce5736ce",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 8,
+        "eventId": "evt-3355aa63-5ab6-4b1a-b54a-35cb58d6c243",
+        "measuredAt": "2026-12-25T12:13:59.166Z",
+        "receivedAt": "2026-12-25T12:13:59.198Z",
+        "moisture": 30,
+        "emittedAtMs": 1798200839166,
+        "confirmedAtMs": 1798200839222,
+        "serverProcessingMs": 13
+      },
+      {
+        "tenant": "A",
+        "deviceId": "d5445cea-d22b-49dd-b847-c29fce5736ce",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 9,
+        "eventId": "evt-6135d3d7-e6e0-4400-bdf8-ff9a233d0872",
+        "measuredAt": "2026-12-25T12:14:00.182Z",
+        "receivedAt": "2026-12-25T12:14:00.201Z",
+        "moisture": 30,
+        "emittedAtMs": 1798200840182,
+        "confirmedAtMs": 1798200840245,
+        "serverProcessingMs": 12
+      },
+      {
+        "tenant": "A",
+        "deviceId": "d5445cea-d22b-49dd-b847-c29fce5736ce",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 10,
+        "eventId": "evt-c1d30ee1-7f62-4eaf-9db1-1013b151fd2e",
+        "measuredAt": "2026-12-25T12:14:01.176Z",
+        "receivedAt": "2026-12-25T12:14:01.189Z",
+        "moisture": 30,
+        "emittedAtMs": 1798200841176,
+        "confirmedAtMs": 1798200841245,
+        "serverProcessingMs": 58
+      },
+      {
+        "tenant": "A",
+        "deviceId": "d5445cea-d22b-49dd-b847-c29fce5736ce",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 11,
+        "eventId": "evt-cb7f3df5-5d08-43f6-8cb5-0c61b67fdbc3",
+        "measuredAt": "2026-12-25T12:14:02.171Z",
+        "receivedAt": "2026-12-25T12:14:02.205Z",
+        "moisture": 30,
+        "emittedAtMs": 1798200842171,
+        "confirmedAtMs": 1798200842626,
+        "serverProcessingMs": 414
+      },
+      {
+        "tenant": "A",
+        "deviceId": "d5445cea-d22b-49dd-b847-c29fce5736ce",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 12,
+        "eventId": "evt-2125dbcd-2c10-4863-afd3-906249ef7013",
+        "measuredAt": "2026-12-25T12:14:03.169Z",
+        "receivedAt": "2026-12-25T12:14:03.182Z",
+        "moisture": 30,
+        "emittedAtMs": 1798200843169,
+        "confirmedAtMs": 1798200843266,
+        "serverProcessingMs": 77
+      },
+      {
+        "tenant": "A",
+        "deviceId": "d5445cea-d22b-49dd-b847-c29fce5736ce",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 13,
+        "eventId": "evt-1b0fd58d-ca83-411b-8264-2fd9acf7edc0",
+        "measuredAt": "2026-12-25T12:14:04.166Z",
+        "receivedAt": "2026-12-25T12:14:04.177Z",
+        "moisture": 30,
+        "emittedAtMs": 1798200844166,
+        "confirmedAtMs": 1798200844190,
+        "serverProcessingMs": 11
+      },
+      {
+        "tenant": "A",
+        "deviceId": "d5445cea-d22b-49dd-b847-c29fce5736ce",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 14,
+        "eventId": "evt-057199f4-8aa9-42f9-be72-d3fbfef1b1d0",
+        "measuredAt": "2026-12-25T12:14:05.168Z",
+        "receivedAt": "2026-12-25T12:14:05.181Z",
+        "moisture": 30,
+        "emittedAtMs": 1798200845168,
+        "confirmedAtMs": 1798200845220,
+        "serverProcessingMs": 15
+      },
+      {
+        "tenant": "A",
+        "deviceId": "d5445cea-d22b-49dd-b847-c29fce5736ce",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 15,
+        "eventId": "evt-f1c74d3f-499c-47e3-bb21-8cad24ed7b71",
+        "measuredAt": "2026-12-25T12:14:06.162Z",
+        "receivedAt": "2026-12-25T12:14:06.180Z",
+        "moisture": 30,
+        "emittedAtMs": 1798200846162,
+        "confirmedAtMs": 1798200846205,
+        "serverProcessingMs": 11
+      },
+      {
+        "tenant": "A",
+        "deviceId": "d5445cea-d22b-49dd-b847-c29fce5736ce",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 16,
+        "eventId": "evt-383570dc-3801-431a-bb35-12ad623def46",
+        "measuredAt": "2026-12-25T12:14:07.168Z",
+        "receivedAt": "2026-12-25T12:14:07.182Z",
+        "moisture": 30,
+        "emittedAtMs": 1798200847168,
+        "confirmedAtMs": 1798200847194,
+        "serverProcessingMs": 11
+      },
+      {
+        "tenant": "A",
+        "deviceId": "d5445cea-d22b-49dd-b847-c29fce5736ce",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 17,
+        "eventId": "evt-da0b19d0-4bbf-42da-814a-badb2e987ec3",
+        "measuredAt": "2026-12-25T12:14:08.177Z",
+        "receivedAt": "2026-12-25T12:14:08.198Z",
+        "moisture": 30,
+        "emittedAtMs": 1798200848177,
+        "confirmedAtMs": 1798200848224,
+        "serverProcessingMs": 17
+      },
+      {
+        "tenant": "A",
+        "deviceId": "d5445cea-d22b-49dd-b847-c29fce5736ce",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 18,
+        "eventId": "evt-408355cb-8c8b-40ad-a38a-95dbc3028da7",
+        "measuredAt": "2026-12-25T12:14:09.185Z",
+        "receivedAt": "2026-12-25T12:14:09.200Z",
+        "moisture": 30,
+        "emittedAtMs": 1798200849185,
+        "confirmedAtMs": 1798200849214,
+        "serverProcessingMs": 11
+      },
+      {
+        "tenant": "A",
+        "deviceId": "d5445cea-d22b-49dd-b847-c29fce5736ce",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 19,
+        "eventId": "evt-29afe767-ce85-4822-aa2a-c3b9323fcceb",
+        "measuredAt": "2026-12-25T12:14:10.164Z",
+        "receivedAt": "2026-12-25T12:14:10.182Z",
+        "moisture": 30,
+        "emittedAtMs": 1798200850164,
+        "confirmedAtMs": 1798200850227,
+        "serverProcessingMs": 35
+      },
+      {
+        "tenant": "A",
+        "deviceId": "d5445cea-d22b-49dd-b847-c29fce5736ce",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 20,
+        "eventId": "evt-91ba9948-9d30-49e8-8b6f-13b5365f2079",
+        "measuredAt": "2026-12-25T12:14:11.171Z",
+        "receivedAt": "2026-12-25T12:14:11.188Z",
+        "moisture": 30,
+        "emittedAtMs": 1798200851171,
+        "confirmedAtMs": 1798200851196,
+        "serverProcessingMs": 9
+      },
+      {
+        "tenant": "A",
+        "deviceId": "d5445cea-d22b-49dd-b847-c29fce5736ce",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 21,
+        "eventId": "evt-10024488-b9b3-4a66-8a79-16d5c485252b",
+        "measuredAt": "2026-12-25T12:14:12.170Z",
+        "receivedAt": "2026-12-25T12:14:12.177Z",
+        "moisture": 30,
+        "emittedAtMs": 1798200852170,
+        "confirmedAtMs": 1798200852256,
+        "serverProcessingMs": 70
+      },
+      {
+        "tenant": "A",
+        "deviceId": "d5445cea-d22b-49dd-b847-c29fce5736ce",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 22,
+        "eventId": "evt-7db1edc2-d686-4cbd-be3c-8e574bdd5da6",
+        "measuredAt": "2026-12-25T12:14:13.186Z",
+        "receivedAt": "2026-12-25T12:14:13.213Z",
+        "moisture": 30,
+        "emittedAtMs": 1798200853186,
+        "confirmedAtMs": 1798200853240,
+        "serverProcessingMs": 16
+      },
+      {
+        "tenant": "A",
+        "deviceId": "d5445cea-d22b-49dd-b847-c29fce5736ce",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 23,
+        "eventId": "evt-161ba966-d8f1-47c8-83dd-6ad4c8f0944c",
+        "measuredAt": "2026-12-25T12:14:14.161Z",
+        "receivedAt": "2026-12-25T12:14:14.212Z",
+        "moisture": 30,
+        "emittedAtMs": 1798200854161,
+        "confirmedAtMs": 1798200854287,
+        "serverProcessingMs": 78
+      },
+      {
+        "tenant": "A",
+        "deviceId": "d5445cea-d22b-49dd-b847-c29fce5736ce",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 24,
+        "eventId": "evt-9cb40001-67e2-4375-9e1d-b57bc0ab0063",
+        "measuredAt": "2026-12-25T12:14:15.161Z",
+        "receivedAt": "2026-12-25T12:14:15.177Z",
+        "moisture": 30,
+        "emittedAtMs": 1798200855161,
+        "confirmedAtMs": 1798200855202,
+        "serverProcessingMs": 29
+      },
+      {
+        "tenant": "A",
+        "deviceId": "d5445cea-d22b-49dd-b847-c29fce5736ce",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 25,
+        "eventId": "evt-5799ac57-5235-48a6-9552-67ae592d698b",
+        "measuredAt": "2026-12-25T12:14:16.166Z",
+        "receivedAt": "2026-12-25T12:14:16.181Z",
+        "moisture": 30,
+        "emittedAtMs": 1798200856166,
+        "confirmedAtMs": 1798200856192,
+        "serverProcessingMs": 18
+      },
+      {
+        "tenant": "A",
+        "deviceId": "d5445cea-d22b-49dd-b847-c29fce5736ce",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 26,
+        "eventId": "evt-5b180649-efd5-4047-aed2-c2b6beb5c991",
+        "measuredAt": "2026-12-25T12:14:17.167Z",
+        "receivedAt": "2026-12-25T12:14:17.175Z",
+        "moisture": 30,
+        "emittedAtMs": 1798200857167,
+        "confirmedAtMs": 1798200857184,
+        "serverProcessingMs": 11
+      },
+      {
+        "tenant": "A",
+        "deviceId": "d5445cea-d22b-49dd-b847-c29fce5736ce",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 27,
+        "eventId": "evt-ed0ce601-ece3-4838-8cd8-a3b2e71500f8",
+        "measuredAt": "2026-12-25T12:14:18.166Z",
+        "receivedAt": "2026-12-25T12:14:18.176Z",
+        "moisture": 30,
+        "emittedAtMs": 1798200858166,
+        "confirmedAtMs": 1798200858191,
+        "serverProcessingMs": 13
+      },
+      {
+        "tenant": "A",
+        "deviceId": "d5445cea-d22b-49dd-b847-c29fce5736ce",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 28,
+        "eventId": "evt-741709fa-5414-4034-b35d-80f370c0d39b",
+        "measuredAt": "2026-12-25T12:14:19.163Z",
+        "receivedAt": "2026-12-25T12:14:19.171Z",
+        "moisture": 30,
+        "emittedAtMs": 1798200859163,
+        "confirmedAtMs": 1798200859180,
+        "serverProcessingMs": 11
+      },
+      {
+        "tenant": "A",
+        "deviceId": "d5445cea-d22b-49dd-b847-c29fce5736ce",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 29,
+        "eventId": "evt-2054eb94-86e9-4f9e-aad1-7cca7a176d0d",
+        "measuredAt": "2026-12-25T12:14:20.164Z",
+        "receivedAt": "2026-12-25T12:14:20.170Z",
+        "moisture": 30,
+        "emittedAtMs": 1798200860164,
+        "confirmedAtMs": 1798200860183,
+        "serverProcessingMs": 14
+      }
+    ],
+    "tenantB": [
+      {
+        "tenant": "B",
+        "deviceId": "0ca7aa6e-7d4d-4a3a-8541-dd26edd1eecb",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 0,
+        "eventId": "evt-d2e7967f-9797-407b-a226-dfc389b1c9c9",
+        "measuredAt": "2026-12-25T12:13:51.661Z",
+        "receivedAt": "2026-12-25T12:13:51.680Z",
+        "moisture": 70,
+        "emittedAtMs": 1798200831666,
+        "confirmedAtMs": 1798200831696,
+        "serverProcessingMs": 20
+      },
+      {
+        "tenant": "B",
+        "deviceId": "0ca7aa6e-7d4d-4a3a-8541-dd26edd1eecb",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 1,
+        "eventId": "evt-3c1aa134-4663-4f04-8bcb-d5ba23625a10",
+        "measuredAt": "2026-12-25T12:13:52.664Z",
+        "receivedAt": "2026-12-25T12:13:52.709Z",
+        "moisture": 70,
+        "emittedAtMs": 1798200832691,
+        "confirmedAtMs": 1798200832761,
+        "serverProcessingMs": 15
+      },
+      {
+        "tenant": "B",
+        "deviceId": "0ca7aa6e-7d4d-4a3a-8541-dd26edd1eecb",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 2,
+        "eventId": "evt-88af0f06-52c5-43a4-8de2-4b1c811acdca",
+        "measuredAt": "2026-12-25T12:13:53.669Z",
+        "receivedAt": "2026-12-25T12:13:53.690Z",
+        "moisture": 70,
+        "emittedAtMs": 1798200833670,
+        "confirmedAtMs": 1798200833735,
+        "serverProcessingMs": 27
+      },
+      {
+        "tenant": "B",
+        "deviceId": "0ca7aa6e-7d4d-4a3a-8541-dd26edd1eecb",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 3,
+        "eventId": "evt-d8f381aa-942b-494e-9f2a-2b26b28e1864",
+        "measuredAt": "2026-12-25T12:13:54.685Z",
+        "receivedAt": "2026-12-25T12:13:54.714Z",
+        "moisture": 70,
+        "emittedAtMs": 1798200834693,
+        "confirmedAtMs": 1798200834729,
+        "serverProcessingMs": 14
+      },
+      {
+        "tenant": "B",
+        "deviceId": "0ca7aa6e-7d4d-4a3a-8541-dd26edd1eecb",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 4,
+        "eventId": "evt-ff3c211d-4cc8-4d95-b937-e90f938709f3",
+        "measuredAt": "2026-12-25T12:13:55.670Z",
+        "receivedAt": "2026-12-25T12:13:55.693Z",
+        "moisture": 70,
+        "emittedAtMs": 1798200835675,
+        "confirmedAtMs": 1798200835743,
+        "serverProcessingMs": 43
+      },
+      {
+        "tenant": "B",
+        "deviceId": "0ca7aa6e-7d4d-4a3a-8541-dd26edd1eecb",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 5,
+        "eventId": "evt-8558b454-5531-4a71-87f9-08e58608d567",
+        "measuredAt": "2026-12-25T12:13:56.672Z",
+        "receivedAt": "2026-12-25T12:13:56.696Z",
+        "moisture": 70,
+        "emittedAtMs": 1798200836685,
+        "confirmedAtMs": 1798200836719,
+        "serverProcessingMs": 12
+      },
+      {
+        "tenant": "B",
+        "deviceId": "0ca7aa6e-7d4d-4a3a-8541-dd26edd1eecb",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 6,
+        "eventId": "evt-66c8df86-b8fa-4655-ac02-b3844fb2a27c",
+        "measuredAt": "2026-12-25T12:13:57.708Z",
+        "receivedAt": "2026-12-25T12:13:57.767Z",
+        "moisture": 70,
+        "emittedAtMs": 1798200837738,
+        "confirmedAtMs": 1798200837806,
+        "serverProcessingMs": 33
+      },
+      {
+        "tenant": "B",
+        "deviceId": "0ca7aa6e-7d4d-4a3a-8541-dd26edd1eecb",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 7,
+        "eventId": "evt-bb295f26-f705-433c-8f1b-0a371030889f",
+        "measuredAt": "2026-12-25T12:13:58.665Z",
+        "receivedAt": "2026-12-25T12:13:58.717Z",
+        "moisture": 70,
+        "emittedAtMs": 1798200838679,
+        "confirmedAtMs": 1798200838769,
+        "serverProcessingMs": 25
+      },
+      {
+        "tenant": "B",
+        "deviceId": "0ca7aa6e-7d4d-4a3a-8541-dd26edd1eecb",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 8,
+        "eventId": "evt-96baa124-6317-4c51-ab2c-4ad78781eb9c",
+        "measuredAt": "2026-12-25T12:13:59.666Z",
+        "receivedAt": "2026-12-25T12:13:59.690Z",
+        "moisture": 70,
+        "emittedAtMs": 1798200839674,
+        "confirmedAtMs": 1798200839711,
+        "serverProcessingMs": 13
+      },
+      {
+        "tenant": "B",
+        "deviceId": "0ca7aa6e-7d4d-4a3a-8541-dd26edd1eecb",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 9,
+        "eventId": "evt-1035a1c2-b7fc-4ea1-8ce6-424196a41d6e",
+        "measuredAt": "2026-12-25T12:14:00.682Z",
+        "receivedAt": "2026-12-25T12:14:00.711Z",
+        "moisture": 70,
+        "emittedAtMs": 1798200840693,
+        "confirmedAtMs": 1798200840740,
+        "serverProcessingMs": 14
+      },
+      {
+        "tenant": "B",
+        "deviceId": "0ca7aa6e-7d4d-4a3a-8541-dd26edd1eecb",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 10,
+        "eventId": "evt-2c8a23ab-d03d-42f4-a185-44422468d004",
+        "measuredAt": "2026-12-25T12:14:01.676Z",
+        "receivedAt": "2026-12-25T12:14:01.694Z",
+        "moisture": 70,
+        "emittedAtMs": 1798200841682,
+        "confirmedAtMs": 1798200841712,
+        "serverProcessingMs": 16
+      },
+      {
+        "tenant": "B",
+        "deviceId": "0ca7aa6e-7d4d-4a3a-8541-dd26edd1eecb",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 11,
+        "eventId": "evt-5e945840-0844-43ee-99e5-b875fd944dda",
+        "measuredAt": "2026-12-25T12:14:02.671Z",
+        "receivedAt": "2026-12-25T12:14:02.688Z",
+        "moisture": 70,
+        "emittedAtMs": 1798200842674,
+        "confirmedAtMs": 1798200842708,
+        "serverProcessingMs": 13
+      },
+      {
+        "tenant": "B",
+        "deviceId": "0ca7aa6e-7d4d-4a3a-8541-dd26edd1eecb",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 12,
+        "eventId": "evt-fe698fac-483d-4fa9-921b-35248a3065c9",
+        "measuredAt": "2026-12-25T12:14:03.669Z",
+        "receivedAt": "2026-12-25T12:14:03.696Z",
+        "moisture": 70,
+        "emittedAtMs": 1798200843676,
+        "confirmedAtMs": 1798200843721,
+        "serverProcessingMs": 13
+      },
+      {
+        "tenant": "B",
+        "deviceId": "0ca7aa6e-7d4d-4a3a-8541-dd26edd1eecb",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 13,
+        "eventId": "evt-de37a12f-645d-4967-983f-545cf07792bc",
+        "measuredAt": "2026-12-25T12:14:04.666Z",
+        "receivedAt": "2026-12-25T12:14:04.678Z",
+        "moisture": 70,
+        "emittedAtMs": 1798200844669,
+        "confirmedAtMs": 1798200844739,
+        "serverProcessingMs": 61
+      },
+      {
+        "tenant": "B",
+        "deviceId": "0ca7aa6e-7d4d-4a3a-8541-dd26edd1eecb",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 14,
+        "eventId": "evt-ac9598ba-77a0-40a3-8463-5ebb57bfd9d0",
+        "measuredAt": "2026-12-25T12:14:05.668Z",
+        "receivedAt": "2026-12-25T12:14:05.715Z",
+        "moisture": 70,
+        "emittedAtMs": 1798200845687,
+        "confirmedAtMs": 1798200845738,
+        "serverProcessingMs": 10
+      },
+      {
+        "tenant": "B",
+        "deviceId": "0ca7aa6e-7d4d-4a3a-8541-dd26edd1eecb",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 15,
+        "eventId": "evt-a47eef37-e5f7-4a92-96af-c1a581c170d6",
+        "measuredAt": "2026-12-25T12:14:06.662Z",
+        "receivedAt": "2026-12-25T12:14:06.683Z",
+        "moisture": 70,
+        "emittedAtMs": 1798200846672,
+        "confirmedAtMs": 1798200846710,
+        "serverProcessingMs": 25
+      },
+      {
+        "tenant": "B",
+        "deviceId": "0ca7aa6e-7d4d-4a3a-8541-dd26edd1eecb",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 16,
+        "eventId": "evt-cbde3d07-db82-412e-8e03-94f8f7b4be06",
+        "measuredAt": "2026-12-25T12:14:07.668Z",
+        "receivedAt": "2026-12-25T12:14:07.701Z",
+        "moisture": 70,
+        "emittedAtMs": 1798200847679,
+        "confirmedAtMs": 1798200847725,
+        "serverProcessingMs": 14
+      },
+      {
+        "tenant": "B",
+        "deviceId": "0ca7aa6e-7d4d-4a3a-8541-dd26edd1eecb",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 17,
+        "eventId": "evt-069f1bcc-b26a-4983-b5c7-4884c57b0a6b",
+        "measuredAt": "2026-12-25T12:14:08.677Z",
+        "receivedAt": "2026-12-25T12:14:08.710Z",
+        "moisture": 70,
+        "emittedAtMs": 1798200848693,
+        "confirmedAtMs": 1798200848732,
+        "serverProcessingMs": 13
+      },
+      {
+        "tenant": "B",
+        "deviceId": "0ca7aa6e-7d4d-4a3a-8541-dd26edd1eecb",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 18,
+        "eventId": "evt-262e4b08-8019-47db-b575-2ed483eb18e1",
+        "measuredAt": "2026-12-25T12:14:09.685Z",
+        "receivedAt": "2026-12-25T12:14:09.716Z",
+        "moisture": 70,
+        "emittedAtMs": 1798200849704,
+        "confirmedAtMs": 1798200849729,
+        "serverProcessingMs": 13
+      },
+      {
+        "tenant": "B",
+        "deviceId": "0ca7aa6e-7d4d-4a3a-8541-dd26edd1eecb",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 19,
+        "eventId": "evt-96aeb315-4c4a-4418-ac68-76601f85dc7c",
+        "measuredAt": "2026-12-25T12:14:10.664Z",
+        "receivedAt": "2026-12-25T12:14:10.694Z",
+        "moisture": 70,
+        "emittedAtMs": 1798200850678,
+        "confirmedAtMs": 1798200850709,
+        "serverProcessingMs": 11
+      },
+      {
+        "tenant": "B",
+        "deviceId": "0ca7aa6e-7d4d-4a3a-8541-dd26edd1eecb",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 20,
+        "eventId": "evt-3c479f87-ff84-449a-83ea-9c17bbb45233",
+        "measuredAt": "2026-12-25T12:14:11.671Z",
+        "receivedAt": "2026-12-25T12:14:11.697Z",
+        "moisture": 70,
+        "emittedAtMs": 1798200851679,
+        "confirmedAtMs": 1798200851719,
+        "serverProcessingMs": 11
+      },
+      {
+        "tenant": "B",
+        "deviceId": "0ca7aa6e-7d4d-4a3a-8541-dd26edd1eecb",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 21,
+        "eventId": "evt-f645392a-d1c1-49e7-89f1-b58b819d93f3",
+        "measuredAt": "2026-12-25T12:14:12.670Z",
+        "receivedAt": "2026-12-25T12:14:12.691Z",
+        "moisture": 70,
+        "emittedAtMs": 1798200852674,
+        "confirmedAtMs": 1798200852717,
+        "serverProcessingMs": 12
+      },
+      {
+        "tenant": "B",
+        "deviceId": "0ca7aa6e-7d4d-4a3a-8541-dd26edd1eecb",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 22,
+        "eventId": "evt-df346872-7071-45dd-94db-5dd35174dfb2",
+        "measuredAt": "2026-12-25T12:14:13.686Z",
+        "receivedAt": "2026-12-25T12:14:13.713Z",
+        "moisture": 70,
+        "emittedAtMs": 1798200853700,
+        "confirmedAtMs": 1798200853728,
+        "serverProcessingMs": 11
+      },
+      {
+        "tenant": "B",
+        "deviceId": "0ca7aa6e-7d4d-4a3a-8541-dd26edd1eecb",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 23,
+        "eventId": "evt-5c312e60-a24f-42e2-8b2f-9de763eae6d5",
+        "measuredAt": "2026-12-25T12:14:14.661Z",
+        "receivedAt": "2026-12-25T12:14:14.674Z",
+        "moisture": 70,
+        "emittedAtMs": 1798200854665,
+        "confirmedAtMs": 1798200854689,
+        "serverProcessingMs": 10
+      },
+      {
+        "tenant": "B",
+        "deviceId": "0ca7aa6e-7d4d-4a3a-8541-dd26edd1eecb",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 24,
+        "eventId": "evt-fa58e3a6-4aa9-49ac-b931-87257744542d",
+        "measuredAt": "2026-12-25T12:14:15.661Z",
+        "receivedAt": "2026-12-25T12:14:15.676Z",
+        "moisture": 70,
+        "emittedAtMs": 1798200855667,
+        "confirmedAtMs": 1798200855686,
+        "serverProcessingMs": 10
+      },
+      {
+        "tenant": "B",
+        "deviceId": "0ca7aa6e-7d4d-4a3a-8541-dd26edd1eecb",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 25,
+        "eventId": "evt-c2f5731a-20e8-44b1-8fb4-614098093121",
+        "measuredAt": "2026-12-25T12:14:16.666Z",
+        "receivedAt": "2026-12-25T12:14:16.683Z",
+        "moisture": 70,
+        "emittedAtMs": 1798200856670,
+        "confirmedAtMs": 1798200856693,
+        "serverProcessingMs": 16
+      },
+      {
+        "tenant": "B",
+        "deviceId": "0ca7aa6e-7d4d-4a3a-8541-dd26edd1eecb",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 26,
+        "eventId": "evt-61678f46-f862-4c06-b737-767f8cf32c5f",
+        "measuredAt": "2026-12-25T12:14:17.667Z",
+        "receivedAt": "2026-12-25T12:14:17.697Z",
+        "moisture": 70,
+        "emittedAtMs": 1798200857680,
+        "confirmedAtMs": 1798200857719,
+        "serverProcessingMs": 13
+      },
+      {
+        "tenant": "B",
+        "deviceId": "0ca7aa6e-7d4d-4a3a-8541-dd26edd1eecb",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 27,
+        "eventId": "evt-cf445224-1103-4929-9ed6-5a8c509507ca",
+        "measuredAt": "2026-12-25T12:14:18.666Z",
+        "receivedAt": "2026-12-25T12:14:18.694Z",
+        "moisture": 70,
+        "emittedAtMs": 1798200858675,
+        "confirmedAtMs": 1798200858712,
+        "serverProcessingMs": 9
+      },
+      {
+        "tenant": "B",
+        "deviceId": "0ca7aa6e-7d4d-4a3a-8541-dd26edd1eecb",
+        "displayCode": "Độ ẩm 01",
+        "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+        "seq": 28,
+        "eventId": "evt-a0ec2f4e-87cb-4bd6-bf7b-af81e59b5e7d",
+        "measuredAt": "2026-12-25T12:14:19.663Z",
+        "receivedAt": "2026-12-25T12:14:19.676Z",
+        "moisture": 70,
+        "emittedAtMs": 1798200859670,
+        "confirmedAtMs": 1798200859688,
+        "serverProcessingMs": 9
+      }
+    ]
+  },
+  "browserTicksRaw": {
+    "tenantA": [
+      {
+        "seq": 4,
+        "eventId": "evt-ea4cb4ba-19fd-4d4d-9121-0053698802a9",
+        "receivedAt": "2026-12-25T12:13:55.179Z",
+        "coalescedIds": "",
+        "atMs": 1798200836219
+      },
+      {
+        "seq": 5,
+        "eventId": "evt-1d9614e1-e879-4799-a966-f1cffc868028",
+        "receivedAt": "2026-12-25T12:13:56.199Z",
+        "coalescedIds": "",
+        "atMs": 1798200836638
+      },
+      {
+        "seq": 6,
+        "eventId": "evt-426430d8-64fe-432c-9720-cfed612ef7ab",
+        "receivedAt": "2026-12-25T12:13:57.220Z",
+        "coalescedIds": "",
+        "atMs": 1798200837637
+      },
+      {
+        "seq": 7,
+        "eventId": "evt-96da7d3a-c573-4573-9143-4406567378a9",
+        "receivedAt": "2026-12-25T12:13:58.185Z",
+        "coalescedIds": "",
+        "atMs": 1798200838637
+      },
+      {
+        "seq": 8,
+        "eventId": "evt-3355aa63-5ab6-4b1a-b54a-35cb58d6c243",
+        "receivedAt": "2026-12-25T12:13:59.198Z",
+        "coalescedIds": "",
+        "atMs": 1798200839639
+      },
+      {
+        "seq": 9,
+        "eventId": "evt-6135d3d7-e6e0-4400-bdf8-ff9a233d0872",
+        "receivedAt": "2026-12-25T12:14:00.201Z",
+        "coalescedIds": "",
+        "atMs": 1798200840636
+      },
+      {
+        "seq": 10,
+        "eventId": "evt-c1d30ee1-7f62-4eaf-9db1-1013b151fd2e",
+        "receivedAt": "2026-12-25T12:14:01.189Z",
+        "coalescedIds": "",
+        "atMs": 1798200841631
+      },
+      {
+        "seq": 12,
+        "eventId": "evt-2125dbcd-2c10-4863-afd3-906249ef7013",
+        "receivedAt": "2026-12-25T12:14:03.182Z",
+        "coalescedIds": "evt-cb7f3df5-5d08-43f6-8cb5-0c61b67fdbc3->evt-2125dbcd-2c10-4863-afd3-906249ef7013",
+        "atMs": 1798200843640
+      },
+      {
+        "seq": 13,
+        "eventId": "evt-1b0fd58d-ca83-411b-8264-2fd9acf7edc0",
+        "receivedAt": "2026-12-25T12:14:04.177Z",
+        "coalescedIds": "evt-cb7f3df5-5d08-43f6-8cb5-0c61b67fdbc3->evt-2125dbcd-2c10-4863-afd3-906249ef7013",
+        "atMs": 1798200844638
+      },
+      {
+        "seq": 14,
+        "eventId": "evt-057199f4-8aa9-42f9-be72-d3fbfef1b1d0",
+        "receivedAt": "2026-12-25T12:14:05.181Z",
+        "coalescedIds": "evt-cb7f3df5-5d08-43f6-8cb5-0c61b67fdbc3->evt-2125dbcd-2c10-4863-afd3-906249ef7013",
+        "atMs": 1798200845638
+      },
+      {
+        "seq": 15,
+        "eventId": "evt-f1c74d3f-499c-47e3-bb21-8cad24ed7b71",
+        "receivedAt": "2026-12-25T12:14:06.180Z",
+        "coalescedIds": "evt-cb7f3df5-5d08-43f6-8cb5-0c61b67fdbc3->evt-2125dbcd-2c10-4863-afd3-906249ef7013",
+        "atMs": 1798200846639
+      },
+      {
+        "seq": 16,
+        "eventId": "evt-383570dc-3801-431a-bb35-12ad623def46",
+        "receivedAt": "2026-12-25T12:14:07.182Z",
+        "coalescedIds": "evt-cb7f3df5-5d08-43f6-8cb5-0c61b67fdbc3->evt-2125dbcd-2c10-4863-afd3-906249ef7013",
+        "atMs": 1798200847641
+      },
+      {
+        "seq": 17,
+        "eventId": "evt-da0b19d0-4bbf-42da-814a-badb2e987ec3",
+        "receivedAt": "2026-12-25T12:14:08.198Z",
+        "coalescedIds": "evt-cb7f3df5-5d08-43f6-8cb5-0c61b67fdbc3->evt-2125dbcd-2c10-4863-afd3-906249ef7013",
+        "atMs": 1798200848632
+      },
+      {
+        "seq": 18,
+        "eventId": "evt-408355cb-8c8b-40ad-a38a-95dbc3028da7",
+        "receivedAt": "2026-12-25T12:14:09.200Z",
+        "coalescedIds": "evt-cb7f3df5-5d08-43f6-8cb5-0c61b67fdbc3->evt-2125dbcd-2c10-4863-afd3-906249ef7013",
+        "atMs": 1798200849641
+      },
+      {
+        "seq": 19,
+        "eventId": "evt-29afe767-ce85-4822-aa2a-c3b9323fcceb",
+        "receivedAt": "2026-12-25T12:14:10.182Z",
+        "coalescedIds": "evt-cb7f3df5-5d08-43f6-8cb5-0c61b67fdbc3->evt-2125dbcd-2c10-4863-afd3-906249ef7013",
+        "atMs": 1798200850632
+      },
+      {
+        "seq": 20,
+        "eventId": "evt-91ba9948-9d30-49e8-8b6f-13b5365f2079",
+        "receivedAt": "2026-12-25T12:14:11.188Z",
+        "coalescedIds": "evt-cb7f3df5-5d08-43f6-8cb5-0c61b67fdbc3->evt-2125dbcd-2c10-4863-afd3-906249ef7013",
+        "atMs": 1798200851636
+      },
+      {
+        "seq": 21,
+        "eventId": "evt-10024488-b9b3-4a66-8a79-16d5c485252b",
+        "receivedAt": "2026-12-25T12:14:12.177Z",
+        "coalescedIds": "evt-cb7f3df5-5d08-43f6-8cb5-0c61b67fdbc3->evt-2125dbcd-2c10-4863-afd3-906249ef7013",
+        "atMs": 1798200852634
+      },
+      {
+        "seq": 22,
+        "eventId": "evt-7db1edc2-d686-4cbd-be3c-8e574bdd5da6",
+        "receivedAt": "2026-12-25T12:14:13.213Z",
+        "coalescedIds": "evt-cb7f3df5-5d08-43f6-8cb5-0c61b67fdbc3->evt-2125dbcd-2c10-4863-afd3-906249ef7013",
+        "atMs": 1798200853637
+      },
+      {
+        "seq": 23,
+        "eventId": "evt-161ba966-d8f1-47c8-83dd-6ad4c8f0944c",
+        "receivedAt": "2026-12-25T12:14:14.212Z",
+        "coalescedIds": "evt-cb7f3df5-5d08-43f6-8cb5-0c61b67fdbc3->evt-2125dbcd-2c10-4863-afd3-906249ef7013",
+        "atMs": 1798200854629
+      },
+      {
+        "seq": 24,
+        "eventId": "evt-9cb40001-67e2-4375-9e1d-b57bc0ab0063",
+        "receivedAt": "2026-12-25T12:14:15.177Z",
+        "coalescedIds": "evt-cb7f3df5-5d08-43f6-8cb5-0c61b67fdbc3->evt-2125dbcd-2c10-4863-afd3-906249ef7013",
+        "atMs": 1798200855631
+      },
+      {
+        "seq": 25,
+        "eventId": "evt-5799ac57-5235-48a6-9552-67ae592d698b",
+        "receivedAt": "2026-12-25T12:14:16.181Z",
+        "coalescedIds": "evt-cb7f3df5-5d08-43f6-8cb5-0c61b67fdbc3->evt-2125dbcd-2c10-4863-afd3-906249ef7013",
+        "atMs": 1798200856636
+      },
+      {
+        "seq": 26,
+        "eventId": "evt-5b180649-efd5-4047-aed2-c2b6beb5c991",
+        "receivedAt": "2026-12-25T12:14:17.175Z",
+        "coalescedIds": "evt-cb7f3df5-5d08-43f6-8cb5-0c61b67fdbc3->evt-2125dbcd-2c10-4863-afd3-906249ef7013",
+        "atMs": 1798200857647
+      },
+      {
+        "seq": 27,
+        "eventId": "evt-ed0ce601-ece3-4838-8cd8-a3b2e71500f8",
+        "receivedAt": "2026-12-25T12:14:18.176Z",
+        "coalescedIds": "evt-cb7f3df5-5d08-43f6-8cb5-0c61b67fdbc3->evt-2125dbcd-2c10-4863-afd3-906249ef7013",
+        "atMs": 1798200858631
+      },
+      {
+        "seq": 28,
+        "eventId": "evt-741709fa-5414-4034-b35d-80f370c0d39b",
+        "receivedAt": "2026-12-25T12:14:19.171Z",
+        "coalescedIds": "evt-cb7f3df5-5d08-43f6-8cb5-0c61b67fdbc3->evt-2125dbcd-2c10-4863-afd3-906249ef7013",
+        "atMs": 1798200859632
+      }
+    ],
+    "tenantB": [
+      {
+        "seq": 6,
+        "eventId": "evt-66c8df86-b8fa-4655-ac02-b3844fb2a27c",
+        "receivedAt": "2026-12-25T12:13:57.767Z",
+        "coalescedIds": "",
+        "atMs": 1798200838720
+      },
+      {
+        "seq": 7,
+        "eventId": "evt-bb295f26-f705-433c-8f1b-0a371030889f",
+        "receivedAt": "2026-12-25T12:13:58.717Z",
+        "coalescedIds": "",
+        "atMs": 1798200839402
+      },
+      {
+        "seq": 8,
+        "eventId": "evt-96baa124-6317-4c51-ab2c-4ad78781eb9c",
+        "receivedAt": "2026-12-25T12:13:59.690Z",
+        "coalescedIds": "",
+        "atMs": 1798200840369
+      },
+      {
+        "seq": 9,
+        "eventId": "evt-1035a1c2-b7fc-4ea1-8ce6-424196a41d6e",
+        "receivedAt": "2026-12-25T12:14:00.711Z",
+        "coalescedIds": "",
+        "atMs": 1798200841370
+      },
+      {
+        "seq": 10,
+        "eventId": "evt-2c8a23ab-d03d-42f4-a185-44422468d004",
+        "receivedAt": "2026-12-25T12:14:01.694Z",
+        "coalescedIds": "",
+        "atMs": 1798200842370
+      },
+      {
+        "seq": 11,
+        "eventId": "evt-5e945840-0844-43ee-99e5-b875fd944dda",
+        "receivedAt": "2026-12-25T12:14:02.688Z",
+        "coalescedIds": "",
+        "atMs": 1798200843362
+      },
+      {
+        "seq": 12,
+        "eventId": "evt-fe698fac-483d-4fa9-921b-35248a3065c9",
+        "receivedAt": "2026-12-25T12:14:03.696Z",
+        "coalescedIds": "",
+        "atMs": 1798200844366
+      },
+      {
+        "seq": 13,
+        "eventId": "evt-de37a12f-645d-4967-983f-545cf07792bc",
+        "receivedAt": "2026-12-25T12:14:04.678Z",
+        "coalescedIds": "",
+        "atMs": 1798200845372
+      },
+      {
+        "seq": 14,
+        "eventId": "evt-ac9598ba-77a0-40a3-8463-5ebb57bfd9d0",
+        "receivedAt": "2026-12-25T12:14:05.715Z",
+        "coalescedIds": "",
+        "atMs": 1798200846372
+      },
+      {
+        "seq": 15,
+        "eventId": "evt-a47eef37-e5f7-4a92-96af-c1a581c170d6",
+        "receivedAt": "2026-12-25T12:14:06.683Z",
+        "coalescedIds": "",
+        "atMs": 1798200847363
+      },
+      {
+        "seq": 16,
+        "eventId": "evt-cbde3d07-db82-412e-8e03-94f8f7b4be06",
+        "receivedAt": "2026-12-25T12:14:07.701Z",
+        "coalescedIds": "",
+        "atMs": 1798200848365
+      },
+      {
+        "seq": 17,
+        "eventId": "evt-069f1bcc-b26a-4983-b5c7-4884c57b0a6b",
+        "receivedAt": "2026-12-25T12:14:08.710Z",
+        "coalescedIds": "",
+        "atMs": 1798200849370
+      },
+      {
+        "seq": 18,
+        "eventId": "evt-262e4b08-8019-47db-b575-2ed483eb18e1",
+        "receivedAt": "2026-12-25T12:14:09.716Z",
+        "coalescedIds": "",
+        "atMs": 1798200850377
+      },
+      {
+        "seq": 19,
+        "eventId": "evt-96aeb315-4c4a-4418-ac68-76601f85dc7c",
+        "receivedAt": "2026-12-25T12:14:10.694Z",
+        "coalescedIds": "",
+        "atMs": 1798200851364
+      },
+      {
+        "seq": 20,
+        "eventId": "evt-3c479f87-ff84-449a-83ea-9c17bbb45233",
+        "receivedAt": "2026-12-25T12:14:11.697Z",
+        "coalescedIds": "",
+        "atMs": 1798200852367
+      },
+      {
+        "seq": 21,
+        "eventId": "evt-f645392a-d1c1-49e7-89f1-b58b819d93f3",
+        "receivedAt": "2026-12-25T12:14:12.691Z",
+        "coalescedIds": "",
+        "atMs": 1798200853366
+      },
+      {
+        "seq": 22,
+        "eventId": "evt-df346872-7071-45dd-94db-5dd35174dfb2",
+        "receivedAt": "2026-12-25T12:14:13.713Z",
+        "coalescedIds": "",
+        "atMs": 1798200854358
+      },
+      {
+        "seq": 23,
+        "eventId": "evt-5c312e60-a24f-42e2-8b2f-9de763eae6d5",
+        "receivedAt": "2026-12-25T12:14:14.674Z",
+        "coalescedIds": "",
+        "atMs": 1798200855362
+      },
+      {
+        "seq": 24,
+        "eventId": "evt-fa58e3a6-4aa9-49ac-b931-87257744542d",
+        "receivedAt": "2026-12-25T12:14:15.676Z",
+        "coalescedIds": "",
+        "atMs": 1798200856366
+      },
+      {
+        "seq": 25,
+        "eventId": "evt-c2f5731a-20e8-44b1-8fb4-614098093121",
+        "receivedAt": "2026-12-25T12:14:16.683Z",
+        "coalescedIds": "",
+        "atMs": 1798200857369
+      },
+      {
+        "seq": 26,
+        "eventId": "evt-61678f46-f862-4c06-b737-767f8cf32c5f",
+        "receivedAt": "2026-12-25T12:14:17.697Z",
+        "coalescedIds": "",
+        "atMs": 1798200858365
+      },
+      {
+        "seq": 27,
+        "eventId": "evt-cf445224-1103-4929-9ed6-5a8c509507ca",
+        "receivedAt": "2026-12-25T12:14:18.694Z",
+        "coalescedIds": "",
+        "atMs": 1798200859363
+      }
+    ]
+  },
+  "resources": {
+    "preflight": {
+      "at": "2026-12-25T12:13:51.158Z",
+      "host": {
+        "vmUsedMb": 32932.9,
+        "vmLimitMb": 36962.6,
+        "freeDiskCGb": 6.46,
+        "ollamaRunning": true,
+        "vmUsedPct": 89.1
+      },
+      "aiRagMetrics": {
+        "ask_api_requests_total": 54,
+        "ask_fast_only_requests_total": 36,
+        "ask_explain_requests_total": 18,
+        "llm_router_attempts_total": 0,
+        "llm_direct_success_total": 0,
+        "llm_fallback_total": 0,
+        "clarification_total": 0,
+        "llm_client_chat_invocations_total": 0,
+        "llm_profile": "disabled",
+        "llm_enabled": false
+      },
+      "outbox": {
+        "pending": 0,
+        "published": 294807,
+        "dead_letter": 0,
+        "oldest_pending_sec": 0,
+        "publishLagMs": {
+          "p50": null,
+          "p95": null,
+          "p99": null,
+          "samples": 0
+        },
+        "dbMarkLagMs": {
+          "p50": null,
+          "p95": null,
+          "p99": null,
+          "samples": 0
+        },
+        "processAckLagMs": {
+          "p50": null,
+          "p95": null,
+          "p99": null,
+          "samples": 0
+        },
+        "lagComparisonWindow": {
+          "sharedSampleCount": 0,
+          "totalWindowRows": 0,
+          "minId": null,
+          "maxId": null,
+          "medianDeltaProcessMinusDbMs": null,
+          "definitions": {
+            "dbMarkLagMs": "PostgreSQL EXTRACT(EPOCH FROM (published_at - created_at)) * 1000",
+            "processAckLagMs": "Node process (ackAtMs - created_at.getTime()) after UPDATE ... RETURNING"
+          },
+          "missingCreatedAtCount": 0
+        },
+        "batchFlushMs": {
+          "p50": null,
+          "p95": null,
+          "p99": null,
+          "samples": 0
+        },
+        "relay": {
+          "publishedTotal": 53048,
+          "failedBatches": 0,
+          "lastBatchSize": 42,
+          "lastRunAt": 1798200674193
+        }
+      }
+    },
+    "postflight": {
+      "at": "2026-12-25T12:14:24.465Z",
+      "host": {
+        "vmUsedMb": 34039,
+        "vmLimitMb": 36962.6,
+        "freeDiskCGb": 6.44,
+        "ollamaRunning": true,
+        "vmUsedPct": 92.1
+      },
+      "aiRagMetrics": {
+        "ask_api_requests_total": 60,
+        "ask_fast_only_requests_total": 40,
+        "ask_explain_requests_total": 20,
+        "llm_router_attempts_total": 0,
+        "llm_direct_success_total": 0,
+        "llm_fallback_total": 0,
+        "clarification_total": 0,
+        "llm_client_chat_invocations_total": 0,
+        "llm_profile": "disabled",
+        "llm_enabled": false
+      },
+      "outbox": {
+        "pending": 0,
+        "published": 295407,
+        "dead_letter": 0,
+        "oldest_pending_sec": 0,
+        "publishLagMs": {
+          "p50": 113,
+          "p95": 254,
+          "p99": 694,
+          "samples": 600
+        },
+        "dbMarkLagMs": {
+          "p50": 107.4,
+          "p95": 244.35,
+          "p99": 685.34,
+          "samples": 600
+        },
+        "processAckLagMs": {
+          "p50": 113,
+          "p95": 254,
+          "p99": 694,
+          "samples": 600
+        },
+        "lagComparisonWindow": {
+          "sharedSampleCount": 600,
+          "totalWindowRows": 600,
+          "minId": 294835,
+          "maxId": 295434,
+          "medianDeltaProcessMinusDbMs": 5,
+          "definitions": {
+            "dbMarkLagMs": "PostgreSQL EXTRACT(EPOCH FROM (published_at - created_at)) * 1000",
+            "processAckLagMs": "Node process (ackAtMs - created_at.getTime()) after UPDATE ... RETURNING"
+          },
+          "missingCreatedAtCount": 0
+        },
+        "batchFlushMs": {
+          "p50": 5,
+          "p95": 17,
+          "p99": 39,
+          "samples": 170
+        },
+        "relay": {
+          "publishedTotal": 53648,
+          "failedBatches": 0,
+          "lastBatchSize": 2,
+          "lastRunAt": 1798200861252
+        }
+      }
+    }
+  }
+}

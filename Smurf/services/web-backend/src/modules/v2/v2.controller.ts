@@ -138,6 +138,7 @@ export class V2Controller {
         heapUsed: Number((process.memoryUsage().heapUsed / 1024 ** 2).toFixed(2)),
       },
       wsClients: this.eventsGateway.getClientCount(),
+      wsStats: this.eventsGateway.getStats(),
       kafka: this.kafkaService.getConnectionStatus(),
       timestamp: new Date().toISOString(),
     };
@@ -145,6 +146,7 @@ export class V2Controller {
       this.ingest.resetLatencyWindows();
       this.pg.resetPoolMetrics();
       this.outboxRelay.resetLatencyWindows();
+      this.eventsGateway.resetStats();
       this.eventLoopMonitor.reset();
     }
     return snapshot;

@@ -1,0 +1,110 @@
+{
+  "auditedAt": "2026-12-25T12:06:48.601Z",
+  "readOnlyMode": true,
+  "acceptance": {
+    "passed": true,
+    "exitCode": 0,
+    "failureReasons": []
+  },
+  "pgAudit": {
+    "bootId": "soak-mb-my2xzlnh",
+    "tables": {
+      "ingest_receipts": {
+        "rows": 12000,
+        "uniqueEventIds": 12000,
+        "duplicateBizKeys": 0,
+        "duplicateEventIds": 0
+      },
+      "telemetry_raw": {
+        "rows": 12000,
+        "uniqueEventIds": 12000,
+        "duplicateBizKeys": 0,
+        "duplicateEventIds": 0
+      },
+      "outbox": {
+        "rows": 12000,
+        "uniqueEventIds": 12000,
+        "duplicateBizKeys": 0,
+        "pendingRows": 0,
+        "publishedRows": 12000,
+        "deadLetterRows": 0,
+        "duplicateEventIds": 0
+      }
+    },
+    "crossTableParity": {
+      "inReceiptsNotRaw": 0,
+      "inRawNotReceipts": 0,
+      "inReceiptsNotOutbox": 0,
+      "inOutboxNotReceipts": 0
+    },
+    "tupleParity": {
+      "committedAll3Tables": 12000,
+      "inReceiptsNotRawTuples": 0,
+      "inRawNotReceiptsTuples": 0,
+      "inReceiptsNotOutboxTuples": 0,
+      "inOutboxNotReceiptsTuples": 0,
+      "swappedEventIdMismatches": 0,
+      "crossTenantTableMismatches": 0
+    },
+    "sequenceAudit": {
+      "devicesSeen": 100,
+      "devicesWithInternalGaps": 0,
+      "totalInternalSeqGaps": 0,
+      "devicesMissingSeq0": 0,
+      "minSeqObserved": 0,
+      "maxSeqObserved": 119,
+      "sampleDeviceGaps": []
+    },
+    "perTenant": [
+      {
+        "tenant_id": "tenant-314",
+        "receipts_rows": 9600,
+        "receipts_unique_events": 9600,
+        "distinct_devices": 80
+      },
+      {
+        "tenant_id": "tenant-315",
+        "receipts_rows": 2400,
+        "receipts_unique_events": 2400,
+        "distinct_devices": 20
+      }
+    ]
+  },
+  "clientReconciliation": {
+    "sourceReport": "docs/testing/iot-v2/pr49/run_01b_100dev_120s_4b_staggered.json",
+    "reportSchema": "pr36_multi_browser",
+    "reportBootId": "soak-mb-my2xzlnh",
+    "bootIdMatches": true,
+    "durationSecRequested": 120,
+    "durationSecExecuted": 120,
+    "nominalExpected": 12000,
+    "notSent": 0,
+    "clientAttempted": 12000,
+    "serverReceived": null,
+    "serverReceivedStatus": "NOT_MEASURED",
+    "uniquePersistedInPg": 12000,
+    "committedAcrossAll3Tables": 12000,
+    "clientConfirmed": 12000,
+    "httpFailed": 0,
+    "httpFailuresByStatus": {
+      "tenantA": {},
+      "tenantB": {}
+    },
+    "savedButClientTimedOut": 0,
+    "unpersistedAfterAttempt": 0,
+    "sentNotSeenAtServer": 0,
+    "serverReceivedNotPersisted": 0,
+    "dropLocationStatus": "NO_UNPERSISTED_SAMPLES",
+    "wsDelivered": 12000,
+    "wsDuplicates": 0,
+    "crossTenantWsLeaks": 0,
+    "lateArrivalsCount": null,
+    "browsersOpened": 4,
+    "browserSessionsCount": 4,
+    "domObservedTotal": 427,
+    "domCoalescedTotal": 53,
+    "domStatus": "MEASURED",
+    "accountingEquationCheck": true,
+    "schemaErrors": []
+  }
+}

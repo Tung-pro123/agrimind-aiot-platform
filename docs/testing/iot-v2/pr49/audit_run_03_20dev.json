@@ -1,0 +1,74 @@
+{
+  "auditedAt": "2026-12-25T12:15:53.024Z",
+  "readOnlyMode": true,
+  "acceptance": {
+    "passed": true,
+    "exitCode": 0,
+    "failureReasons": []
+  },
+  "pgAudit": {
+    "bootId": "pr48-ai-simulated_wait_5s-my2ycev5",
+    "tables": {
+      "ingest_receipts": {
+        "rows": 600,
+        "uniqueEventIds": 600,
+        "duplicateBizKeys": 0,
+        "duplicateEventIds": 0
+      },
+      "telemetry_raw": {
+        "rows": 600,
+        "uniqueEventIds": 600,
+        "duplicateBizKeys": 0,
+        "duplicateEventIds": 0
+      },
+      "outbox": {
+        "rows": 600,
+        "uniqueEventIds": 600,
+        "duplicateBizKeys": 0,
+        "pendingRows": 0,
+        "publishedRows": 600,
+        "deadLetterRows": 0,
+        "duplicateEventIds": 0
+      }
+    },
+    "crossTableParity": {
+      "inReceiptsNotRaw": 0,
+      "inRawNotReceipts": 0,
+      "inReceiptsNotOutbox": 0,
+      "inOutboxNotReceipts": 0
+    },
+    "tupleParity": {
+      "committedAll3Tables": 600,
+      "inReceiptsNotRawTuples": 0,
+      "inRawNotReceiptsTuples": 0,
+      "inReceiptsNotOutboxTuples": 0,
+      "inOutboxNotReceiptsTuples": 0,
+      "swappedEventIdMismatches": 0,
+      "crossTenantTableMismatches": 0
+    },
+    "sequenceAudit": {
+      "devicesSeen": 20,
+      "devicesWithInternalGaps": 0,
+      "totalInternalSeqGaps": 0,
+      "devicesMissingSeq0": 0,
+      "minSeqObserved": 0,
+      "maxSeqObserved": 29,
+      "sampleDeviceGaps": []
+    },
+    "perTenant": [
+      {
+        "tenant_id": "tenant-318",
+        "receipts_rows": 300,
+        "receipts_unique_events": 300,
+        "distinct_devices": 10
+      },
+      {
+        "tenant_id": "tenant-319",
+        "receipts_rows": 300,
+        "receipts_unique_events": 300,
+        "distinct_devices": 10
+      }
+    ]
+  },
+  "clientReconciliation": null
+}

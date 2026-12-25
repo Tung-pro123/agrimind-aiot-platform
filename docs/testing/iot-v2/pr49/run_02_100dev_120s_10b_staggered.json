@@ -1,0 +1,2167 @@
+{
+  "passed": false,
+  "verifiedAt": "2026-12-25T12:12:48.090Z",
+  "transportMode": "http_ws_loopback_NOT_TLS",
+  "abortedEarlyForDisk": false,
+  "bootId": "soak-mb-my2y5fh8",
+  "config": {
+    "devicesTotal": 100,
+    "devicesA": 80,
+    "devicesB": 20,
+    "durationSecRequested": 120,
+    "durationSecExecuted": 120,
+    "realIsolatedChromeSessions": 10,
+    "chromeProcessesUsed": 2,
+    "isolateDisconnectChrome": true,
+    "disconnectChromeProcesses": 1,
+    "continuousChromeProcesses": 1,
+    "dispatchMode": "staggered",
+    "postRunOnlyReconcile": true,
+    "disconnectReconnectTestedSessions": 2,
+    "minFreeDiskGbGuard": 5
+  },
+  "completeness": {
+    "passed": false,
+    "tenantA": {
+      "nominal": 9600,
+      "accepted": 9479,
+      "unacceptedNominalCount": 121,
+      "serverEventIdCollisions": 0,
+      "receiptsInPg": 9479,
+      "persistedInPg": 9479,
+      "outboxInPg": 9479,
+      "wsDeliveredUnique": 9479,
+      "wsDuplicateFrames": 0,
+      "missingInReceiptsCount": 0,
+      "extraInReceiptsCount": 0,
+      "dupInReceiptsCount": 0,
+      "missingInPgCount": 0,
+      "extraInPgCount": 0,
+      "dupInPgCount": 0,
+      "missingInOutboxCount": 0,
+      "extraInOutboxCount": 0,
+      "dupInOutboxCount": 0,
+      "missingInWsCount": 0,
+      "extraInWsCount": 0,
+      "pagesScanned": 6,
+      "chunksReconciled": 2,
+      "failed": 121,
+      "httpFailuresByStatus": {
+        "NET_UND_ERR_SOCKET": 121
+      },
+      "lateAfterTakeChunkCount": 0
+    },
+    "tenantB": {
+      "nominal": 2400,
+      "accepted": 2363,
+      "unacceptedNominalCount": 37,
+      "serverEventIdCollisions": 0,
+      "receiptsInPg": 2363,
+      "persistedInPg": 2363,
+      "outboxInPg": 2363,
+      "wsDeliveredUnique": 2363,
+      "wsDuplicateFrames": 0,
+      "missingInReceiptsCount": 0,
+      "extraInReceiptsCount": 0,
+      "dupInReceiptsCount": 0,
+      "missingInPgCount": 0,
+      "extraInPgCount": 0,
+      "dupInPgCount": 0,
+      "missingInOutboxCount": 0,
+      "extraInOutboxCount": 0,
+      "dupInOutboxCount": 0,
+      "missingInWsCount": 0,
+      "extraInWsCount": 0,
+      "pagesScanned": 6,
+      "chunksReconciled": 2,
+      "failed": 37,
+      "httpFailuresByStatus": {
+        "NET_UND_ERR_SOCKET": 37
+      },
+      "lateAfterTakeChunkCount": 0
+    },
+    "wsLeaks": 0,
+    "anyForeignDomLeak": false
+  },
+  "latenciesMs": {
+    "scheduleLag": {
+      "count": 120,
+      "min": 0,
+      "p50": 300,
+      "p95": 1800,
+      "p99": 3775,
+      "max": 4766,
+      "mean": 590.62
+    },
+    "serverPersistA": {
+      "count": 9479,
+      "min": 6,
+      "p50": 16,
+      "p95": 150,
+      "p99": 520,
+      "max": 819,
+      "mean": 42.77
+    },
+    "serverPersistB": {
+      "count": 2363,
+      "min": 6,
+      "p50": 17,
+      "p95": 150,
+      "p99": 585,
+      "max": 705,
+      "mean": 46.52
+    },
+    "wsEndToEndA": {
+      "count": 9479,
+      "min": 45,
+      "p50": 700,
+      "p95": 3650,
+      "p99": 4675,
+      "max": 5087,
+      "mean": 1162.92
+    },
+    "wsEndToEndB": {
+      "count": 2363,
+      "min": 61,
+      "p50": 760,
+      "p95": 3600,
+      "p99": 4375,
+      "max": 4768,
+      "mean": 1255.45
+    },
+    "serverOutboxDbMarkLag": {
+      "p50": 103.15,
+      "p95": 223.72,
+      "p99": 285.57,
+      "samples": 2000
+    },
+    "serverOutboxProcessAckLag": {
+      "p50": 116,
+      "p95": 238,
+      "p99": 299,
+      "samples": 2000
+    },
+    "serverOutboxLagComparisonWindow": {
+      "sharedSampleCount": 2000,
+      "totalWindowRows": 2000,
+      "minId": 292835,
+      "maxId": 294834,
+      "medianDeltaProcessMinusDbMs": 9.69,
+      "definitions": {
+        "dbMarkLagMs": "PostgreSQL EXTRACT(EPOCH FROM (published_at - created_at)) * 1000",
+        "processAckLagMs": "Node process (ackAtMs - created_at.getTime()) after UPDATE ... RETURNING"
+      },
+      "missingCreatedAtCount": 0
+    }
+  },
+  "serverWsStats": {
+    "connectCount": 0,
+    "disconnectCount": 0,
+    "telemetryFramesSent": 71052,
+    "resyncRequiredSent": 0,
+    "droppedNotOpen": 0,
+    "maxClientBufferedBytes": 29315,
+    "activeClients": 12
+  },
+  "serverEventLoopDelayMs": {
+    "p50": 20.15,
+    "p95": 21.07,
+    "p99": 24.58,
+    "max": 55.71
+  },
+  "browserSessionSummary": {
+    "totalIsolatedBrowsers": 10,
+    "continuousBrowsersCount": 8,
+    "continuousWorstP95DomMs": 1825,
+    "continuousWorstP99DomMs": 3699,
+    "continuousMinDirectObservedPct": 60.34,
+    "disconnectBrowsersCount": 2,
+    "disconnectAllCaughtUpAfterReconnect": false
+  },
+  "perBrowserSessions": [
+    {
+      "sessionIdx": 0,
+      "owner": "A",
+      "expectedDeviceId": "e35f7e5a-7d8c-4e39-bc8b-a391c96a0451",
+      "observedDeviceId": "e35f7e5a-7d8c-4e39-bc8b-a391c96a0451",
+      "expectedBootId": "soak-mb-my2y5fh8",
+      "observedBootIds": [
+        "soak-mb-my2y5fh8"
+      ],
+      "testedDisconnectReconnect": true,
+      "caughtUpAfterReconnect": false,
+      "disconnectProof": {
+        "expectedBootId": "soak-mb-my2y5fh8",
+        "expectedDeviceId": "e35f7e5a-7d8c-4e39-bc8b-a391c96a0451",
+        "offlineCommandCompleted": false,
+        "reconnectCommandCompleted": false,
+        "disconnectStartedAt": null,
+        "disconnectStartedAtMs": null,
+        "reconnectCompletedAt": null,
+        "reconnectCompletedAtMs": null,
+        "outageDurationMs": null,
+        "firstPostReconnectEventId": null,
+        "firstPostReconnectBootId": null,
+        "firstPostReconnectSeq": null,
+        "firstPostReconnectObservedAt": null,
+        "recoveryMs": null,
+        "finalEventId": "evt-fc8dbd3a-567d-49ca-b099-3369c792967f",
+        "finalBootId": "soak-mb-my2y5fh8",
+        "finalSeq": 119,
+        "finalObservedAt": "2026-12-25T12:11:37.166Z",
+        "cdpErrors": [
+          {
+            "offline": true,
+            "at": "2026-12-25T12:10:15.388Z",
+            "error": {
+              "message": "CDP timeout: Network.emulateNetworkConditions"
+            }
+          },
+          {
+            "offline": false,
+            "at": "2026-12-25T12:10:21.509Z",
+            "error": {
+              "message": "CDP timeout: Network.emulateNetworkConditions"
+            }
+          }
+        ]
+      },
+      "foreignTextLeak": false,
+      "counts": {
+        "sent": 120,
+        "accepted": 117,
+        "persisted": 117,
+        "wsArrived": 117,
+        "domObserved": 65,
+        "provenCoalesced": 51,
+        "timedOut": 1,
+        "unexplainedMissing": 0
+      },
+      "directDomObservedPct": 55.56,
+      "accountedCoveragePct": 99.15,
+      "serverReceivedToDomMs": {
+        "count": 66,
+        "min": 244,
+        "p50": 465,
+        "p95": 1350,
+        "p99": 6314,
+        "max": 6314,
+        "mean": 749.36
+      },
+      "stageLatencySummaryMs": {
+        "dbToWsEmit": {
+          "count": 117,
+          "min": 22,
+          "p50": 135,
+          "p95": 325,
+          "p99": 485,
+          "max": 705,
+          "mean": 142.94
+        },
+        "wsEmitToBrowserWs": {
+          "count": 117,
+          "min": 12,
+          "p50": 105,
+          "p95": 585,
+          "p99": 5350,
+          "max": 6193,
+          "mean": 309.55
+        },
+        "browserWsToReactFlush": {
+          "count": 70,
+          "min": 16,
+          "p50": 265,
+          "p95": 940,
+          "p99": 984,
+          "max": 984,
+          "mean": 396.74
+        },
+        "reactFlushToDom": {
+          "count": 66,
+          "min": 15,
+          "p50": 23,
+          "p95": 35,
+          "p99": 84,
+          "max": 84,
+          "mean": 24.58
+        }
+      },
+      "newestValueAgePerSecMs": {
+        "count": 0,
+        "min": 0,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "mean": 0
+      },
+      "unexplainedMissingSamples": [],
+      "timedOutSamples": [
+        {
+          "seq": 42,
+          "eventId": "evt-6d5484ce-4c86-4551-9cd6-09c3b302348f",
+          "sentAtMs": 1798200595100,
+          "serverReceivedAtMs": 1798200595170,
+          "serverProcessingMs": 11,
+          "wsServerEmittedAtMs": 1798200595200,
+          "nodeWsArrivedAtMs": 1798200595230,
+          "browserWsReceivedAtMs": 1798200601393,
+          "pendingReplacedBy": null,
+          "rejectedAtPendingBy": null,
+          "appliedViaSnapshotAtMs": null,
+          "snapshotOverwrotePrevSeq": null,
+          "reactFlushAtMs": 1798200601469,
+          "reactFlushAccepted": true,
+          "reactFlushTickGapMs": 1003,
+          "reactFlushBatchSize": 1,
+          "reactFlushNewlyCoalescedCount": 0,
+          "domObservedAtNodeMs": 1798200601484,
+          "coalescedEdgeOut": null,
+          "deltasMs": {
+            "dbToWsEmit": 30,
+            "wsEmitToBrowserWs": 6193,
+            "browserWsToReactFlush": 76,
+            "reactFlushToDom": 15,
+            "serverReceivedToDom": 6314
+          },
+          "serverReceivedToDomMs": 6314
+        }
+      ],
+      "browserTraceSummary": {
+        "wsEvents": [
+          {
+            "type": "OPEN",
+            "atMs": 1798200509502
+          },
+          {
+            "type": "CONNECTED",
+            "atMs": 1798200509560,
+            "seq": null
+          },
+          {
+            "type": "SUBSCRIBED",
+            "atMs": 1798200509573,
+            "seq": null
+          }
+        ],
+        "snapshotEvents": [
+          {
+            "atMs": 1798200509574,
+            "incomingEventId": null,
+            "incomingSeq": null,
+            "prevEventId": null,
+            "prevSeq": null,
+            "sameEvent": false,
+            "overwroteDifferentEvent": false
+          },
+          {
+            "atMs": 1798200509644,
+            "incomingEventId": null,
+            "incomingSeq": null,
+            "prevEventId": null,
+            "prevSeq": null,
+            "sameEvent": false,
+            "overwroteDifferentEvent": false
+          }
+        ],
+        "intervalStats": {
+          "count": 187,
+          "maxGapMs": 1010,
+          "slowTicks": []
+        },
+        "tracedEventCount": 117
+      }
+    },
+    {
+      "sessionIdx": 1,
+      "owner": "B",
+      "expectedDeviceId": "fd0b1b42-bec9-47c8-b690-822e26d5ee88",
+      "observedDeviceId": "fd0b1b42-bec9-47c8-b690-822e26d5ee88",
+      "expectedBootId": "soak-mb-my2y5fh8",
+      "observedBootIds": [
+        "soak-mb-my2y5fh8"
+      ],
+      "testedDisconnectReconnect": true,
+      "caughtUpAfterReconnect": false,
+      "disconnectProof": {
+        "expectedBootId": "soak-mb-my2y5fh8",
+        "expectedDeviceId": "fd0b1b42-bec9-47c8-b690-822e26d5ee88",
+        "offlineCommandCompleted": false,
+        "reconnectCommandCompleted": false,
+        "disconnectStartedAt": null,
+        "disconnectStartedAtMs": null,
+        "reconnectCompletedAt": null,
+        "reconnectCompletedAtMs": null,
+        "outageDurationMs": null,
+        "firstPostReconnectEventId": null,
+        "firstPostReconnectBootId": null,
+        "firstPostReconnectSeq": null,
+        "firstPostReconnectObservedAt": null,
+        "recoveryMs": null,
+        "finalEventId": "evt-0f7fbe20-6d02-49ce-a535-b31f9260de71",
+        "finalBootId": "soak-mb-my2y5fh8",
+        "finalSeq": 119,
+        "finalObservedAt": "2026-12-25T12:11:37.194Z",
+        "cdpErrors": [
+          {
+            "offline": true,
+            "at": "2026-12-25T12:10:15.389Z",
+            "error": {
+              "message": "CDP timeout: Network.emulateNetworkConditions"
+            }
+          },
+          {
+            "offline": false,
+            "at": "2026-12-25T12:10:21.509Z",
+            "error": {
+              "message": "CDP timeout: Network.emulateNetworkConditions"
+            }
+          }
+        ]
+      },
+      "foreignTextLeak": false,
+      "counts": {
+        "sent": 120,
+        "accepted": 117,
+        "persisted": 117,
+        "wsArrived": 117,
+        "domObserved": 66,
+        "provenCoalesced": 51,
+        "timedOut": 0,
+        "unexplainedMissing": 0
+      },
+      "directDomObservedPct": 56.41,
+      "accountedCoveragePct": 100,
+      "serverReceivedToDomMs": {
+        "count": 66,
+        "min": 179,
+        "p50": 525,
+        "p95": 1275,
+        "p99": 1402,
+        "max": 1402,
+        "mean": 619.97
+      },
+      "stageLatencySummaryMs": {
+        "dbToWsEmit": {
+          "count": 117,
+          "min": 17,
+          "p50": 110,
+          "p95": 300,
+          "p99": 390,
+          "max": 837,
+          "mean": 125.76
+        },
+        "wsEmitToBrowserWs": {
+          "count": 117,
+          "min": 9,
+          "p50": 93,
+          "p95": 805,
+          "p99": 4450,
+          "max": 5354,
+          "mean": 243.44
+        },
+        "browserWsToReactFlush": {
+          "count": 68,
+          "min": 0,
+          "p50": 305,
+          "p95": 900,
+          "p99": 931,
+          "max": 931,
+          "mean": 374.31
+        },
+        "reactFlushToDom": {
+          "count": 66,
+          "min": 10,
+          "p50": 17,
+          "p95": 32,
+          "p99": 95,
+          "max": 95,
+          "mean": 20.18
+        }
+      },
+      "newestValueAgePerSecMs": {
+        "count": 0,
+        "min": 0,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "mean": 0
+      },
+      "unexplainedMissingSamples": [],
+      "timedOutSamples": [],
+      "browserTraceSummary": {
+        "wsEvents": [
+          {
+            "type": "OPEN",
+            "atMs": 1798200513487
+          },
+          {
+            "type": "CONNECTED",
+            "atMs": 1798200513496,
+            "seq": null
+          },
+          {
+            "type": "SUBSCRIBED",
+            "atMs": 1798200513557,
+            "seq": null
+          }
+        ],
+        "snapshotEvents": [
+          {
+            "atMs": 1798200513510,
+            "incomingEventId": null,
+            "incomingSeq": null,
+            "prevEventId": null,
+            "prevSeq": null,
+            "sameEvent": false,
+            "overwroteDifferentEvent": false
+          },
+          {
+            "atMs": 1798200513568,
+            "incomingEventId": null,
+            "incomingSeq": null,
+            "prevEventId": null,
+            "prevSeq": null,
+            "sameEvent": false,
+            "overwroteDifferentEvent": false
+          }
+        ],
+        "intervalStats": {
+          "count": 183,
+          "maxGapMs": 1015,
+          "slowTicks": []
+        },
+        "tracedEventCount": 117
+      }
+    },
+    {
+      "sessionIdx": 2,
+      "owner": "A",
+      "expectedDeviceId": "63f01247-bb58-4ccd-9fc8-96840c1c95de",
+      "observedDeviceId": "63f01247-bb58-4ccd-9fc8-96840c1c95de",
+      "expectedBootId": "soak-mb-my2y5fh8",
+      "observedBootIds": [
+        "soak-mb-my2y5fh8"
+      ],
+      "testedDisconnectReconnect": false,
+      "caughtUpAfterReconnect": null,
+      "disconnectProof": null,
+      "foreignTextLeak": false,
+      "counts": {
+        "sent": 120,
+        "accepted": 119,
+        "persisted": 119,
+        "wsArrived": 119,
+        "domObserved": 80,
+        "provenCoalesced": 39,
+        "timedOut": 0,
+        "unexplainedMissing": 0
+      },
+      "directDomObservedPct": 67.23,
+      "accountedCoveragePct": 100,
+      "serverReceivedToDomMs": {
+        "count": 80,
+        "min": 153,
+        "p50": 705,
+        "p95": 1650,
+        "p99": 3151,
+        "max": 3151,
+        "mean": 792.34
+      },
+      "stageLatencySummaryMs": {
+        "dbToWsEmit": {
+          "count": 119,
+          "min": 21,
+          "p50": 94,
+          "p95": 260,
+          "p99": 695,
+          "max": 1140,
+          "mean": 131.3
+        },
+        "wsEmitToBrowserWs": {
+          "count": 119,
+          "min": 16,
+          "p50": 140,
+          "p95": 760,
+          "p99": 2150,
+          "max": 2471,
+          "mean": 246.76
+        },
+        "browserWsToReactFlush": {
+          "count": 83,
+          "min": 42,
+          "p50": 420,
+          "p95": 890,
+          "p99": 968,
+          "max": 968,
+          "mean": 425.36
+        },
+        "reactFlushToDom": {
+          "count": 80,
+          "min": 14,
+          "p50": 21,
+          "p95": 47,
+          "p99": 125,
+          "max": 125,
+          "mean": 25.21
+        }
+      },
+      "newestValueAgePerSecMs": {
+        "count": 0,
+        "min": 0,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "mean": 0
+      },
+      "unexplainedMissingSamples": [],
+      "timedOutSamples": [],
+      "browserTraceSummary": {
+        "wsEvents": [
+          {
+            "type": "OPEN",
+            "atMs": 1798200515905
+          },
+          {
+            "type": "CONNECTED",
+            "atMs": 1798200515906,
+            "seq": null
+          },
+          {
+            "type": "SUBSCRIBED",
+            "atMs": 1798200516005,
+            "seq": null
+          }
+        ],
+        "snapshotEvents": [
+          {
+            "atMs": 1798200515929,
+            "incomingEventId": null,
+            "incomingSeq": null,
+            "prevEventId": null,
+            "prevSeq": null,
+            "sameEvent": false,
+            "overwroteDifferentEvent": false
+          },
+          {
+            "atMs": 1798200516048,
+            "incomingEventId": null,
+            "incomingSeq": null,
+            "prevEventId": null,
+            "prevSeq": null,
+            "sameEvent": false,
+            "overwroteDifferentEvent": false
+          }
+        ],
+        "intervalStats": {
+          "count": 195,
+          "maxGapMs": 1074,
+          "slowTicks": []
+        },
+        "tracedEventCount": 119
+      }
+    },
+    {
+      "sessionIdx": 3,
+      "owner": "B",
+      "expectedDeviceId": "d2b752e2-813a-47a1-8016-5dbb475a65fb",
+      "observedDeviceId": "d2b752e2-813a-47a1-8016-5dbb475a65fb",
+      "expectedBootId": "soak-mb-my2y5fh8",
+      "observedBootIds": [
+        "soak-mb-my2y5fh8"
+      ],
+      "testedDisconnectReconnect": false,
+      "caughtUpAfterReconnect": null,
+      "disconnectProof": null,
+      "foreignTextLeak": false,
+      "counts": {
+        "sent": 120,
+        "accepted": 116,
+        "persisted": 116,
+        "wsArrived": 116,
+        "domObserved": 74,
+        "provenCoalesced": 42,
+        "timedOut": 0,
+        "unexplainedMissing": 0
+      },
+      "directDomObservedPct": 63.79,
+      "accountedCoveragePct": 100,
+      "serverReceivedToDomMs": {
+        "count": 74,
+        "min": 244,
+        "p50": 580,
+        "p95": 1400,
+        "p99": 1580,
+        "max": 1580,
+        "mean": 697.27
+      },
+      "stageLatencySummaryMs": {
+        "dbToWsEmit": {
+          "count": 116,
+          "min": 25,
+          "p50": 105,
+          "p95": 285,
+          "p99": 390,
+          "max": 833,
+          "mean": 124.56
+        },
+        "wsEmitToBrowserWs": {
+          "count": 116,
+          "min": 25,
+          "p50": 140,
+          "p95": 660,
+          "p99": 865,
+          "max": 1003,
+          "mean": 198.77
+        },
+        "browserWsToReactFlush": {
+          "count": 77,
+          "min": 7,
+          "p50": 340,
+          "p95": 925,
+          "p99": 975,
+          "max": 975,
+          "mean": 399.3
+        },
+        "reactFlushToDom": {
+          "count": 74,
+          "min": 11,
+          "p50": 18,
+          "p95": 34,
+          "p99": 48,
+          "max": 48,
+          "mean": 19.19
+        }
+      },
+      "newestValueAgePerSecMs": {
+        "count": 0,
+        "min": 0,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "mean": 0
+      },
+      "unexplainedMissingSamples": [],
+      "timedOutSamples": [],
+      "browserTraceSummary": {
+        "wsEvents": [
+          {
+            "type": "OPEN",
+            "atMs": 1798200518556
+          },
+          {
+            "type": "CONNECTED",
+            "atMs": 1798200518560,
+            "seq": null
+          },
+          {
+            "type": "SUBSCRIBED",
+            "atMs": 1798200518713,
+            "seq": null
+          }
+        ],
+        "snapshotEvents": [
+          {
+            "atMs": 1798200518587,
+            "incomingEventId": null,
+            "incomingSeq": null,
+            "prevEventId": null,
+            "prevSeq": null,
+            "sameEvent": false,
+            "overwroteDifferentEvent": false
+          },
+          {
+            "atMs": 1798200518791,
+            "incomingEventId": null,
+            "incomingSeq": null,
+            "prevEventId": null,
+            "prevSeq": null,
+            "sameEvent": false,
+            "overwroteDifferentEvent": false
+          }
+        ],
+        "intervalStats": {
+          "count": 192,
+          "maxGapMs": 1040,
+          "slowTicks": []
+        },
+        "tracedEventCount": 116
+      }
+    },
+    {
+      "sessionIdx": 4,
+      "owner": "A",
+      "expectedDeviceId": "73022624-d519-471f-89be-37768a443e82",
+      "observedDeviceId": "73022624-d519-471f-89be-37768a443e82",
+      "expectedBootId": "soak-mb-my2y5fh8",
+      "observedBootIds": [
+        "soak-mb-my2y5fh8"
+      ],
+      "testedDisconnectReconnect": false,
+      "caughtUpAfterReconnect": null,
+      "disconnectProof": null,
+      "foreignTextLeak": false,
+      "counts": {
+        "sent": 120,
+        "accepted": 119,
+        "persisted": 119,
+        "wsArrived": 119,
+        "domObserved": 79,
+        "provenCoalesced": 40,
+        "timedOut": 0,
+        "unexplainedMissing": 0
+      },
+      "directDomObservedPct": 66.39,
+      "accountedCoveragePct": 100,
+      "serverReceivedToDomMs": {
+        "count": 79,
+        "min": 145,
+        "p50": 915,
+        "p95": 1475,
+        "p99": 3699,
+        "max": 3699,
+        "mean": 910.25
+      },
+      "stageLatencySummaryMs": {
+        "dbToWsEmit": {
+          "count": 119,
+          "min": 19,
+          "p50": 115,
+          "p95": 280,
+          "p99": 545,
+          "max": 1125,
+          "mean": 135.56
+        },
+        "wsEmitToBrowserWs": {
+          "count": 119,
+          "min": 13,
+          "p50": 150,
+          "p95": 805,
+          "p99": 2625,
+          "max": 2887,
+          "mean": 264.22
+        },
+        "browserWsToReactFlush": {
+          "count": 81,
+          "min": 1,
+          "p50": 500,
+          "p95": 945,
+          "p99": 980,
+          "max": 980,
+          "mean": 509.17
+        },
+        "reactFlushToDom": {
+          "count": 79,
+          "min": 14,
+          "p50": 20,
+          "p95": 37,
+          "p99": 52,
+          "max": 52,
+          "mean": 22.03
+        }
+      },
+      "newestValueAgePerSecMs": {
+        "count": 0,
+        "min": 0,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "mean": 0
+      },
+      "unexplainedMissingSamples": [],
+      "timedOutSamples": [],
+      "browserTraceSummary": {
+        "wsEvents": [
+          {
+            "type": "OPEN",
+            "atMs": 1798200521452
+          },
+          {
+            "type": "CONNECTED",
+            "atMs": 1798200521513,
+            "seq": null
+          },
+          {
+            "type": "SUBSCRIBED",
+            "atMs": 1798200521554,
+            "seq": null
+          }
+        ],
+        "snapshotEvents": [
+          {
+            "atMs": 1798200521646,
+            "incomingEventId": null,
+            "incomingSeq": null,
+            "prevEventId": null,
+            "prevSeq": null,
+            "sameEvent": false,
+            "overwroteDifferentEvent": false
+          },
+          {
+            "atMs": 1798200521773,
+            "incomingEventId": null,
+            "incomingSeq": null,
+            "prevEventId": null,
+            "prevSeq": null,
+            "sameEvent": false,
+            "overwroteDifferentEvent": false
+          }
+        ],
+        "intervalStats": {
+          "count": 189,
+          "maxGapMs": 1023,
+          "slowTicks": []
+        },
+        "tracedEventCount": 119
+      }
+    },
+    {
+      "sessionIdx": 5,
+      "owner": "B",
+      "expectedDeviceId": "8ac909eb-3692-4e6b-a698-b32deb27b0b2",
+      "observedDeviceId": "8ac909eb-3692-4e6b-a698-b32deb27b0b2",
+      "expectedBootId": "soak-mb-my2y5fh8",
+      "observedBootIds": [
+        "soak-mb-my2y5fh8"
+      ],
+      "testedDisconnectReconnect": false,
+      "caughtUpAfterReconnect": null,
+      "disconnectProof": null,
+      "foreignTextLeak": false,
+      "counts": {
+        "sent": 120,
+        "accepted": 115,
+        "persisted": 115,
+        "wsArrived": 115,
+        "domObserved": 71,
+        "provenCoalesced": 44,
+        "timedOut": 0,
+        "unexplainedMissing": 0
+      },
+      "directDomObservedPct": 61.74,
+      "accountedCoveragePct": 100,
+      "serverReceivedToDomMs": {
+        "count": 71,
+        "min": 187,
+        "p50": 980,
+        "p95": 1275,
+        "p99": 1316,
+        "max": 1316,
+        "mean": 856.23
+      },
+      "stageLatencySummaryMs": {
+        "dbToWsEmit": {
+          "count": 115,
+          "min": 16,
+          "p50": 110,
+          "p95": 285,
+          "p99": 580,
+          "max": 833,
+          "mean": 131.17
+        },
+        "wsEmitToBrowserWs": {
+          "count": 115,
+          "min": 8,
+          "p50": 155,
+          "p95": 705,
+          "p99": 870,
+          "max": 926,
+          "mean": 216.6
+        },
+        "browserWsToReactFlush": {
+          "count": 72,
+          "min": 2,
+          "p50": 610,
+          "p95": 965,
+          "p99": 987,
+          "max": 987,
+          "mean": 536.06
+        },
+        "reactFlushToDom": {
+          "count": 71,
+          "min": 11,
+          "p50": 16,
+          "p95": 26,
+          "p99": 45,
+          "max": 45,
+          "mean": 17.11
+        }
+      },
+      "newestValueAgePerSecMs": {
+        "count": 0,
+        "min": 0,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "mean": 0
+      },
+      "unexplainedMissingSamples": [],
+      "timedOutSamples": [],
+      "browserTraceSummary": {
+        "wsEvents": [
+          {
+            "type": "OPEN",
+            "atMs": 1798200533372
+          },
+          {
+            "type": "CONNECTED",
+            "atMs": 1798200533404,
+            "seq": null
+          },
+          {
+            "type": "SUBSCRIBED",
+            "atMs": 1798200533422,
+            "seq": null
+          }
+        ],
+        "snapshotEvents": [
+          {
+            "atMs": 1798200533411,
+            "incomingEventId": null,
+            "incomingSeq": null,
+            "prevEventId": null,
+            "prevSeq": null,
+            "sameEvent": false,
+            "overwroteDifferentEvent": false
+          },
+          {
+            "atMs": 1798200533580,
+            "incomingEventId": null,
+            "incomingSeq": null,
+            "prevEventId": null,
+            "prevSeq": null,
+            "sameEvent": false,
+            "overwroteDifferentEvent": false
+          }
+        ],
+        "intervalStats": {
+          "count": 177,
+          "maxGapMs": 1040,
+          "slowTicks": []
+        },
+        "tracedEventCount": 115
+      }
+    },
+    {
+      "sessionIdx": 6,
+      "owner": "A",
+      "expectedDeviceId": "15f26168-6237-44c8-bcfb-9d9af89cf6d0",
+      "observedDeviceId": "15f26168-6237-44c8-bcfb-9d9af89cf6d0",
+      "expectedBootId": "soak-mb-my2y5fh8",
+      "observedBootIds": [
+        "soak-mb-my2y5fh8"
+      ],
+      "testedDisconnectReconnect": false,
+      "caughtUpAfterReconnect": null,
+      "disconnectProof": null,
+      "foreignTextLeak": false,
+      "counts": {
+        "sent": 120,
+        "accepted": 119,
+        "persisted": 119,
+        "wsArrived": 119,
+        "domObserved": 81,
+        "provenCoalesced": 38,
+        "timedOut": 0,
+        "unexplainedMissing": 0
+      },
+      "directDomObservedPct": 68.07,
+      "accountedCoveragePct": 100,
+      "serverReceivedToDomMs": {
+        "count": 81,
+        "min": 147,
+        "p50": 620,
+        "p95": 1675,
+        "p99": 3061,
+        "max": 3061,
+        "mean": 745.74
+      },
+      "stageLatencySummaryMs": {
+        "dbToWsEmit": {
+          "count": 119,
+          "min": 18,
+          "p50": 120,
+          "p95": 275,
+          "p99": 575,
+          "max": 1123,
+          "mean": 135.54
+        },
+        "wsEmitToBrowserWs": {
+          "count": 119,
+          "min": 7,
+          "p50": 140,
+          "p95": 930,
+          "p99": 2825,
+          "max": 2953,
+          "mean": 273.69
+        },
+        "browserWsToReactFlush": {
+          "count": 82,
+          "min": 3,
+          "p50": 330,
+          "p95": 865,
+          "p99": 959,
+          "max": 959,
+          "mean": 350.17
+        },
+        "reactFlushToDom": {
+          "count": 81,
+          "min": 14,
+          "p50": 22,
+          "p95": 44,
+          "p99": 62,
+          "max": 62,
+          "mean": 25.21
+        }
+      },
+      "newestValueAgePerSecMs": {
+        "count": 0,
+        "min": 0,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "mean": 0
+      },
+      "unexplainedMissingSamples": [],
+      "timedOutSamples": [],
+      "browserTraceSummary": {
+        "wsEvents": [
+          {
+            "type": "OPEN",
+            "atMs": 1798200538864
+          },
+          {
+            "type": "CONNECTED",
+            "atMs": 1798200538873,
+            "seq": null
+          },
+          {
+            "type": "SUBSCRIBED",
+            "atMs": 1798200538972,
+            "seq": null
+          }
+        ],
+        "snapshotEvents": [
+          {
+            "atMs": 1798200538901,
+            "incomingEventId": null,
+            "incomingSeq": null,
+            "prevEventId": null,
+            "prevSeq": null,
+            "sameEvent": false,
+            "overwroteDifferentEvent": false
+          },
+          {
+            "atMs": 1798200539028,
+            "incomingEventId": null,
+            "incomingSeq": null,
+            "prevEventId": null,
+            "prevSeq": null,
+            "sameEvent": false,
+            "overwroteDifferentEvent": false
+          }
+        ],
+        "intervalStats": {
+          "count": 172,
+          "maxGapMs": 1016,
+          "slowTicks": []
+        },
+        "tracedEventCount": 119
+      }
+    },
+    {
+      "sessionIdx": 7,
+      "owner": "B",
+      "expectedDeviceId": "e222917f-4896-4f1d-bb5b-fb9f7209773d",
+      "observedDeviceId": "e222917f-4896-4f1d-bb5b-fb9f7209773d",
+      "expectedBootId": "soak-mb-my2y5fh8",
+      "observedBootIds": [
+        "soak-mb-my2y5fh8"
+      ],
+      "testedDisconnectReconnect": false,
+      "caughtUpAfterReconnect": null,
+      "disconnectProof": null,
+      "foreignTextLeak": false,
+      "counts": {
+        "sent": 120,
+        "accepted": 116,
+        "persisted": 116,
+        "wsArrived": 116,
+        "domObserved": 70,
+        "provenCoalesced": 46,
+        "timedOut": 0,
+        "unexplainedMissing": 0
+      },
+      "directDomObservedPct": 60.34,
+      "accountedCoveragePct": 100,
+      "serverReceivedToDomMs": {
+        "count": 70,
+        "min": 175,
+        "p50": 930,
+        "p95": 1275,
+        "p99": 1354,
+        "max": 1354,
+        "mean": 841.2
+      },
+      "stageLatencySummaryMs": {
+        "dbToWsEmit": {
+          "count": 116,
+          "min": 20,
+          "p50": 130,
+          "p95": 285,
+          "p99": 580,
+          "max": 832,
+          "mean": 137.75
+        },
+        "wsEmitToBrowserWs": {
+          "count": 116,
+          "min": 10,
+          "p50": 160,
+          "p95": 640,
+          "p99": 795,
+          "max": 905,
+          "mean": 200.34
+        },
+        "browserWsToReactFlush": {
+          "count": 73,
+          "min": 0,
+          "p50": 470,
+          "p95": 965,
+          "p99": 990,
+          "max": 990,
+          "mean": 514.59
+        },
+        "reactFlushToDom": {
+          "count": 70,
+          "min": 10,
+          "p50": 17,
+          "p95": 31,
+          "p99": 46,
+          "max": 46,
+          "mean": 18.24
+        }
+      },
+      "newestValueAgePerSecMs": {
+        "count": 0,
+        "min": 0,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "mean": 0
+      },
+      "unexplainedMissingSamples": [],
+      "timedOutSamples": [],
+      "browserTraceSummary": {
+        "wsEvents": [
+          {
+            "type": "OPEN",
+            "atMs": 1798200543446
+          },
+          {
+            "type": "CONNECTED",
+            "atMs": 1798200543592,
+            "seq": null
+          },
+          {
+            "type": "SUBSCRIBED",
+            "atMs": 1798200543593,
+            "seq": null
+          }
+        ],
+        "snapshotEvents": [
+          {
+            "atMs": 1798200543602,
+            "incomingEventId": null,
+            "incomingSeq": null,
+            "prevEventId": null,
+            "prevSeq": null,
+            "sameEvent": false,
+            "overwroteDifferentEvent": false
+          },
+          {
+            "atMs": 1798200543662,
+            "incomingEventId": null,
+            "incomingSeq": null,
+            "prevEventId": null,
+            "prevSeq": null,
+            "sameEvent": false,
+            "overwroteDifferentEvent": false
+          }
+        ],
+        "intervalStats": {
+          "count": 167,
+          "maxGapMs": 1017,
+          "slowTicks": []
+        },
+        "tracedEventCount": 116
+      }
+    },
+    {
+      "sessionIdx": 8,
+      "owner": "A",
+      "expectedDeviceId": "5464c3ca-ba56-45d7-b83e-7f3a5868812d",
+      "observedDeviceId": "5464c3ca-ba56-45d7-b83e-7f3a5868812d",
+      "expectedBootId": "soak-mb-my2y5fh8",
+      "observedBootIds": [
+        "soak-mb-my2y5fh8"
+      ],
+      "testedDisconnectReconnect": false,
+      "caughtUpAfterReconnect": null,
+      "disconnectProof": null,
+      "foreignTextLeak": false,
+      "counts": {
+        "sent": 120,
+        "accepted": 119,
+        "persisted": 119,
+        "wsArrived": 119,
+        "domObserved": 82,
+        "provenCoalesced": 37,
+        "timedOut": 0,
+        "unexplainedMissing": 0
+      },
+      "directDomObservedPct": 68.91,
+      "accountedCoveragePct": 100,
+      "serverReceivedToDomMs": {
+        "count": 82,
+        "min": 145,
+        "p50": 755,
+        "p95": 1825,
+        "p99": 3247,
+        "max": 3247,
+        "mean": 857.88
+      },
+      "stageLatencySummaryMs": {
+        "dbToWsEmit": {
+          "count": 119,
+          "min": 19,
+          "p50": 115,
+          "p95": 255,
+          "p99": 550,
+          "max": 1122,
+          "mean": 133.73
+        },
+        "wsEmitToBrowserWs": {
+          "count": 119,
+          "min": 15,
+          "p50": 150,
+          "p95": 815,
+          "p99": 2500,
+          "max": 2903,
+          "mean": 274.7
+        },
+        "browserWsToReactFlush": {
+          "count": 84,
+          "min": 18,
+          "p50": 405,
+          "p95": 885,
+          "p99": 983,
+          "max": 983,
+          "mean": 432.56
+        },
+        "reactFlushToDom": {
+          "count": 82,
+          "min": 14,
+          "p50": 20,
+          "p95": 30,
+          "p99": 55,
+          "max": 55,
+          "mean": 21.54
+        }
+      },
+      "newestValueAgePerSecMs": {
+        "count": 0,
+        "min": 0,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "mean": 0
+      },
+      "unexplainedMissingSamples": [],
+      "timedOutSamples": [],
+      "browserTraceSummary": {
+        "wsEvents": [
+          {
+            "type": "OPEN",
+            "atMs": 1798200546999
+          },
+          {
+            "type": "CONNECTED",
+            "atMs": 1798200547018,
+            "seq": null
+          },
+          {
+            "type": "SUBSCRIBED",
+            "atMs": 1798200547026,
+            "seq": null
+          }
+        ],
+        "snapshotEvents": [
+          {
+            "atMs": 1798200547037,
+            "incomingEventId": null,
+            "incomingSeq": null,
+            "prevEventId": null,
+            "prevSeq": null,
+            "sameEvent": false,
+            "overwroteDifferentEvent": false
+          },
+          {
+            "atMs": 1798200547124,
+            "incomingEventId": null,
+            "incomingSeq": null,
+            "prevEventId": null,
+            "prevSeq": null,
+            "sameEvent": false,
+            "overwroteDifferentEvent": false
+          }
+        ],
+        "intervalStats": {
+          "count": 164,
+          "maxGapMs": 1014,
+          "slowTicks": []
+        },
+        "tracedEventCount": 119
+      }
+    },
+    {
+      "sessionIdx": 9,
+      "owner": "B",
+      "expectedDeviceId": "13fa3847-8a88-4055-8b06-c7d78b48ccb6",
+      "observedDeviceId": "13fa3847-8a88-4055-8b06-c7d78b48ccb6",
+      "expectedBootId": "soak-mb-my2y5fh8",
+      "observedBootIds": [
+        "soak-mb-my2y5fh8"
+      ],
+      "testedDisconnectReconnect": false,
+      "caughtUpAfterReconnect": null,
+      "disconnectProof": null,
+      "foreignTextLeak": false,
+      "counts": {
+        "sent": 120,
+        "accepted": 117,
+        "persisted": 117,
+        "wsArrived": 117,
+        "domObserved": 73,
+        "provenCoalesced": 44,
+        "timedOut": 0,
+        "unexplainedMissing": 0
+      },
+      "directDomObservedPct": 62.39,
+      "accountedCoveragePct": 100,
+      "serverReceivedToDomMs": {
+        "count": 73,
+        "min": 276,
+        "p50": 715,
+        "p95": 1500,
+        "p99": 1676,
+        "max": 1676,
+        "mean": 789.66
+      },
+      "stageLatencySummaryMs": {
+        "dbToWsEmit": {
+          "count": 117,
+          "min": 19,
+          "p50": 140,
+          "p95": 285,
+          "p99": 580,
+          "max": 832,
+          "mean": 138.96
+        },
+        "wsEmitToBrowserWs": {
+          "count": 117,
+          "min": 8,
+          "p50": 160,
+          "p95": 685,
+          "p99": 915,
+          "max": 932,
+          "mean": 208.38
+        },
+        "browserWsToReactFlush": {
+          "count": 77,
+          "min": 1,
+          "p50": 400,
+          "p95": 900,
+          "p99": 973,
+          "max": 973,
+          "mean": 455.83
+        },
+        "reactFlushToDom": {
+          "count": 73,
+          "min": 11,
+          "p50": 19,
+          "p95": 47,
+          "p99": 69,
+          "max": 69,
+          "mean": 22.19
+        }
+      },
+      "newestValueAgePerSecMs": {
+        "count": 0,
+        "min": 0,
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0,
+        "mean": 0
+      },
+      "unexplainedMissingSamples": [],
+      "timedOutSamples": [],
+      "browserTraceSummary": {
+        "wsEvents": [
+          {
+            "type": "OPEN",
+            "atMs": 1798200550977
+          },
+          {
+            "type": "CONNECTED",
+            "atMs": 1798200551180,
+            "seq": null
+          },
+          {
+            "type": "SUBSCRIBED",
+            "atMs": 1798200551290,
+            "seq": null
+          }
+        ],
+        "snapshotEvents": [
+          {
+            "atMs": 1798200551064,
+            "incomingEventId": null,
+            "incomingSeq": null,
+            "prevEventId": null,
+            "prevSeq": null,
+            "sameEvent": false,
+            "overwroteDifferentEvent": false
+          },
+          {
+            "atMs": 1798200551444,
+            "incomingEventId": null,
+            "incomingSeq": null,
+            "prevEventId": null,
+            "prevSeq": null,
+            "sameEvent": false,
+            "overwroteDifferentEvent": false
+          }
+        ],
+        "intervalStats": {
+          "count": 160,
+          "maxGapMs": 1014,
+          "slowTicks": []
+        },
+        "tracedEventCount": 117
+      }
+    }
+  ],
+  "storageAndHostResources": {
+    "dbDeltaBytes": 0,
+    "dbGrowthMbPerMin": 0,
+    "projectedDbGrowthMbPerHour": 0,
+    "projected8HrDbGb": 0,
+    "preflight": {
+      "at": "2026-12-25T12:08:22.168Z",
+      "freeDiskCGb": 6.72,
+      "freeDiskDGb": 57.15,
+      "hostTotalRamGb": 15.71,
+      "hostFreeRamGb": 1.63,
+      "hostVirtualMemUsedMb": 32363.1,
+      "hostVirtualMemLimitMb": 34903.2,
+      "hostVirtualMemUsedPct": 92.7,
+      "hostCpuPct": 41,
+      "ollamaProcessRunning": true,
+      "loadGenNodeHeapMb": 7.52,
+      "loadGenNodeRssMb": 53.16,
+      "chromeHostWorkingSetMb": 0,
+      "dockerContainers": [
+        {
+          "name": "agrimind_v2_test-web-frontend-v2-1",
+          "cpu": "0.00%",
+          "mem": "58.4MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-web-backend-v2-1",
+          "cpu": "6.39%",
+          "mem": "169.4MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-agent-core-v2-1",
+          "cpu": "1.23%",
+          "mem": "145.1MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-mosquitto-v2-1",
+          "cpu": "0.28%",
+          "mem": "2.504MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-stream-engine-v2-1",
+          "cpu": "0.91%",
+          "mem": "143.1MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-database-saver-v2-1",
+          "cpu": "0.49%",
+          "mem": "20.59MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-redpanda-v2-1",
+          "cpu": "4.70%",
+          "mem": "413.3MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-postgres-v2-1",
+          "cpu": "0.99%",
+          "mem": "875.4MiB / 7.61GiB"
+        }
+      ],
+      "dockerDf": [
+        {
+          "Active": "29",
+          "Reclaimable": "1.525GB (9%)",
+          "Size": "16.51GB",
+          "TotalCount": "33",
+          "Type": "Images"
+        },
+        {
+          "Active": "15",
+          "Reclaimable": "2.859MB (44%)",
+          "Size": "6.472MB",
+          "TotalCount": "34",
+          "Type": "Containers"
+        },
+        {
+          "Active": "34",
+          "Reclaimable": "3.754GB (28%)",
+          "Size": "13.09GB",
+          "TotalCount": "50",
+          "Type": "Local Volumes"
+        },
+        {
+          "Active": "0",
+          "Reclaimable": "9.221GB",
+          "Size": "20.05GB",
+          "TotalCount": "285",
+          "Type": "Build Cache"
+        }
+      ],
+      "db": {
+        "dbBytes": 817847319,
+        "rawBytes": 181854208,
+        "walBytes": 1056964608,
+        "outboxPending": 0,
+        "streamCheckpoints": [
+          {
+            "partition": 0,
+            "lastOffset": 282964,
+            "ageSec": 43.44
+          }
+        ]
+      },
+      "redpandaDataBytes": 226378707
+    },
+    "end": {
+      "at": "2026-12-25T12:12:48.057Z",
+      "freeDiskCGb": 6.43,
+      "freeDiskDGb": 57.15,
+      "hostTotalRamGb": 15.71,
+      "hostFreeRamGb": 1.11,
+      "hostVirtualMemUsedMb": 36184.4,
+      "hostVirtualMemLimitMb": 36962.6,
+      "hostVirtualMemUsedPct": 97.9,
+      "hostCpuPct": 4,
+      "ollamaProcessRunning": true,
+      "loadGenNodeHeapMb": 65.85,
+      "loadGenNodeRssMb": 192.43,
+      "chromeHostWorkingSetMb": 3004.1,
+      "dockerContainers": [
+        {
+          "name": "agrimind_v2_test-web-frontend-v2-1",
+          "cpu": "0.05%",
+          "mem": "60.33MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-web-backend-v2-1",
+          "cpu": "6.12%",
+          "mem": "174.7MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-agent-core-v2-1",
+          "cpu": "0.93%",
+          "mem": "145.1MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-mosquitto-v2-1",
+          "cpu": "0.34%",
+          "mem": "2.434MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-stream-engine-v2-1",
+          "cpu": "0.57%",
+          "mem": "150.7MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-database-saver-v2-1",
+          "cpu": "0.41%",
+          "mem": "20.79MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-redpanda-v2-1",
+          "cpu": "5.07%",
+          "mem": "413MiB / 7.61GiB"
+        },
+        {
+          "name": "agrimind_v2_test-postgres-v2-1",
+          "cpu": "4.62%",
+          "mem": "840MiB / 7.61GiB"
+        }
+      ],
+      "dockerDf": [
+        {
+          "Active": "29",
+          "Reclaimable": "1.525GB (9%)",
+          "Size": "16.51GB",
+          "TotalCount": "33",
+          "Type": "Images"
+        },
+        {
+          "Active": "15",
+          "Reclaimable": "2.859MB (44%)",
+          "Size": "6.472MB",
+          "TotalCount": "34",
+          "Type": "Containers"
+        },
+        {
+          "Active": "34",
+          "Reclaimable": "3.754GB (28%)",
+          "Size": "13.07GB",
+          "TotalCount": "50",
+          "Type": "Local Volumes"
+        },
+        {
+          "Active": "0",
+          "Reclaimable": "9.221GB",
+          "Size": "20.05GB",
+          "TotalCount": "285",
+          "Type": "Build Cache"
+        }
+      ],
+      "db": {
+        "dbBytes": 782744599,
+        "rawBytes": 189292544,
+        "walBytes": 1056964608,
+        "outboxPending": 0,
+        "streamCheckpoints": [
+          {
+            "partition": 0,
+            "lastOffset": 294806,
+            "ageSec": 19.94
+          }
+        ]
+      },
+      "redpandaDataBytes": 235631571
+    },
+    "intervalSnapshots": [
+      {
+        "chunkIdx": 0,
+        "seqRange": [
+          0,
+          60
+        ],
+        "at": "2026-12-25T12:12:23.286Z",
+        "freeDiskCGb": 6.46,
+        "freeDiskDGb": 57.15,
+        "hostTotalRamGb": 15.71,
+        "hostFreeRamGb": 0.91,
+        "hostVirtualMemUsedMb": 36058,
+        "hostVirtualMemLimitMb": 36962.6,
+        "hostVirtualMemUsedPct": 97.6,
+        "hostCpuPct": 32,
+        "ollamaProcessRunning": true,
+        "loadGenNodeHeapMb": 43.45,
+        "loadGenNodeRssMb": 212.99,
+        "chromeHostWorkingSetMb": 3092,
+        "dockerContainers": [
+          {
+            "name": "agrimind_v2_test-web-frontend-v2-1",
+            "cpu": "0.00%",
+            "mem": "60.33MiB / 7.61GiB"
+          },
+          {
+            "name": "agrimind_v2_test-web-backend-v2-1",
+            "cpu": "7.77%",
+            "mem": "174.9MiB / 7.61GiB"
+          },
+          {
+            "name": "agrimind_v2_test-agent-core-v2-1",
+            "cpu": "0.98%",
+            "mem": "145.1MiB / 7.61GiB"
+          },
+          {
+            "name": "agrimind_v2_test-mosquitto-v2-1",
+            "cpu": "0.53%",
+            "mem": "2.426MiB / 7.61GiB"
+          },
+          {
+            "name": "agrimind_v2_test-stream-engine-v2-1",
+            "cpu": "0.70%",
+            "mem": "150.7MiB / 7.61GiB"
+          },
+          {
+            "name": "agrimind_v2_test-database-saver-v2-1",
+            "cpu": "0.56%",
+            "mem": "20.79MiB / 7.61GiB"
+          },
+          {
+            "name": "agrimind_v2_test-redpanda-v2-1",
+            "cpu": "3.84%",
+            "mem": "413MiB / 7.61GiB"
+          },
+          {
+            "name": "agrimind_v2_test-postgres-v2-1",
+            "cpu": "7.20%",
+            "mem": "925.4MiB / 7.61GiB"
+          }
+        ],
+        "dockerDf": [
+          {
+            "Active": "29",
+            "Reclaimable": "1.525GB (9%)",
+            "Size": "16.51GB",
+            "TotalCount": "33",
+            "Type": "Images"
+          },
+          {
+            "Active": "15",
+            "Reclaimable": "2.859MB (44%)",
+            "Size": "6.472MB",
+            "TotalCount": "34",
+            "Type": "Containers"
+          },
+          {
+            "Active": "34",
+            "Reclaimable": "3.754GB (28%)",
+            "Size": "13.16GB",
+            "TotalCount": "50",
+            "Type": "Local Volumes"
+          },
+          {
+            "Active": "0",
+            "Reclaimable": "9.221GB",
+            "Size": "20.05GB",
+            "TotalCount": "285",
+            "Type": "Build Cache"
+          }
+        ],
+        "db": {
+          "dbBytes": 877050903,
+          "rawBytes": 189292544,
+          "walBytes": 1056964608,
+          "outboxPending": 0,
+          "streamCheckpoints": [
+            {
+              "partition": 0,
+              "lastOffset": 294806,
+              "ageSec": 40.49
+            }
+          ]
+        },
+        "redpandaDataBytes": 235533267
+      },
+      {
+        "chunkIdx": 1,
+        "seqRange": [
+          60,
+          120
+        ],
+        "at": "2026-12-25T12:12:38.074Z",
+        "freeDiskCGb": 6.45,
+        "freeDiskDGb": 57.15,
+        "hostTotalRamGb": 15.71,
+        "hostFreeRamGb": 0.94,
+        "hostVirtualMemUsedMb": 36345,
+        "hostVirtualMemLimitMb": 36962.6,
+        "hostVirtualMemUsedPct": 98.3,
+        "hostCpuPct": 3,
+        "ollamaProcessRunning": true,
+        "loadGenNodeHeapMb": 65.32,
+        "loadGenNodeRssMb": 201.28,
+        "chromeHostWorkingSetMb": 3008.4,
+        "dockerContainers": [
+          {
+            "name": "agrimind_v2_test-web-frontend-v2-1",
+            "cpu": "0.00%",
+            "mem": "60.33MiB / 7.61GiB"
+          },
+          {
+            "name": "agrimind_v2_test-web-backend-v2-1",
+            "cpu": "6.62%",
+            "mem": "174.7MiB / 7.61GiB"
+          },
+          {
+            "name": "agrimind_v2_test-agent-core-v2-1",
+            "cpu": "0.80%",
+            "mem": "145.1MiB / 7.61GiB"
+          },
+          {
+            "name": "agrimind_v2_test-mosquitto-v2-1",
+            "cpu": "0.49%",
+            "mem": "2.426MiB / 7.61GiB"
+          },
+          {
+            "name": "agrimind_v2_test-stream-engine-v2-1",
+            "cpu": "2.75%",
+            "mem": "150.7MiB / 7.61GiB"
+          },
+          {
+            "name": "agrimind_v2_test-database-saver-v2-1",
+            "cpu": "0.25%",
+            "mem": "20.79MiB / 7.61GiB"
+          },
+          {
+            "name": "agrimind_v2_test-redpanda-v2-1",
+            "cpu": "4.60%",
+            "mem": "413MiB / 7.61GiB"
+          },
+          {
+            "name": "agrimind_v2_test-postgres-v2-1",
+            "cpu": "0.63%",
+            "mem": "925.9MiB / 7.61GiB"
+          }
+        ],
+        "dockerDf": [
+          {
+            "Active": "29",
+            "Reclaimable": "1.525GB (9%)",
+            "Size": "16.51GB",
+            "TotalCount": "33",
+            "Type": "Images"
+          },
+          {
+            "Active": "15",
+            "Reclaimable": "2.859MB (44%)",
+            "Size": "6.472MB",
+            "TotalCount": "34",
+            "Type": "Containers"
+          },
+          {
+            "Active": "34",
+            "Reclaimable": "3.754GB (28%)",
+            "Size": "13.16GB",
+            "TotalCount": "50",
+            "Type": "Local Volumes"
+          },
+          {
+            "Active": "0",
+            "Reclaimable": "9.221GB",
+            "Size": "20.05GB",
+            "TotalCount": "285",
+            "Type": "Build Cache"
+          }
+        ],
+        "db": {
+          "dbBytes": 877141015,
+          "rawBytes": 189292544,
+          "walBytes": 1056964608,
+          "outboxPending": 0,
+          "streamCheckpoints": [
+            {
+              "partition": 0,
+              "lastOffset": 294806,
+              "ageSec": 9.45
+            }
+          ]
+        },
+        "redpandaDataBytes": 235631571
+      }
+    ]
+  },
+  "acceptanceGate": {
+    "passed": false,
+    "status": "FAIL",
+    "failures": [
+      "tenantA:HTTP_FAILED:121",
+      "tenantA:UNACCEPTED_NOMINAL:121",
+      "tenantA:ACCEPTED_NE_NOMINAL:9479!=9600",
+      "tenantB:HTTP_FAILED:37",
+      "tenantB:UNACCEPTED_NOMINAL:37",
+      "tenantB:ACCEPTED_NE_NOMINAL:2363!=2400",
+      "LATENCY_P95_EXCEEDED:scheduleLag:1800ms>250ms",
+      "LATENCY_P95_EXCEEDED:wsEndToEndA:3650ms>2000ms",
+      "LATENCY_P95_EXCEEDED:wsEndToEndB:3600ms>2000ms",
+      "disconnect#0:NOT_CAUGHT_UP_AFTER_RECONNECT",
+      "disconnect#0:OFFLINE_COMMAND_NOT_COMPLETED",
+      "disconnect#0:RECONNECT_COMMAND_NOT_COMPLETED",
+      "disconnect#0:DISCONNECT_OUTAGE_TOO_SHORT:nullms<1000ms",
+      "disconnect#0:MISSING_FIRST_POST_RECONNECT_EVENT",
+      "disconnect#0:WRONG_POST_RECONNECT_BOOT_ID:null!=soak-mb-my2y5fh8",
+      "NOT_MEASURED:disconnect#0.recoveryMs",
+      "disconnect#1:NOT_CAUGHT_UP_AFTER_RECONNECT",
+      "disconnect#1:OFFLINE_COMMAND_NOT_COMPLETED",
+      "disconnect#1:RECONNECT_COMMAND_NOT_COMPLETED",
+      "disconnect#1:DISCONNECT_OUTAGE_TOO_SHORT:nullms<1000ms",
+      "disconnect#1:MISSING_FIRST_POST_RECONNECT_EVENT",
+      "disconnect#1:WRONG_POST_RECONNECT_BOOT_ID:null!=soak-mb-my2y5fh8",
+      "NOT_MEASURED:disconnect#1.recoveryMs"
+    ],
+    "notMeasured": [
+      "disconnect#0.recoveryMs",
+      "disconnect#1.recoveryMs"
+    ],
+    "criteria": {
+      "diskAndDuration": {
+        "passed": true,
+        "status": "PASS",
+        "reasons": []
+      },
+      "isolation": {
+        "passed": true,
+        "status": "PASS",
+        "reasons": []
+      },
+      "completeness": {
+        "passed": false,
+        "status": "FAIL",
+        "reasons": [
+          "tenantA:HTTP_FAILED:121",
+          "tenantA:UNACCEPTED_NOMINAL:121",
+          "tenantA:ACCEPTED_NE_NOMINAL:9479!=9600",
+          "tenantB:HTTP_FAILED:37",
+          "tenantB:UNACCEPTED_NOMINAL:37",
+          "tenantB:ACCEPTED_NE_NOMINAL:2363!=2400"
+        ],
+        "tenantA": {
+          "passed": false,
+          "reasons": [
+            "tenantA:HTTP_FAILED:121",
+            "tenantA:UNACCEPTED_NOMINAL:121",
+            "tenantA:ACCEPTED_NE_NOMINAL:9479!=9600"
+          ]
+        },
+        "tenantB": {
+          "passed": false,
+          "reasons": [
+            "tenantB:HTTP_FAILED:37",
+            "tenantB:UNACCEPTED_NOMINAL:37",
+            "tenantB:ACCEPTED_NE_NOMINAL:2363!=2400"
+          ]
+        }
+      },
+      "latencies": {
+        "passed": false,
+        "status": "FAIL",
+        "reasons": [
+          "LATENCY_P95_EXCEEDED:scheduleLag:1800ms>250ms",
+          "LATENCY_P95_EXCEEDED:wsEndToEndA:3650ms>2000ms",
+          "LATENCY_P95_EXCEEDED:wsEndToEndB:3600ms>2000ms"
+        ]
+      },
+      "browserSessions": {
+        "passed": false,
+        "status": "FAIL",
+        "reasons": [
+          "disconnect#0:NOT_CAUGHT_UP_AFTER_RECONNECT",
+          "disconnect#0:OFFLINE_COMMAND_NOT_COMPLETED",
+          "disconnect#0:RECONNECT_COMMAND_NOT_COMPLETED",
+          "disconnect#0:DISCONNECT_OUTAGE_TOO_SHORT:nullms<1000ms",
+          "disconnect#0:MISSING_FIRST_POST_RECONNECT_EVENT",
+          "disconnect#0:WRONG_POST_RECONNECT_BOOT_ID:null!=soak-mb-my2y5fh8",
+          "NOT_MEASURED:disconnect#0.recoveryMs",
+          "disconnect#1:NOT_CAUGHT_UP_AFTER_RECONNECT",
+          "disconnect#1:OFFLINE_COMMAND_NOT_COMPLETED",
+          "disconnect#1:RECONNECT_COMMAND_NOT_COMPLETED",
+          "disconnect#1:DISCONNECT_OUTAGE_TOO_SHORT:nullms<1000ms",
+          "disconnect#1:MISSING_FIRST_POST_RECONNECT_EVENT",
+          "disconnect#1:WRONG_POST_RECONNECT_BOOT_ID:null!=soak-mb-my2y5fh8",
+          "NOT_MEASURED:disconnect#1.recoveryMs"
+        ],
+        "continuous": [
+          {
+            "sessionIdx": 2,
+            "owner": "A",
+            "passed": true,
+            "reasons": []
+          },
+          {
+            "sessionIdx": 3,
+            "owner": "B",
+            "passed": true,
+            "reasons": []
+          },
+          {
+            "sessionIdx": 4,
+            "owner": "A",
+            "passed": true,
+            "reasons": []
+          },
+          {
+            "sessionIdx": 5,
+            "owner": "B",
+            "passed": true,
+            "reasons": []
+          },
+          {
+            "sessionIdx": 6,
+            "owner": "A",
+            "passed": true,
+            "reasons": []
+          },
+          {
+            "sessionIdx": 7,
+            "owner": "B",
+            "passed": true,
+            "reasons": []
+          },
+          {
+            "sessionIdx": 8,
+            "owner": "A",
+            "passed": true,
+            "reasons": []
+          },
+          {
+            "sessionIdx": 9,
+            "owner": "B",
+            "passed": true,
+            "reasons": []
+          }
+        ],
+        "disconnect": [
+          {
+            "sessionIdx": 0,
+            "owner": "A",
+            "passed": false,
+            "reasons": [
+              "disconnect#0:NOT_CAUGHT_UP_AFTER_RECONNECT",
+              "disconnect#0:OFFLINE_COMMAND_NOT_COMPLETED",
+              "disconnect#0:RECONNECT_COMMAND_NOT_COMPLETED",
+              "disconnect#0:DISCONNECT_OUTAGE_TOO_SHORT:nullms<1000ms",
+              "disconnect#0:MISSING_FIRST_POST_RECONNECT_EVENT",
+              "disconnect#0:WRONG_POST_RECONNECT_BOOT_ID:null!=soak-mb-my2y5fh8",
+              "NOT_MEASURED:disconnect#0.recoveryMs"
+            ]
+          },
+          {
+            "sessionIdx": 1,
+            "owner": "B",
+            "passed": false,
+            "reasons": [
+              "disconnect#1:NOT_CAUGHT_UP_AFTER_RECONNECT",
+              "disconnect#1:OFFLINE_COMMAND_NOT_COMPLETED",
+              "disconnect#1:RECONNECT_COMMAND_NOT_COMPLETED",
+              "disconnect#1:DISCONNECT_OUTAGE_TOO_SHORT:nullms<1000ms",
+              "disconnect#1:MISSING_FIRST_POST_RECONNECT_EVENT",
+              "disconnect#1:WRONG_POST_RECONNECT_BOOT_ID:null!=soak-mb-my2y5fh8",
+              "NOT_MEASURED:disconnect#1.recoveryMs"
+            ]
+          }
+        ]
+      }
+    }
+  }
+}
