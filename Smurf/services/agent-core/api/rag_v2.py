@@ -1011,7 +1011,7 @@ def _validate_timestamps_against_facts(txt: str, verified_facts: list[dict[str, 
                 parsed_utc = datetime(y, mo, da, hh, mm, tzinfo=timezone(timedelta(minutes=off_min))).astimezone(timezone.utc)
                 p_min = int(parsed_utc.timestamp() // 60)
                 for ft in fact_times:
-                    if abs(p_min - ft["epoch_min"]) <= 1:
+                    if p_min == ft["epoch_min"]:
                         matched_instants.add(ft["epoch_min"])
                         matched_this = True
                         break
@@ -1053,7 +1053,7 @@ def _validate_timestamps_against_facts(txt: str, verified_facts: list[dict[str, 
                 parsed_utc = datetime(y, mo, da, hh, mm, tzinfo=timezone(timedelta(minutes=off_min))).astimezone(timezone.utc)
                 p_min = int(parsed_utc.timestamp() // 60)
                 for ft in fact_times:
-                    if abs(p_min - ft["epoch_min"]) <= 1:
+                    if p_min == ft["epoch_min"]:
                         matched_instants.add(ft["epoch_min"])
                         matched_this = True
                         break

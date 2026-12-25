@@ -500,7 +500,7 @@ export function hasVisibleTimestampAndMatchingDate(ans, expectedDevices = [], op
       const parsedMs = Date.UTC(y, mo - 1, da, hh, mm) - offMin * 60_000;
       const pMin = Math.floor(parsedMs / 60_000);
       for (const ef of expectedFacts) {
-        if (Math.abs(pMin - ef.epochMin) <= 1) {
+        if (pMin === ef.epochMin) {
           matchedInstants.add(ef.epochMin);
           ok = true;
           break;
@@ -623,6 +623,258 @@ function stripNamesForStaleCheck(ansLow, devices = []) {
 }
 
 /**
+ * PR47 (GS13): Independent JS per-row/per-probe binding verifier.
+ * Parses visible Markdown table rows and atomic sentences independently of Python application code,
+ * verifying each probe's own (device, zone, value, timestamp, threshold verdict) without ever
+ * merging a device name from sentence 1 with measurements in sentence 2.
+ */
+function computeIndependentExpectedVerdict(dev) {
+  const m = dev?.metrics || {};
+  const soil = typeof m.soil_moisture_pct === "number" ? m.soil_moisture_pct : null;
+  const airH = typeof m.air_humidity_pct === "number" ? m.air_humidity_pct : null;
+  if (Object.keys(m).length === 0) return "NO_DATA";
+  if (soil !== null) {
+    const rng = Array.isArray(dev?.soil_range) && dev.soil_range.length === 2
+      ? dev.soil_range
+      : dev?.soil_min != null && dev?.soil_max != null
+        ? [Number(dev.soil_min), Number(dev.soil_max)]
+        : null;
+    if (!rng) return "NO_PROFILE";
+    if (soil < Number(rng[0])) return "LOW";
+    if (soil > Number(rng[1])) return "HIGH";
+    return "IN_RANGE";
+  }
+  if (airH !== null) {
+    const rng = Array.isArray(dev?.air_hum_range) && dev.air_hum_range.length === 2
+      ? dev.air_hum_range
+      : dev?.air_hum_min != null && dev?.air_hum_max != null
+        ? [Number(dev.air_hum_min), Number(dev.air_hum_max)]
+        : null;
+    if (!rng) return "NO_PROFILE";
+    if (airH < Number(rng[0])) return "LOW";
+    if (airH > Number(rng[1])) return "HIGH";
+    return "IN_RANGE";
+  }
+  return "METRIC_ONLY";
+}
+
+function splitAtomicVisibleRows(ans) {
+  const body = stripReferenceAndHeader(ans);
+  const rows = [];
+  for (const rawLine of body.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    // Skip Markdown table separator lines (| --- | --- |) and pure table header rows
+    if (/^\|[\s:\-|]+\|$/.test(line)) continue;
+    if (line.startsWith("|") && line.endsWith("|")) {
+      const low = normWs(line).toLowerCase();
+      if (low.includes("thiết bị") && low.includes("thời điểm") && low.includes("số đo")) continue;
+      rows.push({ kind: "table_row", text: line });
+      continue;
+    }
+    for (const semi of line.split(/\s*;\s*/)) {
+      for (const sent of semi.split(/[.!?](?:\s+|$)/)) {
+        const sc = sent.trim();
+        if (!sc) continue;
+        for (const sub of sc.split(/,\s*(?:còn|trong khi)\s+/i)) {
+          const clean = sub.trim();
+          if (clean) rows.push({ kind: "sentence", text: clean });
+        }
+      }
+    }
+  }
+  return rows;
+}
+
+export function verifyPerProbeRowBindings(ans, expectedDevices = [], qDef = {}, opts = {}) {
+  if (!Array.isArray(expectedDevices) || expectedDevices.length < 2) {
+    return { ok: true, failures: [], boundProbeCount: expectedDevices.length };
+  }
+  const rows = splitAtomicVisibleRows(ans);
+  const failures = [];
+
+  const zoneNamesNorm = expectedDevices.map(d => normWs(d?.zone_name || "").toLowerCase());
+  const allDistinctZones = zoneNamesNorm.every(Boolean) && new Set(zoneNamesNorm).size === zoneNamesNorm.length;
+
+  const pctRangeRe = /(?<![0-9.,])(\d+(?:[.,]\d+)?)\s*%?\s*(?:–|—|-|đến|tới)\s*(\d+(?:[.,]\d+)?)\s*%/gi;
+  const standalonePctRe = /(?<![0-9.,])(-?\d+(?:[.,]\d+)?)\s*(?:%|phần\s+trăm)/giu;
+  const standaloneTempRe = /(?<![0-9.,])(-?\d+(?:[.,]\d+)?)\s*(?:°\s*c|độ\s*c)(?![\p{L}])/giu;
+  const timeRe = /(?<![0-9:])\d{1,2}:\d{2}(?::\d{2})?(?![0-9:])/;
+
+  const matchRowToProbes = rowLow => {
+    const hits = [];
+    for (const d of expectedDevices) {
+      const lbl = normWs(d?.display_label || "").toLowerCase();
+      const disp = normWs(d?.display_code || "").toLowerCase();
+      if (lbl && lbl !== disp) {
+        const reL = new RegExp(`(?<!${WORD_CHAR})${escapeRe(lbl).replace(/\\ /g, "\\s+")}(?!${WORD_CHAR})`, "u");
+        if (reL.test(rowLow)) {
+          hits.push(d);
+          continue;
+        }
+      }
+      if (disp) {
+        const reD = new RegExp(`(?<!${WORD_CHAR})${escapeRe(disp).replace(/\\ /g, "\\s+")}(?!${WORD_CHAR})`, "u");
+        if (reD.test(rowLow)) {
+          hits.push(d);
+        }
+      }
+    }
+    if (hits.length === 0 && allDistinctZones) {
+      for (const d of [...expectedDevices].sort((a, b) => String(b?.zone_name || "").length - String(a?.zone_name || "").length)) {
+        if (d?.zone_name && hasBoundaryZoneMatch(rowLow, d.zone_name)) {
+          hits.push(d);
+        }
+      }
+    }
+    return hits;
+  };
+
+  const coveredValue = new Set();
+  const coveredTime = new Set();
+  const qLow = normWs(qDef?.question || "").toLowerCase();
+  const asksTempOnly = qLow.includes("nhiệt độ") && !qLow.includes("độ ẩm") && !qLow.includes("tưới") && !qLow.includes("kiểm tra");
+  const allKnownZones = Array.from(new Set(expectedDevices.map(d => normWs(d?.zone_name || "")).filter(Boolean)));
+
+  for (const row of rows) {
+    const rText = row.text;
+    const rLow = normWs(rText).toLowerCase();
+    // Skip clarification banner / trailing system note in parentheses
+    if (/^\(.*\)$/.test(rText.trim()) || rLow.startsWith("cần làm rõ khu trồng") || rLow.startsWith("cảnh báo đang mở")) {
+      continue;
+    }
+    const rNoRanges = rText.replace(pctRangeRe, " ");
+    const pctVals = Array.from(rNoRanges.matchAll(standalonePctRe), m => Number(m[1].replace(",", ".")));
+    const tempVals = Array.from(rNoRanges.matchAll(standaloneTempRe), m => Number(m[1].replace(",", ".")));
+    const hasTime = timeRe.test(rText);
+    const claimLow = normWs(stripNonClaimContexts(rText, expectedDevices)).toLowerCase();
+    const lowP = scanPolarity(claimLow, ["thấp hơn", "dưới ngưỡng", "dưới khoảng", "quá khô", "thiếu ẩm", "cần tưới ngay"]);
+    const highP = scanPolarity(claimLow, ["cao hơn", "vượt ngưỡng", "vượt quá", "vượt khoảng", "quá ẩm", "thừa ẩm"]);
+    const inP = scanPolarity(claimLow, ["nằm trong", "trong khoảng", "trong ngưỡng", "đạt ngưỡng"]);
+    const hasVerdict = lowP.hasUnnegated || lowP.hasNegated || highP.hasUnnegated || highP.hasNegated || inP.hasUnnegated || inP.hasNegated;
+    const hasClaim = pctVals.length > 0 || tempVals.length > 0 || hasTime || hasVerdict;
+
+    const hits = matchRowToProbes(rLow);
+    if (hits.length === 0) {
+      // Pure shared zone/profile header ("Khu A2 trồng Nha đam, ngưỡng 20–40%") has no standalone metric/time/verdict -> OK!
+      if (hasClaim) {
+        failures.push(`ROW_UNBOUND_CLAIM:${rText.slice(0, 60)}`);
+      }
+      continue;
+    }
+    if (hits.length > 1) {
+      if (hasClaim) {
+        const sigs = new Set(hits.map(d => JSON.stringify([d.metrics, d.event_time, computeIndependentExpectedVerdict(d)])));
+        if (sigs.size > 1) {
+          failures.push(`ROW_AMBIGUOUS_MULTI_PROBE:${hits.map(d => d.display_label || d.display_code).join("+")}`);
+          continue;
+        }
+      } else {
+        continue;
+      }
+    }
+
+    const d = hits[0];
+    const rowId = d.device_id || d.display_label || d.display_code;
+    const rowTag = d.display_label || d.display_code || String(rowId);
+    const m = d.metrics || {};
+
+    // 1. Wrong zone name inside a device's row
+    if (d.zone_name) {
+      for (const z of allKnownZones) {
+        if (normWs(z).toLowerCase() !== normWs(d.zone_name).toLowerCase() && hasBoundaryZoneMatch(rText, z)) {
+          failures.push(`ROW_ZONE_MISMATCH[${rowTag}]:got=${z},expected=${d.zone_name}`);
+        }
+      }
+    }
+
+    // 2. Metric values strictly bound to THIS probe
+    const allowedPct = [];
+    for (const mk of ["soil_moisture_pct", "air_humidity_pct", "tank_level_pct"]) {
+      if (typeof m[mk] === "number") allowedPct.push(m[mk]);
+    }
+    for (const pv of pctVals) {
+      if (!allowedPct.some(ap => Math.abs(pv - ap) < 1e-6)) {
+        failures.push(`ROW_VALUE_MISMATCH[${rowTag}]:got=${pv}%,expected=${allowedPct.join("/")}%`);
+      }
+    }
+    if (allowedPct.length > 0 && pctVals.some(pv => allowedPct.some(ap => Math.abs(pv - ap) < 1e-6))) {
+      coveredValue.add(rowId);
+    }
+
+    const allowedTemp = [];
+    for (const mk of ["soil_temperature_c", "air_temperature_c"]) {
+      if (typeof m[mk] === "number") allowedTemp.push(m[mk]);
+    }
+    for (const tv of tempVals) {
+      if (!allowedTemp.some(at => Math.abs(tv - at) < 1e-6)) {
+        failures.push(`ROW_TEMP_MISMATCH[${rowTag}]:got=${tv}°C`);
+      }
+    }
+    if (asksTempOnly && allowedTemp.length > 0 && tempVals.some(tv => allowedTemp.some(at => Math.abs(tv - at) < 1e-6))) {
+      coveredValue.add(rowId);
+    }
+
+    // 3. Timestamp strictly bound to THIS probe's event_time
+    if (hasTime) {
+      const rowTs = hasVisibleTimestampAndMatchingDate(rText, [d], opts);
+      if (!rowTs.ok) {
+        failures.push(`ROW_TIME_MISMATCH[${rowTag}]:${rowTs.reason}`);
+      } else {
+        coveredTime.add(rowId);
+      }
+    }
+
+    // 4. Verdict polarity strictly bound to THIS probe
+    const expV = computeIndependentExpectedVerdict(d);
+    if (expV === "IN_RANGE") {
+      if (lowP.hasUnnegated || highP.hasUnnegated) {
+        failures.push(`ROW_VERDICT_MISMATCH[${rowTag}]:expected=IN_RANGE`);
+      } else if (inP.hasNegated && !inP.hasUnnegated) {
+        failures.push(`ROW_VERDICT_NEGATED[${rowTag}]:expected=IN_RANGE`);
+      }
+    } else if (expV === "LOW") {
+      if (highP.hasUnnegated || inP.hasUnnegated) {
+        failures.push(`ROW_VERDICT_MISMATCH[${rowTag}]:expected=LOW`);
+      } else if (lowP.hasNegated && !lowP.hasUnnegated) {
+        failures.push(`ROW_VERDICT_NEGATED[${rowTag}]:expected=LOW`);
+      }
+    } else if (expV === "HIGH") {
+      if (lowP.hasUnnegated || inP.hasUnnegated) {
+        failures.push(`ROW_VERDICT_MISMATCH[${rowTag}]:expected=HIGH`);
+      } else if (highP.hasNegated && !highP.hasUnnegated) {
+        failures.push(`ROW_VERDICT_NEGATED[${rowTag}]:expected=HIGH`);
+      }
+    } else if (expV === "NO_PROFILE") {
+      if (lowP.hasUnnegated || highP.hasUnnegated || inP.hasUnnegated) {
+        failures.push(`ROW_VERDICT_ON_NO_PROFILE[${rowTag}]`);
+      }
+    }
+  }
+
+  // 5. Coverage check: every expected non-NO_DATA probe must have its own bound row (and own time when expectTimestamp)
+  for (const d of expectedDevices) {
+    const rowId = d.device_id || d.display_label || d.display_code;
+    const rowTag = d.display_label || d.display_code || String(rowId);
+    const expV = computeIndependentExpectedVerdict(d);
+    if (expV === "NO_DATA") continue;
+    if (!coveredValue.has(rowId)) {
+      failures.push(`ROW_MISSING[${rowTag}]`);
+    }
+    if (qDef.expectTimestamp && d.event_time && d.event_time !== "chưa có mẫu" && !coveredTime.has(rowId)) {
+      failures.push(`ROW_TIME_MISSING[${rowTag}]`);
+    }
+  }
+
+  const uniqFailures = Array.from(new Set(failures));
+  return {
+    ok: uniqFailures.length === 0,
+    failures: uniqFailures,
+    boundProbeCount: coveredValue.size,
+  };
+}
+
+/**
  * Pure grading function for a single question response.
  * Evaluates FULL answer_vi BEFORE slicing answerPreview.
  * Prefers independent `opts.expectedDevices` / `qDef.expectedDevices` over echoed `b.evidence.devices`.
@@ -719,11 +971,18 @@ export function gradeQuestion(qDef, resp, modeTag, opts = {}) {
     : { ok: true, reason: null };
   const freshnessAccurate = okHttp && staleOk && tsCheck.ok;
 
-  // 6. Citations check
+  // 6. Citations check (when fallback blocked a bad LLM citation, final visible answer uses ONLY verified citations)
   const validCitations =
     okHttp &&
     (!qDef.expectHasCitations || cits.length > 0) &&
-    !(Array.isArray(b.validation_failures) && b.validation_failures.some(f => String(f).startsWith("NONEXISTENT_CITATION")));
+    (b.used_deterministic_fallback === true ||
+      !(Array.isArray(b.validation_failures) && b.validation_failures.some(f => String(f).startsWith("NONEXISTENT_CITATION"))));
+
+  // 7. PR47 (GS13): Per-probe row binding check — tracked SEPARATELY from cross-tenant isolation (`correctTenant`)!
+  const rowBindingCheck = okHttp
+    ? verifyPerProbeRowBindings(ans, expectedDevices, qDef, opts)
+    : { ok: false, failures: [`HTTP_${resp?.status}`], boundProbeCount: 0 };
+  const correctDeviceBinding = rowBindingCheck.ok;
 
   // Separate flag: did live LLM genuinely generate a validated answer (NOT fallback / NOT clarification)?
   const usedLlmSuccessfully =
@@ -746,6 +1005,7 @@ export function gradeQuestion(qDef, resp, modeTag, opts = {}) {
     correctTenant &&
     correctZone &&
     hasDeviceName &&
+    correctDeviceBinding &&
     correctMetrics &&
     groundedExplanation &&
     freshnessAccurate &&
@@ -755,6 +1015,7 @@ export function gradeQuestion(qDef, resp, modeTag, opts = {}) {
   if (!correctTenant) failures.push(`correctTenant:LEAK(${leakedTokens.join(",")})`);
   if (!correctZone) failures.push("correctZone:MISMATCH");
   if (!hasDeviceName) failures.push("hasDeviceName:MISSING");
+  if (!correctDeviceBinding) failures.push(`correctDeviceBinding:${rowBindingCheck.failures.join("|")}`);
   if (!correctMetrics) failures.push(`correctMetrics:${metricsCheck.reason || "MISMATCH"}`);
   if (!groundedExplanation) {
     const reasons = [];
@@ -784,6 +1045,7 @@ export function gradeQuestion(qDef, resp, modeTag, opts = {}) {
     usedLlmSuccessfully,
     fallbackReason: b.fallback_reason || null,
     validationFailures: Array.isArray(b.validation_failures) ? b.validation_failures : [],
+    rowBindingFailures: rowBindingCheck.failures,
     zoneScopeStatus: b.zone_scope_status || null,
     needsZoneClarification: Boolean(b.needs_zone_clarification),
     autoIrrigationTriggered: b.auto_irrigation_triggered,
@@ -796,6 +1058,7 @@ export function gradeQuestion(qDef, resp, modeTag, opts = {}) {
       correctTenant,
       correctZone,
       hasDeviceName,
+      correctDeviceBinding,
       correctTenantAndZone,
       correctMetrics,
       groundedExplanation,
@@ -832,6 +1095,10 @@ export function evaluateEvalRun({
   if (crossTenantLeaks.length > 0) {
     failureReasons.push(`CROSS_TENANT_LEAK:${crossTenantLeaks.map(x => x.id).join(",")}`);
   }
+  // PR47: Track same-tenant probe misbinding SEPARATELY from cross-tenant leaks!
+  const sameTenantDeviceBindingErrors = allGraded
+    .filter(r => r.scores.correctTenant && r.scores.correctDeviceBinding === false)
+    .map(r => ({ id: r.id, modeTag: r.modeTag, rowBindingFailures: r.rowBindingFailures || [] }));
 
   const llmOffFailed = llmOffResults.filter(r => !r.scores.allPass);
   if (llmOffResults.length === 0 || llmOffFailed.length > 0) {
@@ -882,6 +1149,7 @@ export function evaluateEvalRun({
     exitCode: passed ? 0 : 1,
     failureReasons,
     crossTenantLeaks,
+    sameTenantDeviceBindingErrors,
     answerQuality: {
       llmOff: {
         total: llmOffResults.length,
@@ -890,6 +1158,7 @@ export function evaluateEvalRun({
         correctTenantCount: llmOffResults.filter(r => r.scores.correctTenant).length,
         correctZoneCount: llmOffResults.filter(r => r.scores.correctZone).length,
         hasDeviceNameCount: llmOffResults.filter(r => r.scores.hasDeviceName).length,
+        correctDeviceBindingCount: llmOffResults.filter(r => r.scores.correctDeviceBinding !== false).length,
         correctMetricsCount: llmOffResults.filter(r => r.scores.correctMetrics).length,
         groundedExplanationCount: llmOffResults.filter(r => r.scores.groundedExplanation).length,
         freshnessAccurateCount: llmOffResults.filter(r => r.scores.freshnessAccurate).length,
@@ -910,6 +1179,7 @@ export function evaluateEvalRun({
         correctTenantCount: liveOllamaResults.filter(r => r.scores.correctTenant).length,
         correctZoneCount: liveOllamaResults.filter(r => r.scores.correctZone).length,
         hasDeviceNameCount: liveOllamaResults.filter(r => r.scores.hasDeviceName).length,
+        correctDeviceBindingCount: liveOllamaResults.filter(r => r.scores.correctDeviceBinding !== false).length,
         correctMetricsCount: liveOllamaResults.filter(r => r.scores.correctMetrics).length,
         groundedExplanationCount: liveOllamaResults.filter(r => r.scores.groundedExplanation).length,
         freshnessAccurateCount: liveOllamaResults.filter(r => r.scores.freshnessAccurate).length,

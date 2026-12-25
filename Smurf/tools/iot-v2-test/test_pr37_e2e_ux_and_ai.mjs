@@ -751,6 +751,7 @@ async function main() {
     answerQuality: evalOutcome.answerQuality,
     restorationStatus: evalOutcome.restorationStatus,
     actualCrossTenantLeaks: evalOutcome.crossTenantLeaks,
+    sameTenantDeviceBindingErrors: evalOutcome.sameTenantDeviceBindingErrors,
     scenarioSetup: {
       tenantA: {
         farm: "Vườn Demo",
@@ -829,6 +830,7 @@ async function main() {
       timeToExplainMs: report.benchmarkLiveOllama.timeToExplainMs,
     },
     actualCrossTenantLeaks: evalOutcome.crossTenantLeaks.length,
+    sameTenantDeviceBindingErrors: evalOutcome.sameTenantDeviceBindingErrors.length,
     restorationStatus: report.restorationStatus,
     outPath,
   }, null, 2));
