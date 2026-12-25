@@ -70,6 +70,9 @@ class OpenAICompatClient:
             reset_sec=circuit_reset_sec,
             name=provider,
         )
+        # PR48 (GS14): Authoritative transport-layer LLM invocation counter
+        self._counter_lock = threading.Lock()
+        self.chat_invocations_total = 0
 
     @property
     def circuit_state(self) -> str:
@@ -106,6 +109,8 @@ class OpenAICompatClient:
 
         started = time.monotonic()
         effective_timeout = timeout_sec if timeout_sec is not None else self._timeout_sec
+        with self._counter_lock:
+            self.chat_invocations_total += 1
         try:
             if cancel_event is not None:
                 if cancel_event.is_set():

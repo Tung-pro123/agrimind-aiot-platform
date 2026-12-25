@@ -427,11 +427,15 @@ async function psqlJson(sql) {
   return trimmed ? JSON.parse(trimmed) : null;
 }
 
-export async function auditBootId({ bootId, reportPath = null }) {
+export async function auditBootId({ bootId, reportPath = null, pgAuditFixturePath = null }) {
   const cleanBoot = String(bootId || "").replace(/[^a-zA-Z0-9._-]/g, "");
   if (!cleanBoot) throw new Error("Missing valid bootId");
 
-  const summarySql = `
+  let pgAudit;
+  if (pgAuditFixturePath) {
+    pgAudit = JSON.parse(fs.readFileSync(pgAuditFixturePath, "utf8"));
+  } else {
+    const summarySql = `
     WITH
       r AS (SELECT tenant_id, device_id::text AS device_id, seq, event_id FROM ingest_receipts WHERE boot_id = '${cleanBoot}'),
       raw AS (SELECT tenant_id, device_id::text AS device_id, seq, event_id FROM telemetry_raw WHERE boot_id = '${cleanBoot}'),
@@ -528,7 +532,9 @@ export async function auditBootId({ bootId, reportPath = null }) {
     )::text;
   `;
 
-  const pgAudit = await psqlJson(summarySql);
+  const pgAuditResult = await psqlJson(summarySql);
+    pgAudit = pgAuditResult;
+  }
 
   let clientReconciliation = null;
   if (reportPath) {
@@ -564,17 +570,18 @@ if (import.meta.url === `file://${process.argv[1].replaceAll("\\", "/")}` || pro
   };
   const bootId = getArg("--boot-id");
   const reportPath = getArg("--report");
+  const pgAuditFixturePath = getArg("--pg-audit-file");
   const outPath = getArg("--out");
   const inspectOnly = args.includes("--inspect-only") || args.includes("--no-strict");
   const strictMode = !inspectOnly;
 
   if (!bootId) {
     console.error(
-      "Usage: node audit_boot_reconciliation.mjs --boot-id <id> [--report <json>] [--out <json>] [--strict|--inspect-only]",
+      "Usage: node audit_boot_reconciliation.mjs --boot-id <id> [--report <json>] [--pg-audit-file <json>] [--out <json>] [--strict|--inspect-only]",
     );
     process.exit(2);
   }
-  auditBootId({ bootId, reportPath })
+  auditBootId({ bootId, reportPath, pgAuditFixturePath })
     .then(res => {
       // PR44: ALWAYS write JSON output BEFORE exiting (even on strict acceptance failure)!
       if (outPath) {
