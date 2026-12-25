@@ -1,0 +1,16 @@
+{
+  "passed": true,
+  "verifiedAt": "2026-12-25T11:14:49.765Z",
+  "zoneA2Rows": [
+    "Đầu dò 01\tKhu A2 · Vườn PR46\tẨm đất 30%\tTRONG KHOẢNG ngưỡng Nha đam (20.0–40.0%) (v1)\t18:14:35",
+    "Đầu dò 02\tKhu A2 · Vườn PR46\tẨm đất 50%\tCAO hơn ngưỡng Nha đam (20.0–40.0%) (v1)\t18:14:36"
+  ],
+  "zoneBDisambiguatedRows": [
+    "Đầu dò Trùng (Khu B · Vườn PR46)\tKhu B · Vườn PR46\tẨm đất 35%\tTHẤP hơn ngưỡng Cà chua (45.0–65.0%) (v1)\t18:14:35",
+    "Đầu dò Trùng (Khu C · Vườn Nam PR46)\tKhu C · Vườn Nam PR46\tẨm đất 72%\tCAO hơn ngưỡng Cà chua (45.0–65.0%) (v1)\t18:14:36"
+  ],
+  "zeroRawUuidsVisible": true,
+  "zeroInternalTenantIdVisible": true,
+  "zoneSwitchClean": true,
+  "screenshot": "docs/testing/iot-v2/pr46/pr46_two_probes_table_redacted.png"
+}

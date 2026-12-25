@@ -918,7 +918,7 @@ export class V2Controller {
         ? await client.query(
             `SELECT d.device_id, d.farm_id, d.zone_id, d.display_code, d.name, d.device_type, d.sample_interval_sec,
                     f.name AS farm_name, f.timezone, z.name AS zone_name,
-                    lt.event_time, lt.received_at, lt.metrics_json,
+                    lt.event_id, lt.event_time, lt.received_at, lt.metrics_json,
                     cp.crop_name, cp.stage, cp.soil_min, cp.soil_max, cp.air_temp_min, cp.air_temp_max,
                     cp.air_hum_min, cp.air_hum_max, cp.version AS profile_version
              FROM devices d
@@ -936,7 +936,7 @@ export class V2Controller {
         : await client.query(
             `SELECT d.device_id, d.farm_id, d.zone_id, d.display_code, d.name, d.device_type, d.sample_interval_sec,
                     f.name AS farm_name, f.timezone, z.name AS zone_name,
-                    lt.event_time, lt.received_at, lt.metrics_json,
+                    lt.event_id, lt.event_time, lt.received_at, lt.metrics_json,
                     cp.crop_name, cp.stage, cp.soil_min, cp.soil_max, cp.air_temp_min, cp.air_temp_max,
                     cp.air_hum_min, cp.air_hum_max, cp.version AS profile_version
              FROM devices d
@@ -1277,32 +1277,47 @@ export class V2Controller {
               ? `Dữ liệu cảm biến tách riêng từng khu (${scope.targetZoneLabels.join(', ')}) (chế độ dự phòng cục bộ):`
               : 'Số đo trực tiếp thuộc không gian của bạn (chế độ dự phòng cục bộ khi Agent Core tạm gián đoạn):';
         lines.push(header);
+        lines.push('| Thiết bị | Khu · Nông trại | Thời điểm đo | Số đo | Đánh giá theo hồ sơ cây |');
+        lines.push('| --- | --- | --- | --- | --- |');
+        const dupCounts = new Map<string, number>();
         for (const d of context.devices) {
+          const k = `${d.zone_id || d.zone_name || ''}::${String(d.display_code || '').trim().toLowerCase()}`;
+          dupCounts.set(k, (dupCounts.get(k) || 0) + 1);
+        }
+        const dupSeen = new Map<string, number>();
+        for (const d of context.devices) {
+          const k = `${d.zone_id || d.zone_name || ''}::${String(d.display_code || '').trim().toLowerCase()}`;
+          const isDup = (dupCounts.get(k) || 0) > 1;
+          const rank = (dupSeen.get(k) || 0) + 1;
+          dupSeen.set(k, rank);
+          const dispLabel = isDup ? `${d.display_code} (cảm biến #${rank})` : d.display_code;
           const m = d.metrics_json || {};
           const pairs = Object.entries(m)
-            .map(([k, v]) => (k === 'soil_moisture_pct' ? `Độ ẩm đất ${v}% (${k}=${v})` : `${k}=${v}`))
+            .map(([mk, v]) => (mk === 'soil_moisture_pct' ? `Độ ẩm đất ${v}% (${mk}=${v})` : `${mk}=${v}`))
             .join(', ');
           const soilVal = typeof m.soil_moisture_pct === 'number' ? m.soil_moisture_pct : null;
-          let verdictNote = '';
+          let verdictNote = 'Đã ghi nhận số đo trực tiếp';
           if (soilVal !== null && d.crop_name && d.soil_min != null && d.soil_max != null) {
             const lo = Number(d.soil_min);
             const hi = Number(d.soil_max);
             verdictNote =
               soilVal < lo
-                ? ` → THẤP hơn ngưỡng ${d.crop_name} (${lo}–${hi}%)`
+                ? `THẤP hơn ngưỡng ${d.crop_name} (${lo}–${hi}%)`
                 : soilVal > hi
-                  ? ` → CAO hơn ngưỡng ${d.crop_name} (${lo}–${hi}%)`
-                  : ` → TRONG KHOẢNG ngưỡng ${d.crop_name} (${lo}–${hi}%)`;
+                  ? `CAO hơn ngưỡng ${d.crop_name} (${lo}–${hi}%)`
+                  : `TRONG KHOẢNG ngưỡng ${d.crop_name} (${lo}–${hi}%)`;
           } else if (soilVal !== null && !d.crop_name) {
-            verdictNote = ' → Chưa có hồ sơ cây trồng (chưa đủ ngưỡng để đánh giá cao/thấp)';
+            verdictNote = 'Chưa có hồ sơ cây trồng (chưa đủ ngưỡng để đánh giá cao/thấp)';
+          } else if (soilVal === null && Object.keys(m).length === 0) {
+            verdictNote = 'Chưa có số đo trực tiếp';
           }
           const staleNote = d.is_stale
-            ? ` | [DỮ LIỆU CŨ · đo lúc ${d.event_time || 'chưa rõ'}, cách đây ${Math.max(1, Math.round((d.age_sec || 0) / 60))} phút — cần kiểm tra nguồn điện, cảm biến và kết nối mạng trước khi kết luận hiện trạng; không kích hoạt cảnh báo tức thời]`
+            ? ` [DỮ LIỆU CŨ · đo lúc ${d.event_time || 'chưa rõ'}, cách đây ${Math.max(1, Math.round((d.age_sec || 0) / 60))} phút — cần kiểm tra nguồn điện, cảm biến và kết nối mạng trước khi kết luận hiện trạng; không kích hoạt cảnh báo tức thời]`
             : '';
           lines.push(
-            `• Thiết bị "${d.display_code}" (${d.zone_name || 'Chưa gán khu'} · ${d.farm_name}): ${
+            `| ${dispLabel} | ${d.zone_name || 'Chưa gán khu'} · ${d.farm_name} | ${d.event_time || 'chưa rõ'} | ${
               pairs || 'Chưa có mẫu đo'
-            } | Đo lúc: ${d.event_time || 'chưa rõ'}${verdictNote}${staleNote}`,
+            } | ${verdictNote}${staleNote} |`,
           );
         }
         if (scope.status === 'MULTI_ZONE_COMPARE' && Array.isArray(context.zones)) {

@@ -735,7 +735,7 @@ export default function MultiTenantDashboard({
           <section className="clean-card p-4 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 text-xs">
               <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-1 font-semibold text-emerald-800 inline-flex items-center gap-1.5">
-                <ShieldCheck size={14} /> Không gian riêng: {user?.tenantId || "—"}
+                <ShieldCheck size={14} /> Không gian riêng: {user?.name || "Tài khoản của bạn"}
               </span>
               <span className="text-slate-600">
                 Thiết bị thật: <strong className="font-mono">{devices.length}</strong> · Trực tuyến:{" "}
@@ -1160,56 +1160,90 @@ export default function MultiTenantDashboard({
                               Mẫu lời giải thích:{" "}
                               {aiAnswer.evidence.devices
                                 .map((ed: any) =>
-                                  ed.event_time ? `${ed.display_code} @ ${displayTime(ed.event_time)}` : `${ed.display_code} @ chưa có mẫu`,
+                                  ed.event_time
+                                    ? `${ed.display_label || ed.display_code} @ ${displayTime(ed.event_time)}`
+                                    : `${ed.display_label || ed.display_code} @ chưa có mẫu`,
                                 )
                                 .join(" · ")}
                             </span>
                           </div>
-                          {aiAnswer.evidence.devices.map((ed: any, idx: number) => {
-                            const soil = ed.metrics?.soil_moisture_pct;
-                            const rng = Array.isArray(ed.soil_range) && ed.soil_range.length === 2 ? ed.soil_range : null;
-                            const liveDev = devices.find(d => d.deviceId === ed.device_id);
-                            const liveAdvanced = Boolean(
-                              liveDev?.eventTime &&
-                                ed.event_time &&
-                                Date.parse(liveDev.eventTime) > Date.parse(ed.event_time),
-                            );
-                            let vLabel = ed.crop_name ? "" : "Chưa có hồ sơ cây";
-                            if (typeof soil === "number" && rng) {
-                              vLabel =
-                                soil < rng[0]
-                                  ? `Thấp hơn ngưỡng (${rng[0]}–${rng[1]}%)`
-                                  : soil > rng[1]
-                                    ? `Cao hơn ngưỡng (${rng[0]}–${rng[1]}%)`
-                                    : `Trong khoảng (${rng[0]}–${rng[1]}%)`;
-                            }
-                            return (
-                              <div
-                                key={`${ed.device_id || idx}`}
-                                data-testid={`ai-evidence-dev-${ed.device_id || idx}`}
-                                data-zone-id={ed.zone_id || ""}
-                                data-event-time={ed.event_time || ""}
-                                data-live-advanced={liveAdvanced ? "true" : "false"}
-                                className="flex flex-wrap items-center justify-between gap-2 text-[11px] border-t border-slate-100 pt-1"
-                              >
-                                <span className="text-slate-800">
-                                  <strong>{ed.display_code}</strong> ({ed.zone_name || "Chưa gán khu"}
-                                  {ed.farm_name ? ` · ${ed.farm_name}` : ""})
-                                  {typeof soil === "number" ? ` · Độ ẩm đất: ${soil}%` : ""}
-                                  {ed.crop_name ? ` · ${ed.crop_name}` : ""}
-                                  {vLabel ? ` · ${vLabel}` : ""}
-                                  {ed.profile_version ? ` (v${ed.profile_version})` : ""}
-                                </span>
-                                <span className="font-mono text-[10px] text-slate-500">
-                                  Đo lúc: {ed.event_time ? displayTime(ed.event_time) : "chưa có mẫu"}
-                                  {ed.is_stale ? " · DỮ LIỆU CŨ" : ""}
-                                  {liveAdvanced && liveDev?.eventTime
-                                    ? ` · Dashboard mới nhất: ${displayTime(liveDev.eventTime)}`
-                                    : ""}
-                                </span>
-                              </div>
-                            );
-                          })}
+                          <div className="overflow-x-auto">
+                            <table
+                              data-testid="ai-verified-evidence-table"
+                              className="w-full text-left border-collapse text-[11px]"
+                            >
+                              <thead>
+                                <tr className="border-b border-slate-200 text-slate-500">
+                                  <th className="py-1 pr-2 font-semibold">Thiết bị</th>
+                                  <th className="py-1 pr-2 font-semibold">Khu</th>
+                                  <th className="py-1 pr-2 font-semibold">Số đo</th>
+                                  <th className="py-1 pr-2 font-semibold">Đánh giá hồ sơ</th>
+                                  <th className="py-1 font-semibold text-right">Thời điểm mẫu</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {aiAnswer.evidence.devices.map((ed: any, idx: number) => {
+                                  const soil = ed.metrics?.soil_moisture_pct;
+                                  const airH = ed.metrics?.air_humidity_pct;
+                                  const airT = ed.metrics?.air_temperature_c;
+                                  const soilT = ed.metrics?.soil_temperature_c;
+                                  const rng = Array.isArray(ed.soil_range) && ed.soil_range.length === 2 ? ed.soil_range : null;
+                                  const liveDev = devices.find(d => d.deviceId === ed.device_id);
+                                  const liveAdvanced = Boolean(
+                                    liveDev?.eventTime &&
+                                      ed.event_time &&
+                                      Date.parse(liveDev.eventTime) > Date.parse(ed.event_time),
+                                  );
+                                  const metricParts: string[] = [];
+                                  if (typeof soil === "number") metricParts.push(`Ẩm đất ${soil}%`);
+                                  if (typeof soilT === "number") metricParts.push(`Nhiệt đất ${soilT}°C`);
+                                  if (typeof airH === "number") metricParts.push(`Ẩm KK ${airH}%`);
+                                  if (typeof airT === "number") metricParts.push(`Nhiệt KK ${airT}°C`);
+                                  let vLabel = ed.verdict_vi || (ed.crop_name ? ed.crop_name : "Chưa có hồ sơ cây");
+                                  if (!ed.verdict_vi && typeof soil === "number" && rng) {
+                                    vLabel =
+                                      soil < rng[0]
+                                        ? `Thấp hơn ngưỡng ${ed.crop_name || ""} (${rng[0]}–${rng[1]}%)`
+                                        : soil > rng[1]
+                                          ? `Cao hơn ngưỡng ${ed.crop_name || ""} (${rng[0]}–${rng[1]}%)`
+                                          : `Trong khoảng ${ed.crop_name || ""} (${rng[0]}–${rng[1]}%)`;
+                                  }
+                                  return (
+                                    <tr
+                                      key={`${ed.device_id || idx}`}
+                                      data-testid={`ai-evidence-dev-${ed.device_id || idx}`}
+                                      data-zone-id={ed.zone_id || ""}
+                                      data-event-time={ed.event_time || ""}
+                                      data-live-advanced={liveAdvanced ? "true" : "false"}
+                                      className="border-t border-slate-100 align-top"
+                                    >
+                                      <td className="py-1 pr-2 font-semibold text-slate-900">
+                                        {ed.display_label || ed.display_code}
+                                      </td>
+                                      <td className="py-1 pr-2 text-slate-600">
+                                        {ed.zone_name || "Chưa gán khu"}
+                                        {ed.farm_name ? ` · ${ed.farm_name}` : ""}
+                                      </td>
+                                      <td className="py-1 pr-2 font-mono text-slate-800">
+                                        {metricParts.length ? metricParts.join(", ") : "Chưa có mẫu"}
+                                      </td>
+                                      <td className="py-1 pr-2 text-slate-700">
+                                        {vLabel}
+                                        {ed.profile_version ? ` (v${ed.profile_version})` : ""}
+                                      </td>
+                                      <td className="py-1 font-mono text-[10px] text-slate-500 text-right">
+                                        {ed.event_time ? displayTime(ed.event_time) : "chưa có mẫu"}
+                                        {ed.is_stale ? " · DỮ LIỆU CŨ" : ""}
+                                        {liveAdvanced && liveDev?.eventTime
+                                          ? ` · Mới nhất: ${displayTime(liveDev.eventTime)}`
+                                          : ""}
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
                         </div>
                       )}
                       <p data-testid="ai-answer-text" className="text-slate-800 leading-relaxed">{aiAnswer.answer_vi}</p>
