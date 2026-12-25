@@ -299,4 +299,100 @@ assert.equal(evalSeparated.answerQuality.liveOllama.clarificationCount, 1);
 assert.equal(evalSeparated.answerQuality.liveOllama.failedCount, 0);
 assert.equal(evalSeparated.answerQuality.liveOllama.finalPassRatePct, 100.0);
 
-console.log("PR40+PR43_GRADER_UNIT_TESTS=PASS (all strict edge cases verified)");
+// === PR47 (GS13) Per-Row Probe Binding Grader Matrix ===
+const twoProbes = [
+  {
+    device_id: "d1", zone_id: "z2", zone_name: "Khu A2", display_code: "Đầu dò 01",
+    event_time: "2026-12-24T08:00:00Z", metrics: { soil_moisture_pct: 30 }, crop_name: "Nha đam", soil_range: [20, 40],
+  },
+  {
+    device_id: "d2", zone_id: "z2", zone_name: "Khu A2", display_code: "Đầu dò 02",
+    event_time: "2026-12-24T08:01:00Z", metrics: { soil_moisture_pct: 50 }, crop_name: "Nha đam", soil_range: [20, 40],
+  },
+];
+const qTwo = {
+  id: "PR47_TWO", tenant: "A", question: "Độ ẩm đất của từng đầu dò Khu A2 là bao nhiêu?",
+  expectTimestamp: true, expectZones: ["Khu A2"], expectDeviceNames: ["Đầu dò 01", "Đầu dò 02"],
+  expectMetrics: ["30", "%", "50", "%"], expectGrounded: ["nha đam", "20", "40"], forbidStrings: ["b-note-8822"],
+};
+
+// 15a. Valid reversed row order (prose) & valid PR46 Markdown table -> PASS!
+const gTwoRev = gradeQuestion(
+  qTwo,
+  resp("Khu A2 trồng Nha đam, ngưỡng 20–40%. Đầu dò 02 đo độ ẩm đất 50% lúc 08:01 UTC, cao hơn ngưỡng. Đầu dò 01 đo độ ẩm đất 30% lúc 08:00 UTC, trong khoảng."),
+  "live_ollama",
+  { expectedDevices: twoProbes },
+);
+assert.equal(gTwoRev.scores.allPass, true, `Reversed valid rows must pass: ${gTwoRev.failures}`);
+
+const mdTableGood = [
+  "| Thiết bị | Khu · Nông trại | Thời điểm đo | Số đo | Đánh giá theo hồ sơ cây |",
+  "| --- | --- | --- | --- | --- |",
+  "| Đầu dò 01 | Khu A2 · Vườn Demo | 2026-12-24T08:00:00Z | Độ ẩm đất 30% (soil_moisture_pct=30) | TRONG KHOẢNG ngưỡng Nha đam (20.0–40.0%) |",
+  "| Đầu dò 02 | Khu A2 · Vườn Demo | 2026-12-24T08:01:00Z | Độ ẩm đất 50% (soil_moisture_pct=50) | CAO hơn ngưỡng Nha đam (20.0–40.0%) |",
+].join("\n");
+const gMdOk = gradeQuestion(qTwo, resp(mdTableGood), "llm_off", { expectedDevices: twoProbes });
+assert.equal(gMdOk.scores.allPass, true, `Valid PR46 Markdown table must pass: ${gMdOk.failures}`);
+
+// 15b. Swapped devices in table -> FAIL on correctDeviceBinding ONLY, NOT correctTenant (same-tenant vs cross-tenant separated!)
+const mdTableSwapped = mdTableGood.replace("| Đầu dò 01 |", "| TMP_D1 |").replace("| Đầu dò 02 |", "| Đầu dò 01 |").replace("| TMP_D1 |", "| Đầu dò 02 |");
+const gMdSwap = gradeQuestion(qTwo, resp(mdTableSwapped), "live_ollama", { expectedDevices: twoProbes });
+assert.equal(gMdSwap.scores.correctTenant, true, "Same-tenant device swap MUST NOT be counted as cross-tenant leak");
+assert.equal(gMdSwap.scores.correctDeviceBinding, false, "Swapped table rows MUST fail correctDeviceBinding");
+assert.equal(gMdSwap.scores.allPass, false);
+assert.ok(gMdSwap.rowBindingFailures.some(f => f.startsWith("ROW_VALUE_MISMATCH[Đầu dò 02]")));
+assert.ok(gMdSwap.rowBindingFailures.some(f => f.startsWith("ROW_TIME_MISMATCH[Đầu dò 02]")));
+
+// 15c. Swapped times -> FAIL with per-row ROW_TIME_MISMATCH
+const gSwapTime = gradeQuestion(
+  qTwo,
+  resp("Khu A2 trồng Nha đam, ngưỡng 20–40%. Đầu dò 01 đo độ ẩm đất 30% lúc 08:01 UTC, trong khoảng. Đầu dò 02 đo độ ẩm đất 50% lúc 08:00 UTC, cao hơn ngưỡng."),
+  "live_ollama",
+  { expectedDevices: twoProbes },
+);
+assert.equal(gSwapTime.scores.correctDeviceBinding, false);
+assert.ok(gSwapTime.rowBindingFailures.some(f => f.startsWith("ROW_TIME_MISMATCH[Đầu dò 01]")));
+assert.ok(gSwapTime.rowBindingFailures.some(f => f.startsWith("ROW_TIME_MISMATCH[Đầu dò 02]")));
+
+// 15d. Missing one row -> FAIL with ROW_MISSING[Đầu dò 02]
+const gMissingRow = gradeQuestion(
+  qTwo,
+  resp("Khu A2 trồng Nha đam, ngưỡng 20–40%. Đầu dò 01 đo độ ẩm đất 30% lúc 08:00 UTC, trong khoảng."),
+  "live_ollama",
+  { expectedDevices: twoProbes },
+);
+assert.equal(gMissingRow.scores.correctDeviceBinding, false);
+assert.ok(gMissingRow.rowBindingFailures.some(f => f.startsWith("ROW_MISSING[Đầu dò 02]")));
+
+// 15e. Double contradiction (Đầu dò 01 stated right once, then contradicted) -> FAIL
+const gDoubleContra = gradeQuestion(
+  qTwo,
+  resp("Khu A2 trồng Nha đam, ngưỡng 20–40%. Đầu dò 01 đo độ ẩm đất 30% lúc 08:00 UTC, trong khoảng. Đầu dò 02 đo độ ẩm đất 50% lúc 08:01 UTC, cao hơn ngưỡng. Đầu dò 01 đo độ ẩm đất 50% lúc 08:00 UTC, cao hơn ngưỡng."),
+  "live_ollama",
+  { expectedDevices: twoProbes },
+);
+assert.equal(gDoubleContra.scores.correctDeviceBinding, false);
+assert.ok(gDoubleContra.rowBindingFailures.some(f => f.startsWith("ROW_VALUE_MISMATCH[Đầu dò 01]")));
+
+// 15f. Wrong zone name -> FAIL
+const gWrongZone = gradeQuestion(
+  qTwo,
+  resp("Khu A trồng Nha đam, ngưỡng 20–40%. Đầu dò 01 đo độ ẩm đất 30% lúc 08:00 UTC, trong khoảng. Đầu dò 02 đo độ ẩm đất 50% lúc 08:01 UTC, cao hơn ngưỡng."),
+  "live_ollama",
+  { expectedDevices: twoProbes },
+);
+assert.equal(gWrongZone.scores.correctZone, false);
+assert.equal(gWrongZone.scores.allPass, false);
+
+// 15g. evaluateEvalRun reports sameTenantDeviceBindingErrors SEPARATELY from crossTenantLeaks
+const evalRowErr = evaluateEvalRun({
+  llmOffResults: [gMdSwap],
+  runLiveOllama: false,
+  requireBrowserChecks: false,
+  restorationStatus: { restoredVerified: true },
+});
+assert.equal(evalRowErr.exitCode, 1);
+assert.equal(evalRowErr.crossTenantLeaks.length, 0, "Must have 0 cross-tenant leaks");
+assert.equal(evalRowErr.sameTenantDeviceBindingErrors.length, 1, "Must report 1 same-tenant device binding error separately");
+
+console.log("PR40+PR43+PR47_GRADER_UNIT_TESTS=PASS (all strict per-row & separation edge cases verified)");
